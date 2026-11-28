@@ -13,6 +13,7 @@
  *   gstack-review-dispatch program [--ledger <f>]                                    the checked-in Capy pass program
  *   gstack-review-dispatch audit-fetch --events <jsonl> [--manifest <f> --reader <r>] what a reader fetched (GST-1322)
  *   gstack-review-dispatch sweep --manifest <f> --stage <s> --phase start|end          what a stage fetched; quarantine and rerun
+ *   gstack-review-dispatch oversize --base <b> --oversize-approval <f>                  the owner approval that replaces review over the ceiling
  *
  * Logic: lib/review-brief.ts (rendering from the sections), lib/review-ledger.ts (ledger, collect, judge, verify),
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
@@ -20,6 +21,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkReviewedTree, checkoutRoot, checkoutTree, promptHash, renderBrief, sectionTexts, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
@@ -39,6 +41,7 @@ import { auditVerdict, eventsDigest, loadReaders, readersLine, scanEvents, type 
 import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from '../lib/ship-policy-readers';
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff } from '../lib/review-exclude';
+import { approvedLine, invalidLine, notAppliedLine, readOversizeApproval } from '../lib/review-oversize';
 import { logShipCall } from '../lib/ship-call-log';
 
 logShipCall('gstack-review-dispatch');
@@ -130,6 +133,14 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       its bounds prints FETCH_SWEEP: partial, a note. Each end appends a fetch-sweep ledger event that verify replays
   program [--ledger <f>]
       PROGRAM: v<n> sha256=… bytes=…, then lib/capy-review-pass.js as one JSON string line (see the gstack Capy skill)
+  oversize --base <ref> --oversize-approval <file> [--out <dir>]
+      /ship's --oversize-approval (docs/ship-policy.md#oversize-approval): reads the owner approval record, then the diff a full reader
+      gets (the merge base with --base, under the base policy's selection) once. Over the ${REVIEW_DIFF_MAX_BYTES}-byte ceiling it prints
+      REVIEW_OVERSIZE_APPROVED: bytes=… approval=<file> sha256=…: the record replaces the pre-landing review, so /ship dispatches no
+      reader and gstack-ship-receipt write --oversize-approval records it. Within the ceiling it prints REVIEW_OVERSIZE: not applied
+      and the review runs as written. Both exit 0 and write nothing. A missing, unreadable, empty or non-UTF-8 record, or one over
+      16000 bytes, is OVERSIZE_APPROVAL_INVALID (exit 3); an unreadable diff is REVIEW_DIFF_UNREADABLE (exit 1, its stderr under --out).
+      pass, stage and render keep the ceiling: without this route an over-ceiling reader is still REVIEW_DIFF_TOO_LARGE.
 ${exitTableHelp()}`;
 
 const args = process.argv.slice(2);
@@ -530,6 +541,20 @@ function passStep(cmd: string): number {
   return EXIT.usage;
 }
 
+/** /ship's --oversize-approval: over the ceiling the owner's record replaces the review, within it the review runs (lib/review-oversize.ts). */
+function oversize(): number {
+  const a = readOversizeApproval(flag('--oversize-approval'));
+  if (!a.ok) { process.stderr.write(invalidLine('gstack-review-dispatch oversize', a.why) + '\n'); return EXIT.refused; }
+  const base = resolveBaseBranch(process.cwd(), flag('--base'));
+  const mb = mergeBaseWith(base);
+  if (!mb) throw new BriefError(`no merge base between ${base} and HEAD`);
+  const sel = standaloneSelection('full', base, mb, readersAt(checkoutRoot(), flag('--base')));
+  const d = selectionOf(mb, sel.exclude, sel.keep, sel.excerpt);
+  if (!d.ok) { process.stderr.write(unreadableLine('gstack-review-dispatch oversize', 'full', d, mb, base, path.resolve(flag('--out') ?? fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-oversize-')))) + '\n'); return EXIT.fail; }
+  process.stdout.write((d.bytes > REVIEW_DIFF_MAX_BYTES ? approvedLine(d.bytes, a.approval) : notAppliedLine(d.bytes)) + '\n');
+  return EXIT.ok;
+}
+
 function program(): number {
   const text = readFile(PROGRAM_FILE, 'pass program')!;
   const sha = promptHash(text);
@@ -582,6 +607,7 @@ function main(): number {
   if (cmd === 'program') return program();
   if (cmd === 'audit-fetch') return auditFetch();
   if (cmd === 'sweep') return sweep();
+  if (cmd === 'oversize') return oversize();
   if (['show', 'stage', 'chunk', 'mark', 'retry'].includes(cmd)) return passStep(cmd);
   const ledger = flag('--ledger');
   if (!ledger) { process.stderr.write(`gstack-review-dispatch ${cmd}: --ledger <file> is required\n`); return EXIT.usage; }

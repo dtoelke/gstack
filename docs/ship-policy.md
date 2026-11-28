@@ -1319,7 +1319,8 @@ receipt; a body without the section is read whole, so there a quoted block can b
 The ```` ```gstack-ship-receipt ```` block is the handoff record: identifiers
 first (`pr`, `head`, `version`, `base`), then the evidence (`gate`, `ci`,
 `head_tree`, `product_patch_id`, `gstack_version`, `review_depth`, `pregate`,
-`issues`, `approval`, `docs`, `review_loop`, `review_loop_exception`, `design`,
+`issues`, `approval`, `docs`, `review_loop`, `review_oversize_approval`
+([oversize approval](#oversize-approval)), `review_loop_exception`, `design`,
 `carry`, `no_stop`), validated
 against the `ship-receipt` schema (`gstack-artifact schema ship-receipt`) and
 read back by `gstack-ship-receipt read`, `result`, `carry` and the queue.
@@ -1612,7 +1613,37 @@ and `render`). A diff over 2,000,000 bytes (about 500K tokens) stops with
 fix chosen by where the policy stands; a `git diff` that fails or runs past
 120 seconds stops with
 [`REVIEW_DIFF_UNREADABLE`](troubleshooting.md#review-diff-unreadable), exit 1.
-There is no override flag: the recovery is a policy PR on the base, or a split.
+The recovery is a policy PR on the base, or a split, unless the repo owner
+approves shipping the PR unreviewed (below).
+
+<a id="oversize-approval"></a>
+**Oversize approval.** `/ship --oversize-approval <file>` lets an over-ceiling
+PR past the pre-landing review on the owner's recorded approval. The file is
+plain UTF-8 text of at most 16,000 bytes, not empty: what the owner approved and
+the evidence it rests on (a separate review, mechanical proofs, logs). A
+resumed run (`/ship --resume <record>`) takes the path from the invocation
+record, or from the flag given again. It changes nothing on its own:
+
+- Step 9 runs `gstack-review-dispatch oversize --base <base> --oversize-approval
+  <file>` first. It reads the record (a missing, unreadable, empty, non-UTF-8 or
+  too-large one is [`OVERSIZE_APPROVAL_INVALID`](troubleshooting.md#oversize-approval-invalid),
+  exit 3) and measures the diff a full reader gets under the base policy's
+  selection. Within the ceiling it prints `REVIEW_OVERSIZE: not applied` and the
+  review runs as written. Over it, it prints `REVIEW_OVERSIZE_APPROVED:` with
+  the bytes and the record's sha256, and /ship dispatches no reader: Steps
+  9.1–9.4 and 11 are skipped, nothing goes to the review log, and the tree at
+  that moment is the reviewed tree for Step 11.5 and Step 16.
+- `gstack-ship-receipt write --oversize-approval <file>` measures the head
+  again (within the ceiling it is `OVERSIZE_APPROVAL_INVALID`) and records
+  `review_oversize_approval`: `statement` (that the pre-landing review did not
+  run and the approval replaced it), `diff_bytes`, `max_bytes`,
+  `approval_sha256` and `approval`, the record's text word for word. Write then
+  needs no `--review-loop`, `--review-targeted` or `--review-exclude`, records
+  HEAD's selection, and the targeted check (write, carry and the queue) reads
+  `verdict=owner-approved`.
+- `pass`, `stage` and `render` keep the ceiling, and the outside voice is
+  unchanged: without this route an over-ceiling reader is still
+  `REVIEW_DIFF_TOO_LARGE`.
 
 <a id="readers"></a>
 ## `readers`: what reviewers may not fetch or open

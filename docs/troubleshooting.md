@@ -4087,7 +4087,25 @@ the base policy commit.
   `DIFF_KEEP:` is kept for another reason, and one the excerpt could not be
   built for moves to the reader's keep command and counts whole.
 
-There is no override flag. See [the review ceiling](ship-policy.md#review-diff-ceiling).
+When the repo owner has already decided the PR ships unsplit (a mechanical change
+proved some other way), the one override is the owner's recorded approval:
+`/ship --oversize-approval <file>` ([oversize approval](ship-policy.md#oversize-approval)).
+See [the review ceiling](ship-policy.md#review-diff-ceiling).
+
+<a id="oversize-approval-invalid"></a>
+### `OVERSIZE_APPROVAL_INVALID`
+
+**Meaning.** `/ship --oversize-approval <file>` could not use the record:
+`gstack-review-dispatch oversize` or `gstack-ship-receipt write
+--oversize-approval` found it missing, unreadable, empty, not UTF-8 text or
+over 16,000 bytes (exit 3, nothing written). At receipt write it also means
+the head's reviewer diff now fits the 2,000,000-byte ceiling, so there is no
+over-ceiling review for the approval to replace.
+
+**Fix.** Point the flag at the owner's approval: a plain text file naming what
+was approved and the evidence it rests on, within 16,000 bytes. When the diff
+fits the ceiling, run the pre-landing review (Step 9 and Step 11) and write the
+receipt without the flag.
 
 <a id="review-diff-unreadable"></a>
 ### `REVIEW_DIFF_UNREADABLE`

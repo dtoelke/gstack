@@ -1,5 +1,8 @@
 <!-- AUTO-GENERATED from adversarial.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
+**After Step 9's `REVIEW_OVERSIZE_APPROVED:`** run no reader here (native, outside voice or targeted):
+print `ADVERSARIAL: skipped (owner approval)` and continue at the learnings refresh below.
+
 **Step 9's last full-pass plan governs this step:** run the native pass only on
 `DISPATCH: adversarial-native` and the outside voice only on
 `DISPATCH: outside-voice`. Without the native line (light depth at runtime 0;

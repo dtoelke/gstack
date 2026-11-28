@@ -601,6 +601,11 @@ export const RELEASE_RESULT_CODES = {
     summary: 'git could not read a reviewer\'s diff (reason=timeout after timeout_ms, or reason=git-exit with git\'s exit code), so /ship stopped; the full stderr, with remote URLs redacted, is in the log= file',
     fix: 'timeout: rerun once unchanged, then split the PR or exclude its largest data folders on the base; git exit 128: git fetch origin <base>, then rerun once; anything else: stop and ask a person',
   },
+  OVERSIZE_APPROVAL_INVALID: {
+    anchor: 'oversize-approval-invalid',
+    summary: 'the owner approval record --oversize-approval names is missing, unreadable, empty, not UTF-8 text or over 16,000 bytes, or (at receipt write) the head\'s reviewer diff fits the review ceiling, so the approval cannot replace the pre-landing review; nothing was written',
+    fix: 'pass a readable, non-empty text file of at most 16,000 bytes holding the owner\'s approval and the evidence it cites; when the diff fits the ceiling, run the pre-landing review and write without --oversize-approval',
+  },
   REVIEW_PLAN_STOPPED: {
     anchor: 'review-plan-stopped',
     summary: 'gstack-review-plan did not finish inside the pass (reason=timeout after timeout_ms, reason=signal when something killed it, reason=spawn when it could not start), so the review stopped before any reader ran: gstack-review-dispatch pass writes no manifest, and a plan run by itself prints no plan',

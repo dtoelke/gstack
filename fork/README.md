@@ -19,6 +19,12 @@ Everything the fork adds is a commit on `main`; `git log --first-parent
     that includes it; the `vitest_scripts` config key limits which scripts'
     configs run.
   - supervise: the stall guard counts CPU across the runner's process tree.
+- **Oversize approval** (`lib/review-oversize.ts`, `bin/gstack-review-dispatch oversize`,
+  `gstack-ship-receipt write --oversize-approval`, the /ship Step 9, 11, 11.5 and receipt
+  steps, `docs/ship-policy.md#oversize-approval`, `test/review-oversize.test.ts`): a diff
+  over the review ceiling ships on the repo owner's recorded approval,
+  `/ship --oversize-approval <file>`, in place of the pre-landing review; the receipt
+  carries the approval word for word. Without the flag the ceiling refuses as before.
 - **Fork wiring** (`bin/gstack-update-check`, `fork/`): the version check
   reads this fork instead of upstream, and merges upstream into the fork
   first.
@@ -61,7 +67,8 @@ git fetch upstream main
 git merge upstream/main          # fix the conflicts, then git commit
 bun install --frozen-lockfile
 bun test test/pregate-import-graph-paths.test.ts test/pregate-policy-lane-verdicts.test.ts \
-  test/pregate-removed-paths.test.ts test/pregate-selection.test.ts test/pregate-supervise.test.ts
+  test/pregate-removed-paths.test.ts test/pregate-selection.test.ts test/pregate-supervise.test.ts \
+  test/review-oversize.test.ts
 git push origin main
 ```
 

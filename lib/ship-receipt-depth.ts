@@ -259,15 +259,17 @@ export interface DepthVerdict { ok: boolean; line: string; message?: string }
 /**
  * The classes the head needs against the classes a done targeted pass covered; a required class left uncovered (no pass,
  * a failed or unrun pass, or a pass on other classes) is refused (GST-966). A receipt with neither gstack_version nor
- * review_depth predates targeted receipts, as receiptDepthVerdict treats it, and is accepted as legacy.
+ * review_depth predates targeted receipts, as receiptDepthVerdict treats it, and is accepted as legacy. A receipt whose
+ * review_oversize_approval replaced the review (lib/review-oversize.ts) is accepted: no reader ran, the targeted one included.
  */
 export function receiptTargetedVerdict(required: readonly TargetedClass[], r: ShipReceipt): DepthVerdict {
   const rt = r.review_targeted;
   const covered: readonly string[] = rt?.status === 'done' ? rt.classes : [];
   const missing = required.filter(c => !covered.includes(c));
-  const verdict = !missing.length ? 'ok' : rt?.status === 'failed' ? 'failed' : 'missing';
+  const verdict = !missing.length ? 'ok' : r.review_oversize_approval ? 'owner-approved' : rt?.status === 'failed' ? 'failed' : 'missing';
   const line = `REVIEW_TARGETED: required=${classList(required)} receipt=${rt ? classList(covered) : 'legacy'} verdict=${verdict}`;
   if (!missing.length) return { ok: true, line };
+  if (r.review_oversize_approval) return { ok: true, line: `${line} (the recorded owner approval replaced the review of an over-ceiling diff)` };
   if (!rt && !r.review_depth && !r.gstack_version) return { ok: true, line: `${line} (legacy receipt, written before receipts recorded review_targeted; accepted)` };
   const why = !rt ? 'records no targeted pass' : rt.status === 'failed' ? 'records that its targeted pass failed' : rt.status === 'not-run' ? 'records that its targeted pass did not run' : `covers ${classList(covered)} only`;
   return { ok: false, line, message: `the head requires the targeted reader on ${missing.join(', ')}, but the receipt ${why}` };

@@ -15,6 +15,15 @@ Steps 10–11 queue findings without editing; include those findings in this pas
 Every repeat starts before the checklist read and captures a fresh REVIEW_START.
 Finish the complete review and QA before applying any fix in Step 9.4.
 
+**Oversize approval.** With /ship's `--oversize-approval <file>`, every entry first runs
+`~/.claude/skills/gstack/bin/gstack-review-dispatch oversize --base <base> --oversize-approval <file>`.
+`OVERSIZE_APPROVAL_INVALID` is a STOP. `REVIEW_OVERSIZE: not applied`: continue below as written.
+`REVIEW_OVERSIZE_APPROVED:` (the diff is over the review ceiling) replaces this step: save the line,
+`~/.claude/skills/gstack/bin/gstack-wtree` as the reviewed tree and the merge base; print
+`Pre-Landing Review: replaced by the recorded owner approval (<bytes> bytes, over the review ceiling)`
+and `Gate edits: UNAVAILABLE — pre-landing review replaced by the owner approval`; run no plan,
+reader, gate scan, QA, log row, stub or repeat decision; continue at Step 10.
+
 **Review plan.** Pass 1 runs `~/.claude/skills/gstack/bin/gstack-review-plan
 --base <base>`, plus `--depth-floor <d>` on every plan run when the /ship prompt
 gave `--depth-floor <d>` (it only raises), and Step 1's `PR_REVIEW_FLAGS:` on every plan run (the PR's

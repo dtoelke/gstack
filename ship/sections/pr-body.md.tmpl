@@ -110,7 +110,8 @@ details for cards whose file type has no known comment syntax.>
 ZERO-RUN lane never reaches this body unresolved.>
 
 ## Pre-Landing Review
-<findings from Step 9 code review in plain words, or "No issues found."; link long review output instead of pasting it.>
+<findings from Step 9 code review in plain words, or "No issues found."; link long review output instead of pasting it.
+After `REVIEW_OVERSIZE_APPROVED:`: say the pre-landing review did not run and the recorded owner approval replaced it, then quote the record as written.>
 <In the Agent notes section, never here: Step 9.4's `REVIEW_LOOP:` line, each `Ruled note: …` line `gstack-approvals rulings` prints, verbatim: a finding the owner ruled a disclosed note,
 with its ruler and reason; each `Gate disposition: …` line `gstack-approvals dispositions` prints, verbatim; finish's `MECHANICAL: x` as `Mechanical retake: x` and its `UID_SIDECAR: x (beside y)` as `Godot UID sidecar: x (beside y)`. `gstack-ship-receipt write --body` refuses a body missing one.>
 <Gate edits: in the Agent notes section, Step 9's latest `Gate edits:` line verbatim — `none detected (...)`,
@@ -238,6 +239,9 @@ NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: 
 ~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/targeted.json ] && echo --review-targeted @.gstack/tmp/targeted.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
 ```
 
+After Step 9's `REVIEW_OVERSIZE_APPROVED:`, write without the summary line, `--review-loop`,
+`--review-targeted` or `--review-exclude`, and add `--oversize-approval <file>`: the receipt records the
+approval word for word as `review_oversize_approval` (an `OVERSIZE_APPROVAL_INVALID` refusal is a STOP).
 If write refuses `review_targeted` for a docs claim added after the read, or after a granted fix round (add its `--grant`), rerun Step 9's plan with `--range-base <its head>
 --targeted-ran <its targeted_patch_id>`; on `NEXT: targeted`, run that one reader (`pass`, its voices stage,
 `verify --targeted-out .gstack/tmp/targeted.json`) and write again.

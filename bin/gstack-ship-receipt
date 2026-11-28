@@ -7,7 +7,7 @@
  *                             [--session-kind <k>] [--artifacts-consumed <n>/<m>] [--run <id>] [--thread <id>]
  *                             [--receipt <tree-receipt.json>] [--policy <label>] [--preregistration <text>] [--history <text>]
  *                             [--pregate <pregate.json>] [--issues <json|@file>] [--approval <line>]... [--approval-run <dir>]...
- *                             [--base-red <pause.json>]
+ *                             [--base-red <pause.json>] [--oversize-approval <file>]
  *                             [--out <file>] [--body <pr-body.md>] [--json]
  *   gstack-ship-receipt read --pr <n> [--repo <owner/repo>] [--check-prose] [--json]
  *   gstack-ship-receipt read --body <file> [--json]
@@ -70,6 +70,8 @@ import { grantFor, readReviewRoundGrants, type ReviewRoundGrant } from '../lib/r
 import { readMechanicalLines } from '../lib/ship-mechanical';
 import { isRegistryUnavailable, loadRegistryFromBase } from '../lib/regen';
 import { runCalls } from '../lib/ship-clock';
+import { fullSelection, invalidLine, oversizeRecord, readOversizeApproval, underLine } from '../lib/review-oversize';
+import { REVIEW_DIFF_MAX_BYTES } from '../lib/review-exclude';
 
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
@@ -161,6 +163,11 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   --platform-review <id> (NEXT: platform's PLATFORM_REVIEW: id): records review_depth platform with capy-ai[bot]'s review <id> at HEAD;
   refused (RECEIPT_INVALID) unless the base policy has review.platform on, HEAD needs light review of a docs or tests diff with
   no numeric, results or prereg claims, and that review is on the PR at HEAD. review_depth.mode records lean, panel or platform.
+  --oversize-approval <file> (the owner approval record /ship's --oversize-approval named; docs/ship-policy.md#oversize-approval):
+  measures HEAD's reviewer diff under the base policy's selection again and, over the ${REVIEW_DIFF_MAX_BYTES}-byte review ceiling,
+  records the record's text word for word as review_oversize_approval, stating that it replaced the pre-landing review; the
+  review_exclude and targeted checks then pass, since no reader read the diff. A missing, unreadable, empty or non-UTF-8 record,
+  one over 16000 bytes, or a diff that fits the ceiling is OVERSIZE_APPROVAL_INVALID (exit 3) and nothing is written.
   --review-targeted <json|@file> ({classes, rules, brief_sha, status, findings, raised_by, head}: gstack-review-dispatch verify
   --targeted-out); recorded as review_targeted bound to the receipt's product_patch_id, and refused (RECEIPT_INVALID) when the
   commit the reader read (head) is not an ancestor or a change since it carries a targeted class (gate scan included). write and carry
@@ -337,9 +344,19 @@ function cmdWrite(rest: string[], json: boolean): number {
     reviewDepth = p.depth;
   }
   if (review.exclude.state === 'refused') { for (const l of review.exclude.lines) process.stderr.write(`${l}; nothing written\n`); return EXIT.refused; }
+  let oversize: ReturnType<typeof oversizeRecord> | undefined;
+  if (rest.includes('--oversize-approval')) {
+    const a = readOversizeApproval(flag(rest, '--oversize-approval'));
+    if (!a.ok) { process.stderr.write(invalidLine('gstack-ship-receipt write', a.why) + '\n'); return EXIT.refused; }
+    const mb = git(['merge-base', `origin/${base.replace(/^origin\//, '')}`, headSha ?? head], repoRoot) ?? git(['merge-base', base, headSha ?? head], repoRoot);
+    const d = mb ? fullSelection(repoRoot, mb, review.exclude) : undefined;
+    if (!d?.ok) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--oversize-approval: cannot read ${head.slice(0, 12)}'s diff against ${base} to check it is over the review ceiling${d && !d.ok ? ` (${d.reason})` : ' (no merge base)'}; nothing written`) + '\n'); return EXIT.fail; }
+    if (d.bytes <= REVIEW_DIFF_MAX_BYTES) { process.stderr.write(underLine('gstack-ship-receipt write', d.bytes) + '\n'); return EXIT.refused; }
+    oversize = oversizeRecord(d.bytes, a.approval);
+  }
   const excludeNow = review.exclude.state === 'active' ? review.exclude.record : null;
   const excludeGiven = flag(rest, '--review-exclude') ?? 'none';
-  const excludeBound = writeExcludeBinds(repoRoot, base, headSha ?? head, review, flag(rest, '--review-exclude'), flag(rest, '--docs-post'), flag(rest, '--docs-pre'));
+  const excludeBound = oversize ? { ok: true as const, line: undefined } : writeExcludeBinds(repoRoot, base, headSha ?? head, review, flag(rest, '--review-exclude'), flag(rest, '--docs-post'), flag(rest, '--docs-pre'));
   if (!excludeBound.ok) {
     process.stderr.write(`gstack-ship-receipt write: field=review_exclude expected=${excludeNow?.digest ?? 'none'} recorded=${excludeGiven} source=${excludeNow?.source ?? `origin/${base} (no review_exclude_paths)`}: the --review-exclude argument names another selection than ${base}'s review_exclude_paths gives ${head.slice(0, 12)} (write compares the argument, not the review ledger)${flag(rest, '--review-exclude') === undefined ? '; no --review-exclude was given, so write compared none' : ''}${excludeBound.why ? `; the docs-audit exception does not apply: ${excludeBound.why}` : ''}; fix: when only Step 14.5's docs audit changed files under review_exclude_paths after the review, pass its --docs-post <audit-id>-post.json and --docs-pre <its Prepare snapshot>; otherwise rerun /ship's review on ${head.slice(0, 12)} (gstack-review-dispatch pass --base ${base}), run gstack-review-dispatch verify --ledger <ledger> and write with the --review-exclude <d> its REVIEW_EXCLUDE_RECORD: line prints (none when it prints no such line); nothing written (RECEIPT_INVALID)\n`);
     return EXIT.fail;
@@ -383,7 +400,7 @@ function cmdWrite(rest: string[], json: boolean): number {
       session_kind: sessionKind, artifacts_consumed: flag(rest, '--artifacts-consumed'), run: flag(rest, '--run'), thread: flag(rest, '--thread'),
       policy: flag(rest, '--policy') ?? tree?.policy, queue_mode: flag(rest, '--queue-mode'), preregistration: flag(rest, '--preregistration'), history: flag(rest, '--history'),
       ...pregate, issues: issuesFile ? receiptIssuesFrom(issuesFile) : undefined, approval: approval.kind === 'ok' ? approval.approval : undefined,
-      review_loop: reviewLoop, ...(docs?.ok ? { docs: docs.docs } : {}), ...product,
+      review_loop: reviewLoop, review_oversize_approval: oversize, ...(docs?.ok ? { docs: docs.docs } : {}), ...product,
       gstack_version: installedGstackVersion(), review_depth: reviewDepth, review_loop_exception: loopException?.ok ? loopException.exception : undefined, review_round_grants: roundGrantsFor(repoRoot, flag(rest, '--pr')), ruled_notes: ruledNotes.length ? ruledNotes.map(publicRuledNote) : undefined, gate_dispositions: gateDispositions.map(publicGateDisposition), mechanical: mechanical.length ? mechanical : undefined, review_targeted: targeted?.ok ? targeted.targeted : undefined,
       design: review.frontend ? { mode: 'static', reason: 'no preview declared' } : undefined,
       base_red: pause ? receiptBaseRed(pause) : undefined,
