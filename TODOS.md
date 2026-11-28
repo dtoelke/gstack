@@ -2,10 +2,6 @@
 
 ## NEXT PRIORITY
 
-### P1: /office-hours parity pin after the resource move (filed 2026-11-17, GST-3024)
-
-- **Set the office-hours parity ratio in `test/helpers/carve-guards.ts` to the measured value.** The resource move (#4463) freed about 8.6 KB but left the pin at 1.1993. The content change that follows it sets the measured ratio with its reason; if that change slips, lower the pin on its own (a pin may go down freely). Deferred from plan: handoffs/office-hours-2026-11-17/plan.md (GStack Minder drive). **Effort:** S. **Priority:** P1.
-
 ### P3: `/plan-eng-review` return follow-up (filed 2026-11-15, GST-2726)
 
 - **Decide whether `plan-eng-multi-finding-batching` rejoins the weekly lane.** The cut of the standalone skill (GST-1698) took it out through `PERIODIC_CI_EXCLUDE`, because /autoplan Phase 3 auto-decides findings. The standalone `/plan-eng-review` is back (GST-2726) and asks one question per eng finding again, so the case reaches a shipped entry. Running it weekly is paid spend, so the call belongs to the measurement plan in GST-1966. The standalone paid cases deleted with the cut (`plan-eng-plan-mode`, `plan-eng-finding-floor`, `plan-eng-review-artifact-full`) are not restored either. **Effort:** S. **Priority:** P3.
@@ -87,8 +83,6 @@ The 158 older open issues were re-checked against main 5cb5e1c (v1.91.83.0). Of 
   - #1060: tracked as "Quote-aware masking in `check-careful.sh`" under the Oct 8 safety hooks follow-ups. **Priority:** P3.
 - **Sessions**
   - #1651 part B: tracked under the office-hours and timeline follow-ups above. **Priority:** P3.
-- **/cso**
-  - #2993: tracked under the /cso capacity follow-ups above. **Priority:** P2.
 - **Dependency security ledgers** (not code defects; keep open until the trigger)
   - `.osv-scanner.toml` ignores katex 0.16.47 in lib/diagram-render (GHSA-238p-pmpm-9mq7, low) until 2027-01-31. The fix (0.18.2) is outside mermaid 11's range; when mermaid-js/mermaid#8388 ships, override katex, rebuild the bundle and drop the ignore. **Effort:** S. **Priority:** P3.
   - #2753 residual: html-to-docx 1.8.0 bundles its own image-size 1.x, which the package.json override cannot reach. `make-pdf --to docx` never hands it ICNS bytes (make-pdf/src/docx-images.ts), but with `--allow-network` html-to-docx downloads remote images and sizes them itself. Inline remote images before the guard for docx, or replace html-to-docx. Revisit 2026-12-15. **Effort:** M. **Priority:** P2.
@@ -185,31 +179,6 @@ Left open by the iPad and route-drop release, each with its reason.
   hook would let gesture-driven apps route `/tap` and `/swipe` to their own
   handlers. **Effort:** M. **Priority:** P3.
 
-### P1/P2: /cso capacity follow-ups (filed 2026-10-08)
-
-Left open by v1.91.42.0, which lifted the snapshot file-count ceiling.
-
-- **Tracked symlinks refuse the whole /cso run** — `capture()` fails closed on
-  any tracked symlink ("Symlink or special source file"). 5 of 8 mid-size OSS
-  repos measured for v1.91.42.0 stop there (django, rails, terraform, grafana,
-  vscode; 1-10 symlinks each, mostly test fixtures). Recording them as unread
-  exclusions in the manifest, like dependency trees, is a security design call
-  for Garry. **Effort:** M. **Priority:** P1.
-- **64 MiB aggregate source cap (#2993)** — files over 1 MiB are withheld from
-  the audit but still read and counted. Stream-hash them without counting
-  toward the cap, report them as unread coverage, and add an admission estimate
-  to `doctor`. grafana (211 MiB) and vscode (540 MiB) hit it once symlinks are
-  out of the way. A `GSTACK_CSO_SNAPSHOT_MAX_BYTES` knob was deferred with it.
-  **Effort:** L. **Priority:** P2.
-- **`inspect` prints the whole public manifest** — about 2.8 MB of stdout for
-  5,000 files, more than an agent's tool output keeps. The skill reads paths
-  from it, so trimming it is a skill-contract change with evals.
-  **Effort:** M. **Priority:** P2.
-- **Repair bundles carry every transformation** — `lib/cso/verification.ts`
-  binds the full transformation list into a 1 MiB immutable bundle. Only
-  runtime verification writes bundles, and no qualified runtime catalog exists
-  yet. **Effort:** M. **Priority:** P3.
-
 ### P2/P3: iOS QA fix-wave follow-ups (filed 2026-10-07, v1.91.38.0)
 
 Left open by the iPad and route-drop release, each with its reason.
@@ -279,10 +248,6 @@ Left open by the Oct 7 wave (docs/designs/FOLLOWUP_WAVE_2026_10_07.md), each wit
   per-file hold. **Effort:** L. **Priority:** P3.
 - **Timed novice install journey** — measure a fresh install to a first skill
   run, end to end. Deferred: outside a fix wave. **Effort:** M. **Priority:** P3.
-- **Native Windows Docker transport for /cso (#3028)** — `lib/cso/docker.ts`
-  accepts only `unix:///` endpoints, so /cso on Windows reports "static
-  assessment only" even with a trusted `docker.exe`. Add named-pipe transport
-  with the same trust checks. **Effort:** L. **Priority:** P2.
 
 ### P2/P3: reliability follow-ups deferrals (filed 2026-10-04, v1.91.30.0)
 
@@ -408,13 +373,6 @@ From the approved 2026-10 test/eval/CI audit plan; the audit PR files these.
   of compiling, or a signed launcher. **Needs:** Garry's code-signing account
   and certificate decision; a Windows 11 machine with Smart App Control on to
   verify. **Effort:** L. **Priority:** P2.
-- **Find what deletes the staged CSO files during publish on #3071's machine** —
-  PR C1 made the failure non-fatal, cleared the parent's EXIT trap before the
-  native publisher `exec`, and records the outcome, but the root cause is
-  unproven (one reporter; `windows-latest` CI publishes fine). Ask for
-  `bin/.gstack-cso-build.log`, `bash -x scripts/build-cso.sh` and a Process
-  Monitor trace of the stage directory. **Effort:** M (needs the reporter's
-  machine). **Priority:** P3.
 - **Verify the Smart App Control error text on a real SAC machine** — the
   launch probe (`bin/gstack-launch-probe.sh`) classifies exit 126/127 and
   application-control messages as blocked from reporters' captures; nobody has
@@ -977,7 +935,7 @@ wave"). Each was explicitly deferred with rationale, not dropped:
   landed in v1.67), #2446 (Cua), #2448 (tiered outside voice), #2412 (lens
   layer), #2241 (/grok), #2507 (pi host), #2298 (Kimi host), #2438+#2436
   (gbrain doc-sync pair, ordered), #2442 (portable skill roots), #2534
-  (gbrain MCP routing), #2535 (outside voice for /investigate,/cso,/devex),
+  (gbrain MCP routing), #2535 (outside voice for /investigate,/devex),
   #2576 (fast-ship rework — re-evaluate against v1.66's CI speedup),
   #2580 (land-and-deploy CI tiers — human-gate UX needs maintainer call).
 
@@ -1480,7 +1438,6 @@ bugs it found and left alone because fixing them changes behavior:
 - `bin/gstack-memory-ingest.ts` (2,674 lines; `ingestPass` is ~600 lines).
 - `scripts/resolvers/design.ts` `generateDesignMethodology` (503 lines).
 - `browse/src/browser-manager.ts` (2,143 lines) and `browse/src/cli.ts` (2,018 lines).
-- `lib/cso/*` dense one-line style.
 - Browse root-token denials disagree: some routes answer 401 `Unauthorized`,
   others 403 `Root token required`. The route table's per-kind denial map
   (`browse/src/routes/table.ts`) pins today's split.
@@ -1493,9 +1450,6 @@ bugs it found and left alone because fixing them changes behavior:
 - Claude Code plugin-mode state (a pointer from `~/.gstack` to
   `CLAUDE_PLUGIN_DATA`, plus merge, `--explain` and uninstall participation),
   deferred by the W1 evidence gate: no official plugin distribution exists.
-- The CSO native launchers (`lib/cso/launcher*.c`) pass only `HOME`,
-  `GSTACK_HOME` and `CLAUDE_PLUGIN_*` to the core, so `/cso` ignores an
-  exported `GSTACK_STATE_ROOT` / `GSTACK_STATE_DIR`. Needs a native rebuild.
 - TODOS.md itself (4,500+ lines) needs restructuring.
 
 **Effort:** M per item. **Priority:** P3.
@@ -3898,7 +3852,7 @@ Deferred from plan: /home/user/.capy/drive/captain-gstack-minder/plans/GSTA-165.
 
 **What:** Add `useWorktree?: boolean` option to `runSkillTest()` so any Claude E2E test can opt into worktree mode for full repo context instead of tmpdir fixtures.
 
-**Why:** Some Claude E2E tests (CSO audit, review-sql-injection) create minimal fake repos but would produce more realistic results with full repo context. The infrastructure exists (`describeWithWorktree()` in e2e-helpers.ts) — this extends it to the session-runner level.
+**Why:** Some Claude E2E tests (review-sql-injection) create minimal fake repos but would produce more realistic results with full repo context. The infrastructure exists (`describeWithWorktree()` in e2e-helpers.ts) — this extends it to the session-runner level.
 
 **Context:** WorktreeManager shipped in v0.11.12.0. Currently only Gemini/Codex tests use worktrees. Claude tests use planted-bug fixture repos which are correct for their purpose, but new tests that want real repo context can use `describeWithWorktree()` today. This TODO is about making it even easier via a flag on `runSkillTest()`.
 
@@ -5513,9 +5467,10 @@ Garry for each; revisit 2026-10-29 unless a date says otherwise.
   (`['paste', 'enter', 'end_turn']`). Wait for the CLI's own write instead of a
   timer (docs/TESTING_INTERNALS.md#flake-ledger). **Effort:** S. **Priority:** P2.
 - **Split the free files the weekly seed puts over 60 s** —
-  `test/setup-install-registry.test.ts` (117 s), `test/brain-sync.test.ts` (91 s)
-  and `test/setup-codex-scope.test.ts` (77 s) are allowlisted with this todo in
-  `scripts/free-test-seed-allowlist.json` (2026-10-31 recording, run 41229924108).
+  `test/setup-install-registry.test.ts` (117 s) and `test/brain-sync.test.ts` (91 s)
+  are allowlisted with this todo in
+  `scripts/free-test-seed-allowlist.json` (2026-10-31 recording, run 41229924108);
+  `test/setup-codex-scope.test.ts` left the list at 58 s in the 2026-11-22 recording.
   `test/host-renders-prune.test.ts`, `test/setup-codex-scope-namespaces.test.ts`
   and seven other files the recordings put over 60 s were split in
   GSTA-151. Split each remaining file by describe block, rerun `bun run test:ubicloud --record-durations` and

@@ -1,13 +1,13 @@
 ---
-name: ship
+name: gstack-ship
 preamble-tier: 4
 version: 1.0.0
 description: |
   Ship it: merge the base, run tests, review the diff, bump VERSION and CHANGELOG,
-  push and create a PR. Use when asked to "ship", "deploy", "deploy this",
-  "push to main", "create a PR", "merge and push", or "get it deployed".
+  push and create a PR. Use when asked to "ship", "ship it", "push to main",
+  "create a PR" or "open a pull request". Deploying is /land-and-deploy.
   Proactively invoke this skill (do NOT push/PR directly) when the user says code
-  is ready, asks about deploying, wants to push code up, or asks to create a PR. (gstack)
+  is ready, wants to push code up, or asks to create a PR. (gstack)
 codex_default_prompt: "Use $gstack-ship to take this branch to a pull request: merge the base, run the tests, review the diff, stamp the version and changelog, then push and open or update the PR."
 allowed-tools:
   - Bash
@@ -64,10 +64,6 @@ or `--continue <handoff>` re-attach. Step 1 runs `gstack-ship-budget start --rec
 read `~/.claude/skills/gstack/ship/sections/budget-handoff.md`, `check` at each step boundary and dispatch
 batch, obey `verdict=`, `close` before Step 22.
 
-**Oversize approval** (docs/ship-policy.md#oversize-approval): `--oversize-approval <file>` names the owner's
-approval record that replaces the pre-landing review of an over-ceiling diff. Save its absolute path under
-**Decisions**; a `--resume <record>` run reads it there. Step 9 decides whether it applies.
-
 A **receipt** is saved evidence of a check's command, result and consumed content.
 A review's **start token** is the opaque value returned by `gstack-review-log --start`
 before it reads the diff. Keep `REVIEW_START` for Step 9, a separate `PASS_START` for
@@ -79,13 +75,13 @@ compare two with `git diff <old-tree> <new-tree>`.
 **Review policy** (docs/review-policy.md): only a finding that would fail a test,
 break production, or lose data or secrets blocks a pass; the rest is a PR-body
 note. Step 9's plan sets both reviews' depth (`--depth-floor standard|full` only
-raises it). Pass 1 reads the diff, later passes the range; the cap is two rounds under `frozen`
-(fix-checks included), else Step 9.4's third fix cycle. `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
-is the knob; the receipt's `review_loop` records the outcome.
+raises it). Pass 1 reads the diff, later passes the range; the cap is two rounds per PR under `frozen`
+(then a read-only review if code changed), else Step 9.4's third fix cycle. `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
+is the knob.
 
 ### Ship control flow
 
-You, the **parent** running /ship, own advancement; children return evidence, not
+You, the **parent** running /gstack-ship, own advancement; children return evidence, not
 permission to proceed. Follow the saved work list:
 
 1. Start with Steps 1–21 in order, including 6.5, 11.5 and 14.5. Advance only after
@@ -104,7 +100,7 @@ The unchanged release steps follow. STOP and AskUserQuestion gates still apply d
 Keep the same attempt counts throughout the invocation. A range ending at Step 14
 does not enter Step 14.5. A range including Step 14.5 enters its existing audit
 decision, not an unconditional new launch; its initial-plus-ONE limit never resets.
-Permitted repairs continue in this invocation without restarting /ship.
+Permitted repairs continue in this invocation without restarting /gstack-ship.
 
 ---
 
@@ -183,7 +179,7 @@ not web services already deployed.
 3. **If A:** Add packaging/publish configuration using repository CI conventions.
    Ask for unknown targets, registries or access first; never invent credentials.
    Recheck against the artifact and include the workflow in tests and review.
-   Do not publish a release during `/ship`.
+   Do not publish a release during `/gstack-ship`.
 4. Otherwise continue without a pipeline.
 
 ---
@@ -220,26 +216,22 @@ repeat Step 2 (decisions included) on the merged content, then Step 4.
 ## Step 11.5: Bind the reviews
 
 1. **Select the two reviews.** Run `~/.claude/skills/gstack/bin/gstack-review-read`.
-   Select this invocation's final Step 9 record (`skill:"review"`, `via:"ship"`, or a
-   last 3.5 `review-fix-check`) and Step 11 native record (`skill:"adversarial-review"`;
+   Select this invocation's final Step 9 record (`skill:"review"`, `via:"ship"`) and Step 11 native record (`skill:"adversarial-review"`;
    none after `ADVERSARIAL: skipped`). Match each to its saved
    handle, original token and source; reject outside-provider or older records.
 2. **Compare their content.** All three snapshots must match: the native record's
-   `wtree` (its `review_binding.state` `verified`), the Step 9 record's
-   `review_binding.start_wtree` and `review_binding.end_wtree`; after a planned skip, the
-   last two with `review_freshness` `CURRENT`. A mismatch or a missing required
-   record/field blocks release preparation: report **Review records missing or mismatched**
-   and insert `9 → 10 → 11 → 11.5` before Step 12. Bind the new records at 11.5.
-   Never attach new tokens to old work.
+   `wtree` (`review_binding.state` `verified`; `end_wtree` if `ruled_notes` read
+   `CURRENT`), the Step 9 record's `review_binding.start_wtree` and
+   `review_binding.end_wtree`; after a planned skip, the last two with
+   `review_freshness` `CURRENT`. A mismatch or missing record/field blocks release:
+   report **Review records missing or mismatched** and insert `9 → 10 → 11 → 11.5`
+   before Step 12. Bind new records at 11.5. Never attach new tokens to old work.
 3. **Preserve any QA exception.** A named probe-risk exception may leave Step 9.4's
    root `wtree` absent; item 2 still compares its start/end snapshots. Matching content
    does not mean failed or unrun probes passed. Keep Step 9.4's incomplete flags
    and the user's exception.
 4. **Save the evidence.** Save both records and matching **reviewed tree** for
-   Step 16, with its merge base. Continue to Step 12.
-
-After Step 9's `REVIEW_OVERSIZE_APPROVED:` no review record exists: items 1–3 do not apply;
-the reviewed tree and merge base Step 9 saved are the evidence. Continue to Step 12.
+   Step 16, with its merge base.
 
 ## Step 12: Version bump (auto-decide)
 

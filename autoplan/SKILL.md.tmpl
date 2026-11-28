@@ -8,7 +8,7 @@ description: |
   borderline scope, outside-review disagreements) at one approval gate. Use when
   asked to "auto review", "autoplan", "run all reviews", "review this plan
   automatically", or "make the decisions for me". (gstack)
-codex_default_prompt: "Use $gstack-autoplan to run the CEO, design, DX and eng reviews over this plan in one pass, decide the routine questions itself, and stop at a single approval gate."
+codex_default_prompt: "Use $autoplan to run the CEO, design, DX and eng reviews over this plan in one pass, decide the routine questions itself, and stop at a single approval gate."
 voice-triggers:
   - "auto plan"
   - "automatic review"
@@ -202,7 +202,7 @@ BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-')
 DATETIME=$(date +%Y%m%d-%H%M%S)
 echo "SLUG=$SLUG"
 echo "RESTORE_PATH=$_AP/${BRANCH}-autoplan-restore-${DATETIME}.md"
-echo "RUN_ID=${BRANCH}-${DATETIME}"; ~/.claude/skills/gstack/bin/gstack-autoplan-timing estimate --run "${BRANCH}-${DATETIME}" --out "$_AP"
+_ID=${BRANCH}-autoplan-$DATETIME; echo "RUN_ID=$_ID"; ~/.claude/skills/gstack/bin/gstack-autoplan-timing estimate --run "$_ID" --out "$_AP"
 ```
 
 Before scope/review:
@@ -403,7 +403,7 @@ the plan as first written. First match: any `pending` id = approve nothing (bare
 Read `sections/unattended.md` and settle the gate by its gate rule instead.
 
 **Option handling:**
-- A: mark APPROVED, run `~/.claude/skills/gstack/bin/gstack-owner-brief close --out "$_AP" --plan <ACTIVE_PLAN>`, write review logs, suggest /ship
+- A: mark APPROVED, run `~/.claude/skills/gstack/bin/gstack-owner-brief close --out "$_AP" --plan <ACTIVE_PLAN>`, write review logs, suggest /gstack-ship
 - B: apply each chosen change, rerun as in D before re-presenting the gate; same 3-cycle cap as D.
 - B2: apply each accepted User Challenge (rejected ones keep the user's direction), re-run Eng, re-present the gate.
 - C: answer freeform, re-present the gate
@@ -423,7 +423,7 @@ resumes the existing one and its checkpoint.
 
 ## Completion: Write Review Logs
 
-On approval, log each completed review for /ship's dashboard, substituting
+On approval, log each completed review for /gstack-ship's dashboard, substituting
 TIMESTAMP, STATUS ("clean" or "issues_open") and N.
 
 ```bash

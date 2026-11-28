@@ -16,6 +16,7 @@ import { isDocsEmptyLane, isInertNoTests, isProtectedTree } from './docs-lane';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildGraph, isTestFile, listRepoFiles, testsFor, type Graph } from './import-graph';
+import { playwrightOwned } from './playwright-spec';
 import { stampFileKind, versionStampOnly } from './stamp-only';
 import type { PregateContext, RemoteObligation } from './types';
 import type { Lane } from './workflows';
@@ -57,6 +58,22 @@ export function alwaysRunTests(repoRoot: string, testFiles: Iterable<string>, ba
   return { tests: [...tests].sort(), unmatched, baseOnly: [...tests].filter(t => !ownTests.has(t)).sort() };
 }
 
+/** A declared test tree: a `[]` on a folder inside a test directory, or a `local_skip` glob, whose selected tests (only Playwright specs, for local_skip) the local lane leaves out. */
+export interface DeclaredTier { glob: string; source: 'dependencies' | 'local_skip'; tests: string[] }
+
+/**
+ * The policy's `local_skip` globs as declared tiers (none for a bootstrap head policy) and a cached test for positive evidence that
+ * Playwright owns a file (playwrightOwned, stricter than the check that routes a file to `playwright test`), so a local_skip glob never
+ * leaves out a unit test or an ambiguous file. A glob matching no test file is named in `provenance`.
+ */
+function localSkipTiers(ctx: PregateContext, testFiles: readonly string[], provenance: string[]): { tiers: DeclaredTier[]; isSpec: (t: string) => boolean } {
+  const globs = ctx.headBootstrap ? [] : ctx.config.local_skip ?? [];
+  for (const glob of globs) if (!testFiles.some(t => matchesAny([glob], t))) provenance.push(`local_skip ${glob} matches no test file`);
+  const cache = new Map<string, boolean>();
+  const isSpec = (t: string) => { if (!cache.has(t)) cache.set(t, playwrightOwned(ctx.repoRoot, t)); return cache.get(t)!; };
+  return { tiers: globs.map(glob => ({ glob, source: 'local_skip' as const, tests: [] })), isSpec };
+}
+
 /** A path the branch removed (deleted, or a rename's old name) that owes no lane, with why (`note`) and the files that lost their last test. */
 export interface Removed { file: string; note: string; lostCoverage: string[] }
 
@@ -72,7 +89,9 @@ export interface Selection {
   /** Release manifests whose diff against the merge base changes only version values (lib/pregate/stamp-only.ts): waived, no lane needed. */
   stampOnly: string[];
   /** Local-lane tests a `[]` declaration on a folder inside a test directory (TEST_SUBTREE) kept out, per glob: the repo runs them in their own tier. Never an always-run test; they stay in `tests`, `gateTests` and any remote obligation. */
-  declaredTier: Array<{ glob: string; tests: string[] }>;
+  declaredTier: DeclaredTier[];
+  /** Selected local tests under a local_skip glob that are not Playwright specs, per glob: local_skip never leaves them out, so they run. */
+  localSkipKept: Array<{ glob: string; tests: string[] }>;
   /** Every test the touched files select, sorted. */
   tests: string[];
   /** Tests that run on this machine. */
@@ -149,20 +168,53 @@ function outputsOf(all: readonly string[], globs: readonly string[]): string[] {
 /**
  * Tracked files outside Markdown that mention `file`'s name without its final extension anywhere, where the import graph cannot
  * see: a curation list, a durations manifest, a script, a workflow, an extensionless path (`node test/alpha.test`), a dotted
- * module (`tests.test_alpha`), or an escaped or encoded path (`\talpha.test.js`, `test%2Falpha.test.js`).
+ * module (`tests.test_alpha`), or an escaped or encoded path (`\talpha.test.js`, `test%2Falpha.test.js`). A file whose every mention sits under
+ * another directory's path (`packages/b/alpha.test`) does not count, nor does `.gstack/pregate.json` when its only mentions are `dependencies` keys,
+ * listed tests beside another test that still exists, or another directory's listed test.
  */
 function namedBy(ctx: PregateContext, file: string): string[] {
   const base = path.posix.basename(file);
   const stem = base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
   const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ':(exclude)*.md', ':(exclude)*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
   if (r.status === 1) return [];
-  return r.status === 0 ? (r.stdout ?? '').split('\n').filter(Boolean) : ['(git grep failed)'];
+  if (r.status !== 0) return ['(git grep failed)'];
+  const dir = path.posix.dirname(file);
+  return (r.stdout ?? '').split('\n').filter(Boolean).filter(n => {
+    let text: string;
+    try { text = fs.readFileSync(path.join(ctx.repoRoot, n), 'utf8'); } catch { return true; }
+    if (n === PREGATE_CONFIG_PATH) {
+      try {
+        const { dependencies: deps, ...rest } = JSON.parse(text);
+        if (deps && typeof deps === 'object' && !Array.isArray(deps) && !JSON.stringify(rest).includes(stem)) {
+          const own = (t: unknown) => typeof t === 'string' ? t.includes(stem) && (!t.includes('/') || path.posix.normalize(path.posix.dirname(t)) === dir) : JSON.stringify(t ?? null).includes(stem);
+          const sibling = (t: unknown) => typeof t === 'string' && !t.includes(stem) && !!fs.statSync(path.join(ctx.repoRoot, t), { throwIfNoEntry: false })?.isFile();
+          return Object.values(deps).some(list => Array.isArray(list) ? list.some(own) && !list.some(sibling) : own(list));
+        }
+      } catch { return true; }
+    }
+    return text.split(stem).slice(0, -1).some(before => {
+      if (before.endsWith(`${dir}/`)) return true;
+      const q = /(?:^|[\s'"`=,(\[])((?:[\w.@-]+\/)+)$/.exec(before)?.[1];
+      return !q || q.startsWith('./') || q.startsWith('../') || `/${dir}/`.endsWith(`/${q}`) || `/${q}`.endsWith(`/${dir}/`);
+    });
+  });
 }
 
 /** Test languages whose importers the graph resolves file by file; a Go or Ruby test may define helpers its package still uses. */
 const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
 
 const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${files.length > 8 ? ` … +${files.length - 8} more` : ''}`;
+
+/** The tests of the remaining non-Markdown files that name a removed test (a curation list, a durations manifest), and why it is refused when one of them has no test. */
+function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string): { suite: string[]; refused?: string } {
+  const suite = new Set<string>();
+  const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
+    const m = testsFor(graph, n, ctx.config.dependencies);
+    for (const t of m.tests) suite.add(t);
+    return !m.tests.length && !m.declaredNone;
+  });
+  return { suite: [...suite].sort(), ...(uncovered.length ? { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` } : {}) };
+}
 
 /**
  * Why a removed path no remaining test selects owes no lane, and the tests it selects, or `refused` when it must fail closed as
@@ -183,18 +235,13 @@ function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string
   }
   if (!RESOLVED_IMPORTS.test(file) && !file.endsWith('.bats')) return { refused: 'removed, but a Go or Ruby test may define helpers its package still uses, which the graph cannot see' };
   if (importers.length) return { refused: `removed, but still imported by ${shown(importers)}` };
-  const namerSuite = new Set<string>();
-  const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
-    const m = testsFor(graph, n, ctx.config.dependencies);
-    for (const t of m.tests) namerSuite.add(t);
-    return !m.tests.length && !m.declaredNone;
-  });
-  if (uncovered.length) return { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` };
-  const namerNote = namerSuite.size ? `files naming it run: ${shown([...namerSuite].sort())}` : '';
-  if (renamedTo && isTestFile(renamedTo)) return { removed: { file, note: [`old name of ${renamedTo}`, namerNote].filter(Boolean).join('; '), lostCoverage: [] }, suite: [...namerSuite] };
+  const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file);
+  if (refused) return { refused };
+  const namerNote = namerSuite.length ? `files naming it run: ${shown(namerSuite)}` : '';
+  if (renamedTo && isTestFile(renamedTo)) return { removed: { file, note: [`old name of ${renamedTo}`, namerNote].filter(Boolean).join('; '), lostCoverage: [] }, suite: namerSuite };
   const subjects = graph.goneSubjects?.get(file);
   if (!subjects) return { refused: 'removed test whose merge-base text could not be read (not a regular file there, invalid UTF-8 or over 1 MiB)' };
-  if (!subjects.length) return { removed: { file, note: ['it exercised no file still in the tree', namerNote].filter(Boolean).join('; '), lostCoverage: [] }, suite: [...namerSuite] };
+  if (!subjects.length) return { removed: { file, note: ['it exercised no file still in the tree', namerNote].filter(Boolean).join('; '), lostCoverage: [] }, suite: namerSuite };
   const suite = new Set<string>();
   const lostCoverage: string[] = [];
   for (const subject of subjects) {
@@ -246,6 +293,12 @@ export function selectLanes(ctx: PregateContext): Selection {
     const m = testsFor(graph, file, ctx.config.dependencies);
     for (const t of m.tests) tests.add(t);
     provenance.push(...m.provenance.map(p => `${p} [${why}]`));
+    if (m.tests.length && goneSet.has(file) && isTestFile(file)) {
+      const namers = namerCoverage(ctx, graph, goneSet, file);
+      for (const t of namers.suite) tests.add(t);
+      if (namers.refused) { noLane.push(file); provenance.push(`${file}: ${namers.refused}; no lane until declared`); }
+      else if (namers.suite.length) provenance.push(`${file}: files naming it run: ${shown(namers.suite)}`);
+    }
     if (m.tests.length || why.startsWith('generated')) continue;
     // An explicit `[]` already cleared the file. A removed test still runs its owning suite; label the rest docs/no-tests only when it is that class.
     if (m.declaredNone) {
@@ -305,8 +358,9 @@ export function selectLanes(ctx: PregateContext): Selection {
   const remote: RemoteObligation[] = [];
   const tiers = new Set<string>();
   const selected = [...tests].sort();
-  const declaredTier = ctx.headBootstrap ? [] : Object.entries(ctx.config.dependencies ?? {}).filter(([glob, list]) => list.length === 0 && TEST_SUBTREE.test(glob) && /\/\*\*?$/.test(glob)).map(([glob]) => ({ glob, tests: [] as string[] }));
-  const tierOf = (t: string) => alwaysRun.has(t) ? undefined : declaredTier.find(d => matchesAny([d.glob], t));
+  const skip = localSkipTiers(ctx, [...graph.tests].filter(t => !goneSet.has(t)), provenance);
+  const declaredTier: DeclaredTier[] = [...(ctx.headBootstrap ? [] : Object.entries(ctx.config.dependencies ?? {}).filter(([glob, list]) => list.length === 0 && TEST_SUBTREE.test(glob) && /\/\*\*?$/.test(glob)).map(([glob]) => ({ glob, source: 'dependencies' as const, tests: [] as string[] }))), ...skip.tiers];
+  const tierOf = (t: string) => alwaysRun.has(t) ? undefined : declaredTier.find(d => matchesAny([d.glob], t) && (d.source === 'dependencies' || skip.isSpec(t)));
   let anyLocalAll = false;
   for (const lane of ctx.lanes.filter(l => l.runsTests && !l.manual)) {
     const set = laneFileSet(ctx, lane);
@@ -329,10 +383,12 @@ export function selectLanes(ctx: PregateContext): Selection {
     if (!tier) continue;
     tier.tests.push(t);
     local.delete(t);
-    provenance.push(`${t}: not run in the local lane; ${tier.glob} is declared [] in ${PREGATE_CONFIG_PATH} (its own tier)`);
+    provenance.push(tier.source === 'local_skip' ? `${t}: not run in the local lane; ${tier.glob} is listed in local_skip in ${ctx.configLabel} (a Playwright spec, its own tier)` : `${t}: not run in the local lane; ${tier.glob} is declared [] in ${PREGATE_CONFIG_PATH} (its own tier)`);
   }
+  const kept = skip.tiers.length ? [...local].filter(t => !alwaysRun.has(t)) : [];
+  const localSkipKept = skip.tiers.map(d => ({ glob: d.glob, tests: kept.filter(t => matchesAny([d.glob], t)) })).filter(k => k.tests.length);
   if (local.size && tiers.size === 0) tiers.add('unit');
-  return { noLane: noLane.sort(), removed: removed.sort((a, b) => a.file.localeCompare(b.file)), emptyLane: emptyLane.sort(), inert: inert.sort(), stampOnly: stampOnly.sort(), declaredTier: declaredTier.filter(d => d.tests.length), tests: selected, localTests: [...local].sort(), gateTests, remote, tiersRan: [...tiers].sort(), laneSets, provenance };
+  return { noLane: noLane.sort(), removed: removed.sort((a, b) => a.file.localeCompare(b.file)), emptyLane: emptyLane.sort(), inert: inert.sort(), stampOnly: stampOnly.sort(), declaredTier: declaredTier.filter(d => d.tests.length), localSkipKept, tests: selected, localTests: [...local].sort(), gateTests, remote, tiersRan: [...tiers].sort(), laneSets, provenance };
 }
 
 export function isTest(file: string): boolean { return isTestFile(file); }

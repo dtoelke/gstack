@@ -30,7 +30,7 @@ merge-check code: `lib/ship-*`, `lib/pregate/*`, the ship and pregate bins,
 (`gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>`), then `gstack-ci-carry wait` in
 the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. A red
 run is a failed lane: triage it below. Batch review fixes into one commit and one push. `CI_CARRY: none
-label=<l> (<reason>)` names why a mapped lane did not carry; under `--tests-only` that is `STOP: SHIP_LANE_NOT_CARRIED` before
+label=<l> (<reason>)` names why a mapped lane did not carry; any preflight then stops with `STOP: SHIP_LANE_NOT_CARRIED` before
 any lane runs: dispatch CI and wait as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
 the docs lane, and a mapped lane prints `LANE: <label> not owed: docs-only change …` from CI's skipped run. Any other lane that already passed at this
 tree, command and runtime is reused (`reused=<time>`). In Step 16, `finish` defers a mapped
@@ -97,10 +97,10 @@ as written.
 
 **Resume a red-base pause.** A parent waits with `gstack-base-red wait --pause
 <file>` (a background operation; `BASE_GREEN:` once a new base head passes the
-cases), then runs `/ship --resume <record>`: if HEAD is still the paused head,
+cases), then runs `/gstack-ship --resume <record>`: if HEAD is still the paused head,
 rerun this Step 5 on HEAD merged with the new base in a scratch worktree (never a
 pushed base merge); all green rewrites the receipt without `--base-red` and runs
-Step 22. Any failure is triaged here as new; a moved HEAD starts /ship fresh.
+Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
 
 **After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, skipped, or base-red and paused), continue to Step 6.
 

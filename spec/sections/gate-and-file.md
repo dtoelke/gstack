@@ -55,9 +55,9 @@ bun --no-env-file --config=/dev/null ~/.claude/skills/gstack/lib/redact-audit-lo
 ### Phase 4.5b: Fail-closed redaction (PRECEDES dispatch)
 
 The scan covers ~30 secret/PII/legal patterns across 3 tiers (HIGH credentials
-block; MEDIUM PII/legal/internal confirm via AskUserQuestion; LOW surfaces). Full
-taxonomy: `lib/redact-patterns.ts` or `/cso`. Run it on the EXACT spec bytes
-before dispatching to the outside reviewer:
+block; MEDIUM PII/legal/internal confirm via AskUserQuestion; LOW surfaces).
+Full taxonomy: `lib/redact-patterns.ts`. Run it on the EXACT spec bytes before
+dispatching to the outside reviewer:
 
 #### Redaction scan — pre-codex (the spec body)
 
@@ -86,11 +86,11 @@ case "$REDACT_CODE" in
     exit 2 ;;
   3)
     printf '%s\n' "$REDACT_JSON"
-    rm -f "$REDACT_FILE"
+    rm "$REDACT_FILE"
     echo 'HIGH redaction finding: outside dispatch and downstream persistence blocked. Redact at source and rescan; no skip.' >&2
     exit 3 ;;
   *)
-    rm -f "$REDACT_FILE"
+    rm "$REDACT_FILE"
     echo "Redaction scan failed (exit $REDACT_CODE); refusing outside dispatch and downstream persistence." >&2
     exit 1 ;;
 esac
@@ -114,7 +114,7 @@ Branch on `$REDACT_CODE`:
 After the approved sink consumes the file, or when the user cancels, clean up (never before dispatch reads the scanned bytes):
 
 ```bash
-rm -f "$REDACT_FILE"
+rm "$REDACT_FILE"
 ```
 
 Guardrail, not airtight enforcement — direct `gh`/`git` bypass it; it catches accidents.
@@ -173,7 +173,7 @@ fi
 
 _REPO_ROOT=$(git rev-parse --show-toplevel) || { echo 'ERROR: not in a git repo' >&2; exit 1; }
 _OUTSIDE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gstack-outside.XXXXXXXX") || exit 1
-trap 'rm -rf "$_OUTSIDE_TMP"' EXIT
+trap 'rm -r "$_OUTSIDE_TMP"' EXIT
 _OUTSIDE_INPUT="$_OUTSIDE_TMP/prompt"
 cat -- '<prepared-prompt-file>' >"$_OUTSIDE_INPUT" || exit 1
 _CODEX_PROBE="$HOME/.claude/skills/gstack/bin/gstack-codex-probe"
@@ -278,7 +278,7 @@ ISSUE_NUMBER=$(echo "$ISSUE_URL" | sed -E 's|.*/issues/([0-9]+)$|\1|')
 echo "Filed: $ISSUE_URL (ISSUE_NUMBER: $ISSUE_NUMBER)"
 [ -s "$APPROACH_FILE" ] && ~/.claude/skills/gstack/bin/gstack-decision-log "$(jq -cn --arg n "$ISSUE_NUMBER" --rawfile t "$TITLE_FILE" --rawfile a "$APPROACH_FILE" \
   '{decision: ("Spec filed #" + $n + ": " + ($t | rtrimstr("\n"))), rationale: ($a | rtrimstr("\n")), scope: "issue", issue: $n, source: "skill", confidence: 7}')" 2>/dev/null || true
-rm -f "$APPROACH_FILE"
+rm "$APPROACH_FILE" 2>/dev/null || :
 ```
 
 Exit 1 (HIGH): do NOT file; rotate and redact at source, no skip. Exit 2 (MEDIUM): ask
@@ -287,14 +287,14 @@ per printed `RULE:` line exactly as in the 4.5b disposition (auto-redact rewrite
 is, rerun the block with `--confirm <confirm-token>` after `--body-file "$REDACT_FILE"`.
 Any edit needs a new scan, so the token no longer applies. Exit 3: `gh` failed; report it.
 
-The last line records the spec as a durable, issue-scoped cross-session decision so a future session (or `/ship` closing the issue) inherits the core approach and why, not just the issue link. Non-interactive, best-effort (`|| true`). The approach file holds the one core approach/decision the spec settled. Only fires when the issue was actually filed.
+The last line records the spec as a durable, issue-scoped cross-session decision so a future session (or `/gstack-ship` closing the issue) inherits the core approach and why, not just the issue link. Non-interactive, best-effort (`|| true`). The approach file holds the one core approach/decision the spec settled. Only fires when the issue was actually filed.
 
 If `gh` is not available, print: "`gh` not authenticated — title and body below
 for paste into https://github.com/{owner}/{repo}/issues/new with zero
 reformatting needed." Then emit the rendered title + body.
 
 **Capture `$ISSUE_NUMBER`** — it goes in the archive frontmatter (next step) and
-is consumed by `/ship` for auto-close.
+is consumed by `/gstack-ship` for auto-close.
 
 #### Archive the spec (always, local by default)
 
@@ -346,7 +346,7 @@ ARCHIVE_PATH="$ARCHIVE_DIR/$ARCHIVE_NAME"
   printf '\n'
   cat "$REDACT_FILE"
 } > "$ARCHIVE_PATH.tmp"
-mv "$ARCHIVE_PATH.tmp" "$ARCHIVE_PATH" && rm -f "$TITLE_FILE"
+mv "$ARCHIVE_PATH.tmp" "$ARCHIVE_PATH" && rm "$TITLE_FILE"
 echo "Archived: $ARCHIVE_PATH (SLUG_TITLE: $SLUG_TITLE)"
 ```
 
@@ -461,7 +461,8 @@ echo "Follow with: cd $SPAWN_PATH && claude --resume"
 ```
 
 Update archive frontmatter with `spec_worktree_path: $SPAWN_PATH` and
-`spec_executed: true` (atomic re-write).
+`spec_executed: true` (atomic re-write). When the worktree was created, also set
+`spec_branch: $SPAWN_BRANCH`: /gstack-ship matches the archive by the branch it ships from.
 
 **Stash restore safety (when B path was chosen):** Do NOT auto-restore inline
 — the spawned agent may take hours. Instead print: "Stash preserved as

@@ -140,6 +140,19 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     }
   }, 60_000);
 
+  // #4548: the harness payload (OpenClaw, Hermes, Dots) honors gstack-config disabled_skills like every other install.
+  test('a skill turned off with disabled_skills is left out of the harness payload (#4548)', () => {
+    const d = tmp();
+    fs.mkdirSync(path.join(d, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'state', 'config.yaml'), 'disabled_skills: ship,/retro,gstack-qa\n');
+    const r = register(opts(d, 'dots', { mode: 'all', skillsDir: path.join(d, 'all') }));
+    for (const off of ['ship', 'retro', 'qa']) expect(fs.existsSync(path.join(r.dest, off))).toBe(false);
+    expect(fs.existsSync(path.join(r.dest, 'review', 'SKILL.md'))).toBe(true);
+    const names = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: path.join(d, 'state') }).map(s => s.name);
+    expect(names).toContain('review');
+    for (const off of ['ship', 'retro', 'qa']) expect(names).not.toContain(off);
+  }, 60_000);
+
   test('Claude-render targets (dots, generic) never register a retired skill; /autoplan still carries its methodology', () => {
     const d = tmp();
     const names = sourceSkills(TARGETS.dots, ROOT, d).map(s => s.name);
@@ -275,7 +288,7 @@ describe('GSTA-135: registered skills get used', () => {
     const router = fs.readFileSync(r.router!, 'utf8');
     for (const s of HYBRID_SKILLS) expect(router, s).not.toContain('- **' + s + '**:');
     expect(router.split('\n').filter(l => l.startsWith('- **')).length).toBe(r.skills - HYBRID_SKILLS.length);
-    expect(readLedger(r.ledger)!.meta.names.split(',').sort()).toEqual(['gstack', ...HYBRID_SKILLS].sort());
+    expect(readLedger(r.ledger)!.meta.names.split(',').sort()).toEqual(['gstack', ...HYBRID_SKILLS.map(s => s === 'ship' ? 'gstack-ship' : s)].sort());
     const base = { checkout: ROOT, stateRoot: path.join(d, 'state'), env, home: path.join(d, 'home'), version: VERSION };
     expect(refresh(base).map(x => x.status)).toEqual(['unchanged']);
     for (const mode of ['all', 'router', 'hybrid'] as const) {

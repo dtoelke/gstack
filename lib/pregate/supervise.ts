@@ -4,14 +4,13 @@
  * a backgrounded grandchild holding the output can never keep the check
  * waiting), supervised asynchronously. A stall is `stallMs` with no log growth
  * and no CPU activity in the process tree: the runner's process group plus
- * every descendant by parent links, whatever session or group it started
- * (GST-1095: a quiet parallel suite that is busy working is alive, including a
- * worker a launcher such as `pnpm exec` starts in its own session; a hang that
- * keeps burning CPU is left to the deadline); the deadline is the check's
- * `--timeout`. Either kills the whole tree (SIGTERM, then SIGKILL after a
- * grace period) and the run is incomplete. After a normal exit the group's
- * leftover members are killed; a descendant that left the group is not, since
- * the exited runner no longer links it.
+ * every descendant by parent links, whatever session it moved to (GST-1095: a
+ * quiet parallel suite that is busy working is alive, #4477: so is a worker
+ * `pnpm exec` starts in its own session; a hang that keeps burning CPU is left
+ * to the deadline); the deadline is the check's `--timeout`. Either kills the
+ * group of every tree member (SIGTERM, then SIGKILL after a grace period) and
+ * the run is incomplete. After a normal exit only the runner's group's leftover
+ * members are killed: a worker in its own session is no longer linked to it.
  *
  * Progress: a runner with a progress adapter (`bun test`: its `<file>:`
  * headers) reports `PREGATE_TEST: <n>/<total> <file> start|pass|fail <s>`
@@ -20,7 +19,7 @@
  * with no progress line; with `lastLine` it names the last line the command printed.
  *
  * Platforms: POSIX signals the negative pid (the group `detached` creates
- * with setsid) and the group of each descendant outside it. Windows has no process groups here: the kill is
+ * with setsid) and each tree member's own group. Windows has no process groups here: the kill is
  * `taskkill /T /F` on the shell's tree, which misses a descendant that was
  * reparented or started detached.
  */
@@ -31,6 +30,8 @@ import { BUN_TEST } from '../test-paths';
 
 export type ProgressAdapter = 'bun';
 export const PROGRESS_ADAPTERS: Record<ProgressAdapter, RegExp> = { bun: BUN_TEST };
+/** Prefixed to every supervised command, so it counts against the argument limits too. */
+export const PIPEFAIL = 'set -o pipefail; ';
 
 export interface Counter { done: number; total: number }
 
@@ -118,19 +119,19 @@ export function processTable(): Proc[] | null {
   return out;
 }
 
-/** The process tree of the runner `root` (a group leader): its group plus every descendant by parent links, whatever session or group it started. */
+/** The runner `root`'s process tree: the members of its process group plus every descendant by parent links, whatever session or group it moved to. */
 export function processTree(root: number, procs: readonly Proc[]): Proc[] {
   const children = new Map<number, Proc[]>();
   for (const p of procs) { const c = children.get(p.ppid); if (c) c.push(p); else children.set(p.ppid, [p]); }
-  const seen = new Set<number>();
-  const queue = procs.filter(p => p.pid === root || p.pgid === root);
-  for (let i = 0; i < queue.length; i++) {
-    const p = queue[i]!;
-    if (seen.has(p.pid)) continue;
-    seen.add(p.pid);
+  const tree = new Map<number, Proc>();
+  const queue = procs.filter(p => p.pgid === root);
+  while (queue.length) {
+    const p = queue.pop()!;
+    if (tree.has(p.pid)) continue;
+    tree.set(p.pid, p);
     queue.push(...(children.get(p.pid) ?? []));
   }
-  return procs.filter(p => seen.has(p.pid));
+  return [...tree.values()];
 }
 
 /** CPU time in ms used by the runner `root`'s process tree; null where it cannot be read (Windows). */
@@ -140,16 +141,18 @@ export function treeCpuMs(root: number): number | null {
 }
 
 /**
- * Signal the runner `root`'s process group and the group of every descendant
- * outside it, so a stall or timeout kill orphans no worker started in its own
- * session; `known` adds groups seen earlier, for a runner that has since
- * exited. Returns every group signalled. Windows: `taskkill /T` on the tree.
+ * Signal the runner `root`'s process group and the group of each tree member
+ * outside it, so a stall or timeout kill leaves no worker that moved to its own
+ * session running. `known` carries groups an earlier call found, for a runner
+ * that has since exited. Never signals pid 1's group or this process's own
+ * group. Returns every group signalled. Windows: `taskkill /T` on the shell.
  */
 export function killTree(root: number, signal: NodeJS.Signals, known: Iterable<number> = []): Set<number> {
   const groups = new Set<number>([root, ...known]);
   const procs = processTable();
+  const own = procs?.find(p => p.pid === process.pid)?.pgid;
   if (procs) for (const p of processTree(root, procs)) groups.add(p.pgid);
-  for (const g of groups) if (g > 1 && g !== process.pid) killGroup(g, signal);
+  for (const g of groups) if (g > 1 && g !== own && g !== process.pid) killGroup(g, signal);
   return groups;
 }
 
@@ -215,7 +218,7 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
     let fd: number;
     try { fd = fs.openSync(o.log, 'a'); }
     catch (e: any) { resolve({ outcome: 'spawn-failed', exit: null, signal: null, start, end: start, lastFile: null, observedStart: false, error: e.message, ms: 0 }); return; }
-    const inv = bashCommandInvocation(`set -o pipefail; ${o.command}`);
+    const inv = bashCommandInvocation(`${PIPEFAIL}${o.command}`);
     if (!inv.ok) {
       fs.closeSync(fd);
       resolve({ outcome: 'spawn-failed', exit: null, signal: null, start, end: start, lastFile: null, observedStart: false, error: inv.error, ms: Date.now() - started });

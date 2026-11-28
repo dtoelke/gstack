@@ -6,8 +6,10 @@
  *
  *   contract: { version: 1, items: [ { id, kind, ... } ] }
  *
- * checkContract() is a pure function of a Claude Code transcript (the JSONL a
- * hook payload's transcript_path names): the model never self-records. Waivers
+ * checkContract() is a pure function of a Claude Code transcript or a Codex
+ * rollout (the JSONL a hook payload's transcript_path names; parseTranscript
+ * tells them apart by content, lib/codex-rollout.ts reads the rollout): the
+ * model never self-records. Waivers
  * are read the same way, from the `gstack-skill-contract waive` Bash calls in
  * that transcript, and count as misses for follow. The Stop hook
  * (hosts/claude/hooks/skill-contract-stop-hook.ts) and `gstack-skill-contract`
@@ -17,12 +19,13 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { isCodexRollout, parseCodexRollout } from './codex-rollout';
 import { atomicWriteSync } from './fs-atomic';
-import { readFrontmatter, scanInstalledSkills } from './skill-route';
+import { installedSkillsDir, readFrontmatter, scanInstalledSkills } from './skill-route';
 import { resolveStateRoot } from './state-root';
 
 export const TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024;
-export const ITEM_KINDS = ['report_labels', 'selected_specialists_dispatched', 'agent_dispatch'] as const;
+export const ITEM_KINDS = ['report_labels', 'selected_specialists_dispatched', 'agent_dispatch', 'outside_voice'] as const;
 export type ItemKind = typeof ITEM_KINDS[number];
 /** Kinds a contract may still list from an older gstack: each such item is skipped with a warning, not checked. */
 const REMOVED_KINDS = ['check_after_last_edit'];
@@ -39,8 +42,14 @@ export interface ContractItem {
   heading?: string;
   labels?: string[];
   match?: string;
+  /** agent_dispatch on Codex: the task name that stands in for match when Codex encrypted the spawn message. */
+  task_name?: string;
   marker?: string;
   empty_marker?: string;
+  /** outside_voice: the review pass whose status line gstack-outside-voice must print (pass=<pass>). */
+  pass?: string;
+  /** selected_specialists_dispatched: when a Bash result prints marker with N over over, names are required too, listed on the line or not. */
+  large_diff?: { marker: string; over: number; names: string[] };
   fix?: string;
   summary?: string;
 }
@@ -86,7 +95,8 @@ export function parseContract(frontmatter: string): { contract: Contract } | { e
   return validateContract(isObject(doc) ? doc.contract : undefined);
 }
 
-const STRING_FIELDS = ['heading', 'match', 'marker', 'empty_marker', 'fix', 'summary'] as const;
+const STRING_FIELDS = ['heading', 'match', 'task_name', 'marker', 'empty_marker', 'pass', 'fix', 'summary'] as const;
+const TASK_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const REGEX_FIELDS = ['match'] as const;
 
 /**
@@ -100,6 +110,12 @@ export const DEFAULT_MATCHERS = {
   specialistsSkipped: 'specialists skipped',
   /** Any contract: a line of the turn's final message, starting with this, means the skill ended the run early (met). A final STATUS: BLOCKED does too. */
   earlyExit: 'Nothing to review',
+  /** outside_voice: the helper whose own result line counts, and the line it prints (OUTSIDE_STATUS: <status> ... pass=<pass>). */
+  outsideVoiceCommand: 'gstack-outside-voice',
+  outsideVoiceStatus: 'OUTSIDE_STATUS:',
+  /** outside_voice: the Codex preflight, whose non-ready mode line (not ready, not unverified) is the recorded skip. */
+  codexProbeCommand: 'gstack-codex-probe',
+  codexModeSkip: 'CODEX_MODE:',
 } as const;
 
 /**
@@ -150,7 +166,21 @@ export function validateContract(raw: unknown): { contract: Contract } | { error
       out.labels = item.labels.map((l: string) => l.trim());
     }
     if (out.kind === 'agent_dispatch' && !out.match) return { error: `${id}: agent_dispatch needs match` };
+    if (out.task_name !== undefined && out.kind !== 'agent_dispatch') return { error: `${id}: task_name applies only to agent_dispatch` };
+    if (out.task_name !== undefined && !TASK_NAME.test(out.task_name)) return { error: `${id}: task_name must match ${TASK_NAME}` };
     if (out.kind === 'agent_dispatch' && out.marker) return { error: `${id}: agent_dispatch takes no marker until the checker can bind a marker to the dispatch it names (GST-1242)` };
+    if ((out.kind === 'outside_voice') !== (out.pass !== undefined) || (out.pass !== undefined && !/^[a-z][a-z0-9-]{0,31}$/.test(out.pass))) {
+      return { error: `${id}: outside_voice needs pass, a lowercase pass name, and only outside_voice takes pass` };
+    }
+    if (item.large_diff !== undefined) {
+      const ld = item.large_diff;
+      const names = isObject(ld) && Array.isArray(ld.names) ? ld.names : [];
+      if (out.kind !== 'selected_specialists_dispatched' || !isObject(ld) || typeof ld.marker !== 'string' || !/\bN\b/.test(ld.marker) ||
+        !Number.isInteger(ld.over) || ld.over < 0 || !names.length || names.some((n: unknown) => typeof n !== 'string' || !SAFE_SPECIALIST.test(n.trim()))) {
+        return { error: `${id}: large_diff applies only to selected_specialists_dispatched, as { marker: "<text with N>", over: <integer>, names: [<specialist>, ...] }` };
+      }
+      out.large_diff = { marker: ld.marker.trim(), over: ld.over, names: names.map((n: string) => n.trim()) };
+    }
     items.push(out);
   }
   if (!items.length) return { error: `every item uses a removed kind (${skipped.join('; ')})` };
@@ -164,14 +194,18 @@ export function itemSummary(item: ContractItem): string {
     case 'report_labels': return `a ${item.heading} with ${(item.labels ?? []).join(', ')}`;
     case 'selected_specialists_dispatched': return 'one Agent dispatch per selected specialist';
     case 'agent_dispatch': return `an Agent dispatch matching /${item.match}/`;
+    case 'outside_voice': return `gstack-outside-voice's own ${item.pass} status line, or the preflight's non-ready CODEX_MODE line`;
   }
 }
 
 export type TranscriptEvent =
   | { kind: 'prompt' | 'meta' | 'text'; line: number; text: string }
   | { kind: 'tool_use'; line: number; id: string; name: string; input: Record<string, any> }
-  | { kind: 'tool_result'; line: number; id: string; text: string; isError: boolean };
-export interface Transcript { events: TranscriptEvent[]; sessionId: string | null }
+  | { kind: 'tool_result'; line: number; id: string; text: string; isError: boolean }
+  /** Codex only: the model read, or Codex injected, a gstack-* SKILL.md (lib/codex-rollout.ts). */
+  | { kind: 'load'; line: number; skill: string; via: 'read' | 'injected' };
+/** format and subagent are set only on a Codex rollout; a Claude Code transcript leaves both out. */
+export interface Transcript { events: TranscriptEvent[]; sessionId: string | null; format?: 'codex'; subagent?: boolean }
 
 const META_PREFIX = /^\s*<(?:local-command-stdout|local-command-stderr|system-reminder|task-notification|user-prompt-submit-hook|bash-input|bash-stdout|bash-stderr)\b/;
 
@@ -184,9 +218,11 @@ function blockText(content: unknown): string {
 /**
  * Main-thread events of a Claude Code transcript JSONL. Sidechain (subagent) records are skipped unless
  * includeSidechain is set (a subagent's own agent-<id>.jsonl holds only sidechain records); unparseable lines (a
- * partial last line) are skipped. Throws UnknownShape when the file is not a transcript this parser knows.
+ * partial last line) are skipped. A Codex rollout (first record session_meta) goes to parseCodexRollout instead.
+ * Throws UnknownShape when the file is not a transcript this parser knows.
  */
 export function parseTranscript(text: string, opts: { includeSidechain?: boolean } = {}): Transcript {
+  if (isCodexRollout(text)) return parseCodexRollout(text);
   const events: TranscriptEvent[] = [];
   let sessionId: string | null = null;
   let lines = 0;
@@ -199,6 +235,11 @@ export function parseTranscript(text: string, opts: { includeSidechain?: boolean
     try { rec = JSON.parse(raw); } catch { continue; }
     if (!isObject(rec)) continue;
     objects++;
+    const att = rec.type === 'attachment' && isObject(rec.attachment) ? rec.attachment : null;
+    if (att && att.type === 'queued_command' && att.commandMode === 'task-notification' && typeof att.prompt === 'string') {
+      if (rec.isSidechain !== true || opts.includeSidechain) events.push({ kind: 'meta', line: idx + 1, text: att.prompt });
+      continue;
+    }
     if (rec.type !== 'user' && rec.type !== 'assistant') continue;
     const line = idx + 1;
     if (!isObject(rec.message)) throw new UnknownShape(`line ${line}: ${rec.type} record without a message object`);
@@ -258,13 +299,18 @@ export function sameSkill(a: string, b: string): boolean {
   return x === y || x === `gstack-${y}` || `gstack-${x}` === y;
 }
 
-export interface SkillLoad { skill: string; at: number; line: number; via: 'skill-tool' | 'slash-command' | 'read' }
+export interface SkillLoad { skill: string; at: number; line: number; via: 'skill-tool' | 'slash-command' | 'read' | 'injected' }
 
-/** Every skill load in order: a Skill tool call, a typed /command, or a Read of a SKILL.md under a skills/ directory (an installed skill, not a checkout's source). */
+/**
+ * Every skill load in order: a Skill tool call, a typed /command, or a Read of a SKILL.md under a skills/ directory (an
+ * installed skill, not a checkout's source). On Codex, the load events lib/codex-rollout.ts found.
+ */
 export function skillLoads(t: Transcript): SkillLoad[] {
   const loads: SkillLoad[] = [];
   t.events.forEach((e, at) => {
-    if (e.kind === 'tool_use' && e.name === 'Skill') {
+    if (e.kind === 'load') {
+      loads.push({ skill: canonicalSkill(e.skill), at, line: e.line, via: e.via });
+    } else if (e.kind === 'tool_use' && e.name === 'Skill') {
       const name = e.input.skill ?? e.input.command;
       if (typeof name === 'string' && name.trim()) loads.push({ skill: canonicalSkill(name.split(/\s/)[0]), at, line: e.line, via: 'skill-tool' });
     } else if (e.kind === 'tool_use' && e.name === 'Read' && typeof e.input.file_path === 'string') {
@@ -309,7 +355,33 @@ function parseNames(raw: string): string[] {
 
 interface ItemCheck { met: boolean; detail: string; fix: string }
 
-function checkItem(item: ContractItem, run: TranscriptEvent[]): ItemCheck {
+/** Bash tool results in a run, by tool_use id: only a command's own output, never assistant text or a file the model read. */
+function bashResults(run: TranscriptEvent[]): Array<{ command: string; text: string }> {
+  const results = new Map(run.filter((e): e is ToolResult => e.kind === 'tool_result').map(e => [e.id, e.text]));
+  return run.flatMap(e => {
+    const command = bashCommand(e);
+    const text = command === null ? undefined : results.get((e as ToolUse).id);
+    return command === null || text === undefined ? [] : [{ command, text }];
+  });
+}
+
+/** The largest N a Bash result printed on a line matching marker (a marker with N), or null when none did. */
+function bashCount(run: TranscriptEvent[], marker: string): number | null {
+  const re = new RegExp(`^\\s*(?:${markerPattern(marker).source})`, 'i');
+  const counts = bashResults(run).flatMap(r => r.text.split('\n').map(l => re.exec(l)?.groups?.count).filter((c): c is string => !!c).map(Number));
+  return counts.length ? Math.max(...counts) : null;
+}
+
+/**
+ * Item kinds a Codex run never checks: Codex suppresses the resolver that renders their step (REVIEW_ARMY for
+ * /review's specialists), so its SKILL.md never asks for them. test/skill-contract-codex.test.ts pins this list to
+ * hosts/codex.ts and the Done means resolver.
+ */
+export const CODEX_SKIPPED_KINDS: readonly ItemKind[] = ['selected_specialists_dispatched'];
+/** Kinds that check the Codex outside voice: a Codex-hosted run's outside voice is Claude Code, so a Codex rollout skips them. */
+export const CODEX_HOST_SKIPPED_KINDS: readonly ItemKind[] = ['outside_voice'];
+
+function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): ItemCheck {
   const texts = run.filter(e => e.kind === 'text').map(e => (e as { text: string }).text);
   const agents = run.filter((e): e is ToolUse => isToolUse(e) && AGENT_TOOLS.test(e.name));
   switch (item.kind) {
@@ -338,20 +410,54 @@ function checkItem(item: ContractItem, run: TranscriptEvent[]): ItemCheck {
         if (empty.test(src)) { names = []; break; }
       }
       if (names === null) return { met: false, detail: 'no specialist selection line found', fix: item.fix ?? 'print the specialist selection line, then dispatch one Agent per selected specialist' };
-      if (!names.length) return { met: true, detail: 'no specialists selected', fix: '' };
-      const missing = names.filter(n => {
-        const forms = [n, n.replace(/\s+/g, '-'), n.replace(/\s+/g, '_')].map(f => f.toLowerCase());
-        return !agents.some(a => forms.some(f => agentText(a).toLowerCase().includes(f)));
-      });
+      const forms = (n: string) => [n, n.replace(/\s+/g, '-'), n.replace(/\s+/g, '_'), n.replace(/[-_]+/g, ' ')].map(f => f.toLowerCase());
+      const size = item.large_diff ? bashCount(run, item.large_diff.marker) : null;
+      const large = item.large_diff && size !== null && size > item.large_diff.over ? item.large_diff : null;
+      const required = [...names, ...(large?.names ?? []).filter(x => !names!.some(n => forms(n).includes(x.toLowerCase())))];
+      if (!required.length) return { met: true, detail: 'no specialists selected', fix: '' };
+      const why = large ? `; ${large.marker.replace(/\bN\b/, String(size))} is over ${large.over}, so ${large.names.join(', ')} is required` : '';
+      const missing = required.filter(n => !agents.some(a => forms(n).some(f => agentText(a).toLowerCase().includes(f))));
       return missing.length
-        ? { met: false, detail: `selected ${names.join(', ')}; no Agent dispatch for ${missing.join(', ')}`, fix: item.fix ?? `dispatch an Agent for ${missing.join(', ')}` }
-        : { met: true, detail: `dispatched ${names.join(', ')}`, fix: '' };
+        ? { met: false, detail: `selected ${names.join(', ') || 'none'}${why}; no Agent dispatch for ${missing.join(', ')}`, fix: item.fix ?? `dispatch an Agent for ${missing.join(', ')}` }
+        : { met: true, detail: `dispatched ${required.join(', ')}${why}`, fix: '' };
     }
     case 'agent_dispatch': {
       const re = new RegExp(item.match as string, 'i');
+      if (codex) {
+        if (agents.some(a => re.test(agentText(a)))) return { met: true, detail: `a spawn_agent call matches /${item.match}/`, fix: '' };
+        if (item.task_name && agents.some(a => a.input.sealed === true && a.input.task_name === item.task_name)) {
+          return { met: true, detail: `spawn_agent started ${item.task_name} with an encrypted message`, fix: '' };
+        }
+        const fix = item.task_name
+          ? `start the subagent pass with spawn_agent (task_name "${item.task_name}", its message matching /${item.match}/), then wait_agent for its result`
+          : `start the subagent pass matching /${item.match}/ with spawn_agent, then wait_agent for its result`;
+        return { met: false, detail: `no spawn_agent call matches /${item.match}/`, fix: item.fix ?? fix };
+      }
       return agents.some(a => re.test(agentText(a)))
         ? { met: true, detail: `an Agent dispatch matches /${item.match}/`, fix: '' }
         : { met: false, detail: `no Agent dispatch matches /${item.match}/`, fix: item.fix ?? `dispatch the Agent pass matching /${item.match}/` };
+    }
+    case 'outside_voice': {
+      // Only a tool's own output counts: never assistant text, and never a line the command spells out itself (echo 'OUTSIDE_STATUS: ...').
+      const status = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)} \\S+ .*\\bpass=${escapeRe(item.pass as string)}(?:\\s|$)`);
+      const mode = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} [a-z_]+(?: \\([a-z_]+\\))?$`);
+      const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+$`);
+      const ownPass = new RegExp(`--pass\\s+['"]?${escapeRe(item.pass as string)}['"]?(?:\\s|$)`);
+      const own = (r: { command: string; text: string }, re: RegExp) => r.text.split('\n').map(l => l.trim()).filter(l => l && re.test(l) && !r.command.includes(l));
+      let lastMode: string | undefined;
+      for (const r of bashResults(run)) {
+        if (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) && ownPass.test(r.command)) {
+          const line = own(r, status)[0];
+          if (line) return { met: true, detail: `Bash printed "${line.slice(0, 160)}"`, fix: '' };
+        } else if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) {
+          lastMode = own(r, mode).at(-1) ?? lastMode;
+        }
+      }
+      if (lastMode && skip.test(lastMode)) return { met: true, detail: `Bash printed "${lastMode.slice(0, 160)}"`, fix: '' };
+      return {
+        met: false, detail: `no ${DEFAULT_MATCHERS.outsideVoiceCommand} run printed its ${DEFAULT_MATCHERS.outsideVoiceStatus} line for pass=${item.pass}, and no preflight printed a non-ready ${DEFAULT_MATCHERS.codexModeSkip}`,
+        fix: item.fix ?? `when the preflight prints CODEX_MODE: ready or unverified, run the ${item.pass} pass's ${DEFAULT_MATCHERS.outsideVoiceCommand} command through Bash, unchanged, so it prints its own ${DEFAULT_MATCHERS.outsideVoiceStatus} line`,
+      };
     }
   }
 }
@@ -392,7 +498,7 @@ export interface CheckResult {
 
 /**
  * The contract against one run of the skill: from its load (the last one, or the one at loadLine) to its next load.
- * Pure: same transcript, same result.
+ * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure: same transcript, same result.
  */
 export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number } = {}): CheckResult {
   const events = t.events;
@@ -407,9 +513,11 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const exitMarker = new RegExp(`^[ \\t>*_-]*${markerPattern(DEFAULT_MATCHERS.earlyExit).source}`, 'im');
   const endedEarly = !!finalText && run.includes(finalText as TranscriptEvent) && exitMarker.test(finalText.text);
   const earlyExit = !load ? null : statusLine === 'BLOCKED' ? 'STATUS: BLOCKED' : endedEarly ? DEFAULT_MATCHERS.earlyExit : null;
-  const items: ItemResult[] = load ? contract.items.map(item => {
+  const codex = t.format === 'codex';
+  const checked = codex ? contract.items.filter(item => !CODEX_SKIPPED_KINDS.includes(item.kind) && !CODEX_HOST_SKIPPED_KINDS.includes(item.kind)) : contract.items;
+  const items: ItemResult[] = load ? checked.map(item => {
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
-    const r = checkItem(item, run);
+    const r = checkItem(item, run, codex);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
     const reason = waived.get(item.id);
     return reason ? { id: item.id, kind: item.kind, status: 'waived', detail: r.detail, fix: r.fix, reason } : { id: item.id, kind: item.kind, status: 'missing', detail: r.detail, fix: r.fix };
@@ -422,7 +530,8 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
     const ids = [e.id, ...[...result.text.matchAll(/\b(?:agent|task)[_ -]?id["']?\s*[:=]\s*["']?([\w-]+)/gi)].map(m => m[1])].filter(Boolean);
     const named = ids.map(id => new RegExp(`(?:^|[^\\w-])${escapeRe(id)}(?:[^\\w-]|$)`));
     const notified = run.slice(resultAt + 1).some(n => n.kind === 'meta' && named.some(re => re.test(n.text)));
-    return e.input.run_in_background === true && i < resultAt && !notified ? [e.id] : [];
+    const background = e.input.run_in_background === true || /\basync agent launched\b/i.test(result.text);
+    return background && i < resultAt && !notified ? [e.id] : [];
   });
   const missing = items.filter(i => i.status === 'missing').map(i => i.id);
   const waivedIds = items.filter(i => i.status === 'waived').map(i => i.id);
@@ -456,6 +565,15 @@ export function isFinalTurn(end: Pick<TurnEnd, 'statusLine' | 'pendingQuestion'>
   return kind === 'headless' || kind === 'unattended';
 }
 
+/**
+ * The block text for a headless or unattended final turn while Agents this run started are still running: ending the
+ * turn ends the session there, so their results would never arrive (GEVA-590).
+ */
+export function agentsRunningMessage(skill: string, agents: string[]): string {
+  return `SKILL_CONTRACT_AGENTS_RUNNING ${skill}: ${agents.length} background Agent dispatch${agents.length === 1 ? '' : 'es'} this run started ${agents.length === 1 ? 'is' : 'are'} still running (${agents.join(', ')}). ` +
+    'No one answers this session, so ending the turn now ends it and their results never arrive. Wait for each completion notice, then finish the skill with their results.';
+}
+
 /** The one agent-facing block text (gate rev 2, E1). It never names the off switch: that is for humans, in the docs and setup. */
 export function blockMessage(result: CheckResult, bin: string): string {
   const fixes = result.items.filter(i => i.status === 'missing').map(i => `${i.id}: ${i.fix}`).join('; ');
@@ -483,9 +601,26 @@ export function lookupContract(skill: string, skillsDir: string, skillFile?: str
   return 'error' in parsed ? { skill, file, error: `${file}: ${parsed.error}`, reason: 'invalid' } : { skill, file, contract: parsed.contract };
 }
 
+/** gstack's own checkout (this file is lib/skill-contract.ts). */
+const GSTACK_ROOT = path.resolve(import.meta.dir, '..');
+
+/**
+ * The contract of a skill the transcript loaded. Claude Code: the installed skill (installedSkillsDir). Codex: its
+ * installed SKILL.md keeps only name and description, so the contract comes from gstack's own copy of the skill,
+ * <gstack>/<name without gstack->/SKILL.md (GSTACK_INSTALLED_SKILLS_DIR replaces <gstack>).
+ */
+export function transcriptContract(t: Transcript, skill: string, env: NodeJS.ProcessEnv = process.env): ContractLookup {
+  if (t.format !== 'codex') return lookupContract(skill, installedSkillsDir(env));
+  const dir = env.GSTACK_INSTALLED_SKILLS_DIR || GSTACK_ROOT;
+  const name = canonicalSkill(skill);
+  const names = /^[a-z0-9][a-z0-9_-]*$/.test(name) ? [name.replace(/^gstack-/, ''), name] : [];
+  const file = names.map(n => path.join(dir, n, 'SKILL.md')).find(f => fs.existsSync(f));
+  return file ? lookupContract(skill, dir, file) : { skill, file: null, error: `no gstack skill named ${skill} under ${dir}`, reason: 'not-found' };
+}
+
 export type Outcome = 'met' | 'met_waived' | 'blocked' | 'met_after_block' | 'miss' | 'deferred';
-/** deferred_agents: the Agent dispatches still running at the last stop the hook let through unchecked; deferred_at: when that set was first seen. */
-export interface RunRecord { skill: string; load_line: number; outcome: Outcome; missing: string[]; waived: string[]; blocked_at?: string; deferred_agents?: string[]; deferred_at?: string; updated_at: string }
+/** deferred_agents: the Agent dispatches still running at the last stop the hook let through unchecked; deferred_at: when that set was first seen; agents_blocked_at: when the hook first held a headless run for them. */
+export interface RunRecord { skill: string; load_line: number; outcome: Outcome; missing: string[]; waived: string[]; blocked_at?: string; deferred_agents?: string[]; deferred_at?: string; agents_blocked_at?: string; updated_at: string }
 /** The same Agent dispatches still running this long after the stop that first saw them count as stalled. */
 export const AGENT_STALL_MS = 10 * 60 * 1000;
 export interface SessionRecord { version: 1; session_id: string; transcript_path: string; runs: Record<string, RunRecord> }

@@ -13,12 +13,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { buildContext, withFingerprint } from '../lib/pregate/context';
-import { adapterFor, supervise, type SuperviseOptions } from '../lib/pregate/supervise';
+import { adapterFor, processTree, supervise, type SuperviseOptions } from '../lib/pregate/supervise';
 import { BASE_PREGATE, BIN, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
 const dirs: string[] = [];
 const repos: FixtureRepo[] = [];
-afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); while (repos.length) cleanup(repos.pop()!); });
+const workers: number[] = [];
+afterEach(() => { while (workers.length) { try { process.kill(workers.pop()!, 'SIGKILL'); } catch { /* already gone */ } } while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); while (repos.length) cleanup(repos.pop()!); });
 
 function scratch(): string { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-supervise-')); dirs.push(d); return d; }
 function alive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch { return false; } }
@@ -42,17 +43,25 @@ function run(dir: string, command: string, o: Partial<SuperviseOptions> = {}) {
     .then(r => ({ ...r, lines, wall: Date.now() - started, log: fs.readFileSync(log, 'utf8') }));
 }
 
-/** A runner that starts one worker in a new session (a detached spawn, as `pnpm exec` starts Vitest), prints nothing while it runs and exits with it; `<mode>.pids` holds the worker's pid, its group and the runner's group. */
-function sessionRunner(dir: string, mode: 'busy' | 'forever' | 'idle'): string {
+/** A runner that starts one worker in a new session (a detached spawn, as `pnpm exec` starts Vitest under pnpm 11), prints nothing while the worker runs and exits with it. `<mode>.pids` holds the worker's pid, the worker's group and the runner's group. */
+function ownSessionRunner(dir: string, mode: 'busy' | 'forever' | 'idle'): string {
   const work = { busy: 'const end = Date.now() + 3500; while (Date.now() < end) {}', forever: 'for (;;) {}', idle: 'setTimeout(() => {}, 1e9)' }[mode];
   const script = path.join(dir, `${mode}-runner.js`);
-  fs.writeFileSync(script, `const { spawn, execFileSync } = require('node:child_process');
-const group = pid => execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).trim();
-const w = spawn(process.execPath, ['-e', ${JSON.stringify(work)}], { detached: true, stdio: 'ignore' });
-require('node:fs').writeFileSync(${JSON.stringify(`${dir}/${mode}.pids`)}, [w.pid, group(w.pid), group(process.pid)].join(' '));
-w.on('exit', code => { console.log('worker done'); process.exit(code ?? 1); });
-`);
+  fs.writeFileSync(script, [
+    "const { spawn, execFileSync } = require('node:child_process');",
+    "const group = pid => execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 }).trim();",
+    `const w = spawn(process.execPath, ['-e', ${JSON.stringify(work)}], { detached: true, stdio: 'ignore' });`,
+    `require('node:fs').writeFileSync(${JSON.stringify(path.join(dir, `${mode}.pids`))}, [w.pid, group(w.pid), group(process.pid)].join(' '));`,
+    "w.on('exit', code => { console.log('worker done'); process.exit(code ?? 1); });",
+    '',
+  ].join('\n'));
   return `${process.execPath} ${script}`;
+}
+async function pidsFrom(file: string): Promise<number[]> {
+  await pidFrom(file);
+  const pids = fs.readFileSync(file, 'utf8').trim().split(' ').map(Number);
+  workers.push(pids[0]!);
+  return pids;
 }
 
 describe('supervise: process group, log file, stall and deadline', () => {
@@ -94,30 +103,53 @@ describe('supervise: process group, log file, stall and deadline', () => {
     expect(forever.exit).toBeNull();
   }, 20_000);
 
-  // Value: protects=a quiet suite whose runner starts its worker in a new session (pnpm exec running Vitest) is measured as busy, and a
-  //   stall or timeout kill reaches that worker; fails_when=the stall check reads CPU of the runner's process group alone and kills the busy
-  //   lane, or the kill signals only that group and orphans the worker; why_new=a pnpm 11 monorepo's script suite ended PREGATE_STALLED three times at one
-  //   tree under pnpm 11 while green outside pregate; seam=none; no_claim=a worker reparented away from the tree (double fork) is not measured
-  test('a worker the runner starts in its own session counts toward CPU: busy and silent runs to the end, never-ending is killed with the runner at the deadline', async () => {
+  // Value: protects=a quiet suite whose runner starts its workers in their own session (pnpm 11's `pnpm exec` running Vitest) is measured
+  //   as busy, and a hung tree of that shape is still killed as stalled at the same stall timeout, worker included; fails_when=the stall check
+  //   reads CPU of the runner's process group alone and kills the busy lane, or the kill signals only that group and orphans the worker;
+  //   why_new=PR #4477: a monorepo suite ended PREGATE_STALLED three times at one tree while green outside pregate; seam=none;
+  //   no_claim=a worker reparented away from the tree (a double fork) is not measured
+  test('the process tree is the runner group plus every descendant by parent links; a process reparented away is not in it', () => {
+    const procs = [
+      { pid: 100, ppid: 1, pgid: 100, cpuMs: 10 },
+      { pid: 101, ppid: 100, pgid: 100, cpuMs: 20 },
+      { pid: 200, ppid: 101, pgid: 200, cpuMs: 300 },
+      { pid: 201, ppid: 200, pgid: 200, cpuMs: 400 },
+      { pid: 300, ppid: 1, pgid: 300, cpuMs: 5000 },
+      { pid: 400, ppid: 1, pgid: 400, cpuMs: 7 },
+    ];
+    expect(processTree(100, procs).map(p => p.pid).sort()).toEqual([100, 101, 200, 201]);
+    expect(processTree(999, procs)).toEqual([]);
+  });
+
+  test('a silent worker the runner starts in its own session keeps the run alive while it uses CPU', async () => {
     const dir = scratch();
-    const busy = await run(dir, sessionRunner(dir, 'busy'), { stallMs: 1500 });
-    const [worker, workerGroup, runnerGroup] = fs.readFileSync(`${dir}/busy.pids`, 'utf8').trim().split(' ').map(Number);
-    expect(workerGroup).not.toBe(runnerGroup);
+    const busy = await run(dir, ownSessionRunner(dir, 'busy'), { stallMs: 1500 });
+    const [worker, workerGroup, runnerGroup] = await pidsFrom(path.join(dir, 'busy.pids'));
     expect(workerGroup).toBe(worker);
+    expect(workerGroup).not.toBe(runnerGroup);
     expect(busy.outcome).toBe('exited');
     expect(busy.exit).toBe(0);
     expect(busy.log).toContain('worker done');
-    const forever = await run(dir, sessionRunner(dir, 'forever'), { stallMs: 1500, deadline: Date.now() + 3000 });
-    expect(forever.outcome).toBe('timeout');
-    expect(await goneSoon(Number(fs.readFileSync(`${dir}/forever.pids`, 'utf8').split(' ')[0]))).toBe(true);
   }, 20_000);
 
-  test('a tree whose runner and own-session worker both sit idle is killed as stalled, worker included', async () => {
+  test('an own-session worker that never stops working is killed at the deadline with its runner', async () => {
     const dir = scratch();
-    const idle = await run(dir, sessionRunner(dir, 'idle'), { stallMs: 700 });
+    const forever = await run(dir, ownSessionRunner(dir, 'forever'), { stallMs: 1500, deadline: Date.now() + 4000 });
+    const [worker] = await pidsFrom(path.join(dir, 'forever.pids'));
+    expect(forever.outcome).toBe('timeout');
+    expect(forever.exit).toBeNull();
+    expect(forever.wall).toBeLessThan(9000);
+    expect(await goneSoon(worker!)).toBe(true);
+  }, 20_000);
+
+  test('a tree whose runner and own-session worker both sit idle is killed as stalled at the stall timeout, worker included', async () => {
+    const dir = scratch();
+    const idle = await run(dir, ownSessionRunner(dir, 'idle'), { stallMs: 700 });
+    const [worker] = await pidsFrom(path.join(dir, 'idle.pids'));
     expect(idle.outcome).toBe('stalled');
+    expect(idle.wall).toBeGreaterThanOrEqual(700);
     expect(idle.wall).toBeLessThan(5000);
-    expect(await goneSoon(Number(fs.readFileSync(`${dir}/idle.pids`, 'utf8').split(' ')[0]))).toBe(true);
+    expect(await goneSoon(worker!)).toBe(true);
   }, 20_000);
 
   test('a group that ignores SIGTERM is SIGKILLed after the grace period', async () => {
@@ -298,7 +330,7 @@ describe('gstack-pregate: the test stage never hangs silently', () => {
     expect(fs.readFileSync(path.join(after.work, 'README.md'), 'utf8')).toBe('# fixture\n');
   }, 90_000);
 
-  test('SIGTERM to pregate kills the running test process tree, exits 143 and writes no pregate.json', async () => {
+  test('SIGTERM to pregate kills the running test process group, exits 143 and writes no pregate.json', async () => {
     const repo = makeFixtureRepo(); repos.push(repo);
     commit(repo, { 'test/hang.test.js': NODE_HANG });
     const child = spawn(BIN('gstack-pregate'), ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--stall-timeout', '0'], { cwd: repo.work, env: { ...process.env, ...repo.env }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -308,7 +340,7 @@ describe('gstack-pregate: the test stage never hangs silently', () => {
     const testPid = await pidFrom(path.join(repo.root, 'hang.pid'), 30_000);
     child.kill('SIGTERM');
     expect(await exited).toBe(143);
-    expect(err).toContain('gstack-pregate: cancelled by SIGTERM; killed 1 test process tree(s); no pregate.json written');
+    expect(err).toContain('gstack-pregate: cancelled by SIGTERM; killed 1 test process group(s); no pregate.json written');
     expect(await goneSoon(testPid)).toBe(true);
     expect(fs.existsSync(path.join(repo.work, '.gstack/tmp/pregate.json'))).toBe(false);
   }, 60_000);

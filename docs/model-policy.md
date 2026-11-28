@@ -7,8 +7,11 @@ session or edits the host's native configuration.
 
 | Tier | Default job | Anthropic | OpenAI |
 | --- | --- | --- | --- |
-| `frontier` | Independent plan review | `claude-fable-5-1` | `gpt-6-astra` |
-| `smart` | Implementation recommendation | `claude-opus-5-5` | `gpt-6.1-sol` |
+| `frontier` | Independent plan review | `claude-fable-5-2` | `gpt-6.2-astra` |
+| `smart` | Implementation recommendation | `claude-opus-5-5` | `gpt-6.2-sol` |
+
+Each entry is the newest model of its family, read from `lib/model-families.ts`,
+so a new generation moves every default at once.
 
 ## Inspect and change your policy
 
@@ -46,8 +49,8 @@ Choose the less expensive review tier, then inspect the effective result:
 Pin a provider's model within a tier, or reset a pin to the shipped default:
 
 ```bash
-"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6-astra
-"$GSTACK_ROOT/bin/gstack-config" set model_frontier_claude claude-fable-5-1
+"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6.2-astra
+"$GSTACK_ROOT/bin/gstack-config" set model_frontier_claude claude-fable-5-2
 "$GSTACK_ROOT/bin/gstack-config" unset model_frontier_openai
 "$GSTACK_ROOT/bin/gstack-config" unset plan_review_tier
 ```
@@ -113,9 +116,10 @@ because you already route that ID to your endpoint. Any other name there, such
 as a smart-tier model or a deployment alias, is refused
 (`custom_provider_model_not_tier`): it could be any model, so name it with the
 tier setting or the environment override if you want it as your plan reviewer.
-`gstack-codex-probe role-ready` and `gstack-outside-voice run --runner codex-cli`
-(for the `autoplan` and `spec` gates) share this selection, so the readiness
-check and the review never pick different models. A model identifier passing syntax validation
+`gstack-codex-probe role-ready`, `gstack-outside-voice run --runner codex-cli`
+(for the `autoplan` and `spec` gates), and `gstack-models resolve` and `list`
+share this selection, so the readiness check, the review and the listing never
+pick different models. A model identifier passing syntax validation
 is not proof of account availability. See [provider recovery](troubleshooting.md#model-policy-provider).
 
 Detection is conservative, not a replacement for the CLI's settings engine.
@@ -157,7 +161,7 @@ Two cases ignore the preference on purpose: a cross-family outside voice (the
 `plan-review` role picks the other provider) and a model under test in an eval
 (`eval-arms` and `/eval-plan` arms).
 
-/ship's audit readers (Steps 7, 8 and the Step 14.5 docs audit) run on the
+/gstack-ship's audit readers (Steps 7, 8 and the Step 14.5 docs audit) run on the
 preference at low effort when their extras name no model; unset or unusable,
 they run on `anthropic/claude-sonnet-5-5` at low effort, and `host` runs them on
 the lane's own model. The pass prints the pick as `AUDIT_MODEL:`.
@@ -169,7 +173,10 @@ A value gstack can't use stops only the agent role, naming the file and the fix.
 **On Capy.** Each cloud machine starts fresh, so config.yaml does not carry
 over. Keep the preference in `preferences.yaml` next to the gstack skill's
 SKILL.md in your Drive: one `agent_model: <value>` line, with `#` comments
-allowed (any other key is ignored with a warning). The session start puts the
+allowed. The file may also hold `telemetry_capy: anonymous`, which opts gstack's
+own Capy sessions in to anonymous telemetry, and `telemetry_capy_source: gt`,
+which labels those rows `gt` ([privacy](privacy.md)); any other key is ignored
+with a warning. The session start puts the
 file's path in the launch file as `GSTACK_PREFERENCES_FILE` and gstack reads it
 where it is: nothing is copied, and `--check` never writes the skill folder. Agents write that
 file only when you ask them to remember a preference. To change or clear it for

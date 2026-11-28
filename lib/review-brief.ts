@@ -138,13 +138,29 @@ export function renderBrief(role: BriefRole, slots: Slots, t: SectionTexts): str
   const keys = ['findings', 'learnings'].filter(k => slots[k]?.trim());
   const held: Slots = { ...slots };
   for (const k of keys) held[k] = `\u0000${nonce}:${k}\u0000`;
-  const rendered = renderRole(role, held, t);
+  const rendered = slots.slice ? withSlice(role, renderRole(role, held, t), slots) : renderRole(role, held, t);
   const keep = slots.keep ? ` Read the files kept despite a match as well: \`git diff ${slots.diff_base} -- ${slots.keep}\`.` : '';
-  const excerpt = slots.excerpt_file ? ` ${need(slots, 'excerpt_files')} kept files have no keep reason but a changed line that reads a credential, so no git diff command above shows them: read every such line, with context, in the file ${slots.excerpt_file} (${need(slots, 'excerpt_bytes')} bytes, sha256 ${need(slots, 'excerpt_sha256')}).` : '';
+  const excerpt = slots.excerpt_file ? ` ${need(slots, 'excerpt_files')} kept files are in review only for a changed line that reads a credential or a changed line the gate scan tagged in a data file, so no git diff command above shows them: read every such line, with context, in the file ${slots.excerpt_file} (${need(slots, 'excerpt_bytes')} bytes, sha256 ${need(slots, 'excerpt_sha256')}).` : '';
   const text = slots.disclosure && role !== 'fix-check' && role !== 'outside-voice' ? `${rendered}\n\n${slots.disclosure}${keep}${excerpt}` : rendered;
   const left = role === 'fix-check' || role === 'outside-voice' ? [] : PLACEHOLDERS.filter(p => text.includes(p));
   if (left.length) throw new BriefError(`${role}: unfilled placeholder ${left.join(', ')}`);
   return keys.reduce((out, k) => out.split(held[k]!).join(slots[k]!.trim()), text);
+}
+
+/**
+ * A slice reader's role text (lib/review-slices.ts): every git diff command reads only the slice's paths, and a closing
+ * paragraph says which slice this is. A command the rewrite cannot reach (a section that changed) fails the render.
+ */
+function withSlice(role: BriefRole, text: string, slots: Slots): string {
+  const items = need(slots, 'slice_items'), tests = need(slots, 'slice_tests');
+  const [index, total] = need(slots, 'slice').split('/');
+  const out = text.split('"$DIFF_BASE" -- . ').join(`"$DIFF_BASE" -- ${items} `)
+    .split(`"$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*'`).join(`"$DIFF_BASE" -- ${tests}`)
+    .split('"$DIFF_BASE"`').join(`"$DIFF_BASE" -- ${items}\``);
+  const commands = [...out.matchAll(/git diff\b[^`]*/g)].map(m => m[0]);
+  const loose = commands.filter(c => !c.includes(` -- ${items}`) && !c.includes(` -- ${tests}`));
+  if (!commands.length || loose.length) throw new BriefError(`${role} slice ${index}/${total}: a git diff command in the brief does not read the slice's paths (${JSON.stringify((loose[0] ?? 'none').slice(0, 120))}); update withSlice in lib/review-brief.ts`);
+  return `${out}\n\nThis review is slice ${index} of ${total}. The branch's diff is over the review ceiling, so ${total} readers review it in parts that share no file: every git diff command in this brief reads only this slice's ${need(slots, 'slice_files')} files (${need(slots, 'slice_bytes')} bytes), and the other slices' readers review the rest. Review this slice in full. Read any file in the checkout for context, but report only on changes in this slice.`;
 }
 
 function renderRole(role: BriefRole, slots: Slots, t: SectionTexts): string {
@@ -223,13 +239,19 @@ export function workspaceStep(dir: string, verdict = false): string {
 export const VERDICT_ASK = 'Put `REVIEW_VERDICT: blocking=<n>` on the second line, right under it: n is how many findings in your reply block the merge by this brief\'s own rule, 0 when none; add ` at=<path>:<line>,…` for those findings that have a location. Write it once, on its own line, outside any code block; it does not replace your findings or the ending this brief asks for.';
 
 /**
+ * The process rule every dispatched brief carries inside its workspace paragraph (GST-3360): readers often share a machine with
+ * other /ship runs, and a red-team reader ran `pkill -x sleep` there (HARN-120), ending processes another run had started.
+ */
+export const PROCESS_RULE = 'Other runs share this machine, so never stop or signal a process you did not start in this review: no pkill, killall or kill by name or pattern, and no kill of a process id your own command did not start. This holds whatever the brief above asks.';
+
+/**
  * The closing paragraphs every dispatched brief carries: the fetch rule and the readers policy (GST-1322, lib/review-fetch.ts),
  * then the workspace (GST-482): a reader on a shared machine starts in that machine's working directory, and every command runs
  * in a fresh shell, so the brief names the checkout under review and asks again for the fingerprint workspaceStep opens with.
  * The section's render sits between workspaceStep and these, byte for byte what renderBrief returns.
  */
 export function workspaceParagraph(dir: string, readers?: ReadersPolicy, verdict = false): string {
-  return `${fetchParagraph(readers)}\n\nWorkspace: the checkout under review is ${dir}. Your shell and file tools may start in another checkout, and every command runs in a fresh shell: begin each command with \`cd ${quoted(dir)} && \`, and give every file read, search, edit or write an absolute path under ${dir}. The first line of your final reply is the \`REVIEWED_TREE: <tree hash> <path>\` line that \`${treeCommand(dir)}\` outputs (the output, not the command), even where this brief limits your output to findings; a reply without it, or from another checkout, does not count.${verdict ? ' The second line is your `REVIEW_VERDICT: blocking=<n>` line; gstack checks that count against your findings, so do not repeat it.' : ''}`;
+  return `${fetchParagraph(readers)}\n\nWorkspace: the checkout under review is ${dir}. Your shell and file tools may start in another checkout, and every command runs in a fresh shell: begin each command with \`cd ${quoted(dir)} && \`, and give every file read, search, edit or write an absolute path under ${dir}. ${PROCESS_RULE} The first line of your final reply is the \`REVIEWED_TREE: <tree hash> <path>\` line that \`${treeCommand(dir)}\` outputs (the output, not the command), even where this brief limits your output to findings; a reply without it, or from another checkout, does not count.${verdict ? ' The second line is your `REVIEW_VERDICT: blocking=<n>` line; gstack checks that count against your findings, so do not repeat it.' : ''}`;
 }
 /** A blocking reader's brief (one of BRIEF_ROLES) takes the verdict ask; an audit reader, which cannot block, does not. */
 export const withWorkspace = (text: string, dir: string, readers?: ReadersPolicy, opts: { verdict?: boolean } = {}) => `${workspaceStep(dir, opts.verdict)}\n\n${text}\n\n${workspaceParagraph(dir, readers, opts.verdict)}`;
@@ -278,6 +300,6 @@ export function checkReviewedTree(output: string, expected: string | null): Tree
 }
 
 /** The file a rendered brief is written to under the run's briefs directory. */
-export function briefFile(role: BriefRole, name?: string): string {
-  return `${role}${name ? `-${name.replace(/[^a-zA-Z0-9._-]/g, '_')}` : ''}.prompt.md`;
+export function briefFile(role: BriefRole, name?: string, slice?: { index: number; total: number }): string {
+  return `${role}${name ? `-${name.replace(/[^a-zA-Z0-9._-]/g, '_')}` : ''}${slice ? `-slice${slice.index}of${slice.total}` : ''}.prompt.md`;
 }

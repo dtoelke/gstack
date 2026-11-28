@@ -8,7 +8,7 @@ description: |
   over my diff", "review my changes", "code review", "check my diff" or
   "pre-landing review".
   Proactively suggest before a merge. (gstack)
-codex_default_prompt: "Use $gstack-review to review this diff against its base before it lands: find the bugs that pass CI and break in production, fix the clear ones, and list what remains."
+codex_default_prompt: "Use $review to review this diff against its base before it lands: find the bugs that pass CI and break in production, fix the clear ones, and list what remains."
 allowed-tools:
   - Bash
   - Read
@@ -29,17 +29,10 @@ triggers:
 contract:
   version: 1
   items:
-    - id: specialists-dispatched
-      kind: selected_specialists_dispatched
-      marker: "Dispatching N specialists:"
-    - id: adversarial-pass
-      kind: agent_dispatch
-      match: Think like an attacker and a chaos engineer
-    - id: review-report
-      kind: report_labels
-      heading: Pre-Landing Review
-      labels:
-        - Gate edits
+    - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [red-team] } }
+    - { id: adversarial-pass, kind: agent_dispatch, match: Think like an attacker and a chaos engineer, task_name: adversarial }
+    - { id: outside-voice, kind: outside_voice, pass: adversarial }
+    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits] }
 ---
 
 {{CONTRACT_DONE_MEANS}}
@@ -112,7 +105,7 @@ git diff "$DIFF_BASE"
    REVIEW_START, then `FIX_BASE=<sha>`. Wherever this pass sets DIFF_BASE outside
    Step 4.8, use FIX_BASE instead; Step 4.8 and every other `<base>` use stay full.
    On refusal, start a full pass.
-3. Native/outside reviewer attempts own separate PASS_START tokens, not REVIEW_START.
+3. Other reviewer runs own separate PASS_START tokens, not REVIEW_START.
 4. Read non-ignored untracked source too (`git ls-files --others --exclude-standard`);
    the captured candidate includes it.
 5. First pass only: emit Step 1.5's final Scope Check; `Diff read` records this read.
@@ -121,7 +114,7 @@ Keep the review-record terms separate:
 
 | Value | Purpose and owner |
 |---|---|
-| REVIEW_START / PASS_START | Opaque start receipts from the logger: one for the core pass, one for each other reviewer attempt. |
+| REVIEW_START / PASS_START | Opaque start receipts from the logger (items 1 and 3). |
 | Finding fingerprint | Groups duplicate findings. The installed helper computes shared-code fingerprints; a matching key alone never proves a prior Skip is reusable. |
 | `review_binding` | The logger's proof tying a finished review to its captured candidate, not a finding identifier. |
 | `snapshot_covered_paths` | Supporting advice files the logger proved byte-identical to that candidate. Used by the prior-Skip checker, never supplied by the reviewer. |
@@ -144,7 +137,7 @@ OFFLINE=$(echo "$QUEUE_JSON" | jq -r '.offline // false')
 ```
 
 - `OFFLINE=true`: skip this section.
-- Otherwise, include ONE line in the review output: `Version claimed: v<BRANCH_VERSION>. Queue: <CLAIMED_COUNT> PR(s) ahead. <VERDICT>` where VERDICT is `Slot free` (`BRANCH_VERSION >= NEXT_SLOT`) or `⚠ queue moved — rerun /ship to reconcile v<BRANCH_VERSION> → v<NEXT_SLOT>`.
+- Otherwise, include ONE line in the review output: `Version claimed: v<BRANCH_VERSION>. Queue: <CLAIMED_COUNT> PR(s) ahead. <VERDICT>` where VERDICT is `Slot free` (`BRANCH_VERSION >= NEXT_SLOT`) or `⚠ queue moved — rerun /gstack-ship to reconcile v<BRANCH_VERSION> → v<NEXT_SLOT>`.
 
 Compare versions numerically per dotted component; missing ones count as zero.
 
@@ -428,7 +421,7 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 - `COMPLETED`: true only when the checklist, dispatched specialists and native
   Step 4.8 adversarial pass finish, and every required Step 4.7 probe passes.
   Any failed, blocked, inconclusive or not-run required probe means false, as does
-  a failed native review. `/ship` named-risk acceptance cannot complete `/review`.
+  a failed native review. `/gstack-ship` named-risk acceptance cannot complete `/review`.
 - `CONVERGED`: true only for a completed zero-edit pass; `CYCLES` counts editing
   passes, not findings or reviewer attempts.
 - `STATUS`: `clean` only when completed with zero unresolved non-advisory
@@ -436,11 +429,9 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
   zero counts and `completed:false`; explain the gap. Advice never blocks clean
   status or relaxes completion, convergence, start-token or missing-reviewer rules.
 
-The required in-host adversarial result controls native completion. Optional outside
-attempts keep their own incomplete records when unavailable and cannot substitute
-for the native result, or vice versa. Step 4.8's structured-review gate still applies.
-An outside review reporting `unverified` or `unavailable` is missing coverage, never a
-pass: report it with its reason.
+Outside records cannot substitute for the native adversarial result, or vice versa,
+and outside `unverified` or `unavailable` is missing coverage, never a pass. Step
+4.8's structured-review gate still applies.
 
 - Use Step 4.6's `specialists` object unchanged, including its small-diff map.
   If this host omits Review Army, use `specialists: {}` without claiming specialist coverage.
@@ -460,7 +451,7 @@ pass: report it with its reason.
   messages in the record (it is brain-synced). The logger stamps
   `actor` from `gstack-session-kind` itself and discards any `actor` you supply;
   for a non-interactive session it also forces `action: "open"` on every gate
-  finding. Dispositions are per invocation: `/ship`'s own review pass asks again.
+  finding. Dispositions are per invocation: `/gstack-ship`'s own review pass asks again.
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","timestamp":"TIMESTAMP","status":"STATUS","issues_found":N,"critical":N,"informational":N,"quality_score":SCORE,"specialists":SPECIALISTS_JSON,"findings":FINDINGS_JSON,"commit":"COMMIT","completed":COMPLETED,"converged":CONVERGED,"cycles":CYCLES}' --finish REVIEW_START
@@ -498,7 +489,7 @@ If the review exits early (e.g. no diff against the base), do **not** write this
 ## Important Rules
 
 - **Read the FULL diff before commenting.** Do not flag issues already addressed in the diff.
-- **Fix-first, not read-only.** AUTO-FIX items are applied directly, ASK items only after user approval. Never commit, push, or create PRs — that's /ship's job.
+- **Fix-first, not read-only.** AUTO-FIX items are applied directly, ASK items only after user approval. Never commit, push, or create PRs — that's /gstack-ship's job.
 - **Be terse.** One line problem, one line fix. No preamble.
 - **Only flag real problems.** Skip anything that's fine.
 - **Optional extractions stay advisory.** Shared-code opportunities need verified callers and useful reliability or total savings; similarity alone is not a defect. Keep actual defects independently actionable.

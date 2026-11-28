@@ -67,7 +67,7 @@ function executableIdentity(file: string) {
   const fd = fs.openSync(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     const before = fs.fstatSync(fd);
-    if (!before.isFile() || before.size > 256 * 1024 * 1024) throw new Error('toolchain identity unavailable');
+    if (!before.isFile() || before.size > 1024 * 1024 * 1024) throw new Error('toolchain identity unavailable');
     const hash = createHash('sha256');
     const buffer = Buffer.alloc(65536);
     let count: number;
@@ -159,8 +159,8 @@ export function createBootstrapRetentionScope(temporaryRoot: string, durableRoot
       fs.readdirSync(`/proc/${pid}/fd`);
     } catch (error: any) {
       if (error.code === 'ENOENT' || error.code === 'ESRCH') continue;
-      if (native && (error.code === 'EACCES' || error.code === 'EPERM') && alive(native)) uninspectable.push(native);
-      else throw error;
+      if (!native || (error.code !== 'EACCES' && error.code !== 'EPERM')) throw error;
+      if (alive(native)) uninspectable.push(native);
     }
   }
   if (path.resolve(durableRoot) === temporary.path || inside(temporary.path, path.resolve(durableRoot))) throw new Error('artifact root must survive temporary cleanup');

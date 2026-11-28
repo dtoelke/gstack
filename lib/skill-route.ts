@@ -89,6 +89,16 @@ export function readSkillSwitch(name: SwitchName, env: NodeJS.ProcessEnv = proce
   return v ? { on: v === 'on', source: `config ${name}` } : { on: fallback, source: `config ${name}`, invalid: cfg };
 }
 
+/** The host a skill hook runs under: codex when its Codex wrapper (hosts/codex/hooks) set GSTACK_HOOK_HOST, else Claude Code. */
+export type HookHost = 'claude' | 'codex';
+export const hookHost = (env: NodeJS.ProcessEnv = process.env): HookHost => (env.GSTACK_HOOK_HOST === 'codex' ? 'codex' : 'claude');
+
+/** Where Codex reads skills: GSTACK_INSTALLED_SKILLS_DIR, else ${CODEX_HOME:-~/.codex}/skills. */
+export function codexSkillsDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.GSTACK_INSTALLED_SKILLS_DIR) return env.GSTACK_INSTALLED_SKILLS_DIR;
+  return path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'), 'skills');
+}
+
 /** Where Claude Code reads skills: GSTACK_INSTALLED_SKILLS_DIR, else ${CLAUDE_CONFIG_DIR:-~/.claude}/skills. */
 export function installedSkillsDir(env: NodeJS.ProcessEnv = process.env): string {
   if (env.GSTACK_INSTALLED_SKILLS_DIR) return env.GSTACK_INSTALLED_SKILLS_DIR;
@@ -175,6 +185,7 @@ export function scanInstalledSkills(dir: string): { skills: InstalledSkill[]; pr
     }
     if (frontmatter === null) continue;
     const name = frontmatterName(frontmatter, entry);
+    const gstack = ownedByGstack(path.join(dir, entry), file);
     let triggers: string[] = [];
     if (/^triggers:/m.test(frontmatter)) {
       triggers = frontmatterList(`---\n${frontmatter}\n---`, 'triggers');
@@ -186,10 +197,40 @@ export function scanInstalledSkills(dir: string): { skills: InstalledSkill[]; pr
         problems.push(`${SKILL_NAME.test(name) ? name : entry.slice(0, 64)}: ${problem}`);
         triggers = [];
       }
+      const short = isGstackSkill({ name, file, frontmatter, triggers, gstack }) ? [] : triggers.filter(t => contentTokens(t).length < 2);
+      if (short.length) {
+        problems.push(`${name}: skipped ${short.map(t => `"${t}"`).join(', ')}: another installed skill's trigger needs two content words, so one word cannot claim a prompt`);
+        triggers = triggers.filter(t => !short.includes(t));
+      }
     }
-    skills.push({ name, file, frontmatter, triggers, gstack: ownedByGstack(path.join(dir, entry), file) });
+    skills.push({ name, file, frontmatter, triggers, gstack });
   }
   return { skills, problems };
+}
+
+/**
+ * Codex's skills, as scanInstalledSkills reads them. Each gstack skill (a gstack-<name> directory) keeps the name its
+ * installed SKILL.md gives, the one Codex lists and mentions it by (gstack-review/ holds name: review, so $review), or
+ * its directory when that name is missing or unusable. Codex renders keep only name and description, so a gstack
+ * skill without triggers takes them from the same skill's Claude render in this checkout.
+ */
+export function scanCodexSkills(dir: string): { skills: InstalledSkill[]; problems: string[] } {
+  const { skills, problems } = scanInstalledSkills(dir);
+  return {
+    problems,
+    skills: skills.map(s => {
+      const entry = path.basename(path.dirname(s.file));
+      if (!entry.startsWith('gstack-') || !isGstackSkill({ ...s, name: entry })) return s;
+      let triggers = s.triggers;
+      if (!triggers.length) {
+        try {
+          const fm = readFrontmatter(path.join(GSTACK_ROOT, entry.slice('gstack-'.length), 'SKILL.md'));
+          if (fm && /^triggers:/m.test(fm)) triggers = frontmatterList(`---\n${fm}\n---`, 'triggers');
+        } catch { /* no Claude render beside this file: the skill routes on nothing */ }
+      }
+      return { ...s, name: SKILL_NAME.test(s.name) ? s.name : entry, triggers, gstack: true };
+    }),
+  };
 }
 
 const STOPWORDS = new Set(('a an the this that these those it its i me my we our us you your he she they them their ' +
@@ -227,6 +268,58 @@ export function contentTokens(text: string): string[] {
   return [...new Set(words(text).filter(w => !STOPWORDS.has(w)).map(w => concept(stem(w))))];
 }
 
+/** A fence line (CommonMark): up to three spaces, then three or more backticks or tildes, then its info string. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/** A blank line: an inline code span never crosses one. */
+const PARAGRAPH_BREAK = /(\n[ \t]*\n)/;
+
+/**
+ * A prompt split into its prose and its Markdown code, as CommonMark reads them: fenced code blocks (an unclosed fence
+ * runs to the end) and inline code spans (a backtick run closed by the next run of the same length in its paragraph; an
+ * unmatched run is prose). A command quoted in backticks names the command; it does not ask for anything, so triggers
+ * match the prose only (#4564). Each run looks up its closer once, so a long prompt full of unmatched runs stays linear. An inline
+ * span that matches keep stays in the prose as plain text.
+ */
+export function splitCode(prompt: string, keep?: RegExp): { prose: string; code: string } {
+  const prose: string[] = [];
+  const code: string[] = [];
+  let fence = '';
+  for (const line of prompt.split('\n')) {
+    const m = FENCE.exec(line);
+    if (fence) {
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = '';
+      else code.push(line);
+      prose.push(m === null && keep?.test(line) ? line : '');
+    } else if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+      fence = m[1];
+      prose.push('');
+    } else prose.push(line);
+  }
+  const text = prose.join('\n').split(PARAGRAPH_BREAK).map(part => {
+    const runs = [...part.matchAll(/`+/g)];
+    const closer: (number | undefined)[] = [];
+    const nextOfLength = new Map<number, number>();
+    for (let i = runs.length - 1; i >= 0; i--) {
+      closer[i] = nextOfLength.get(runs[i][0].length);
+      nextOfLength.set(runs[i][0].length, i);
+    }
+    let out = '';
+    let at = 0;
+    for (let i = 0; i < runs.length; i++) {
+      const close = closer[i];
+      if (close === undefined) continue;
+      const open = runs[i];
+      const inner = part.slice(open.index + open[0].length, runs[close].index);
+      code.push(inner);
+      out += `${part.slice(at, open.index)}${keep?.test(inner) ? inner : ' '}`;
+      at = runs[close].index + runs[close][0].length;
+      i = close;
+    }
+    return out + part.slice(at);
+  }).join('');
+  return { prose: text, code: code.join('\n') };
+}
+
 /** The text a prompt is scored on: all of it, or its head and tail windows when it is longer than both. */
 export function promptWindow(prompt: string): string {
   if (prompt.length <= PROMPT_HEAD_CHARS + PROMPT_TAIL_CHARS) return prompt;
@@ -240,6 +333,28 @@ const SPECIFIC_WORD = /^(?!(?:what|which|where|whose)$)[a-z0-9]{5,}$/;
 /** How close, in words, a trigger made only of everyday words must sit when it matches out of order. */
 export const EVERYDAY_SPAN = 8;
 
+/**
+ * True when the phrase's content words appear in text in order with only stopwords between them, and a gap the phrase
+ * fills with stopwords is filled with stopwords: "review my PR" holds "review this pr", but "the test site" does not hold
+ * "test the site".
+ */
+function holdsWords(text: string, phrase: string): boolean {
+  const pw = words(phrase);
+  const want = pw.flatMap((w, i) => STOPWORDS.has(w) ? [] : [{ token: concept(stem(w)), gap: i > 0 && STOPWORDS.has(pw[i - 1]) && pw.slice(0, i).some(p => !STOPWORDS.has(p)) }]);
+  const seq = words(text);
+  return want.length > 0 && seq.some((w, start) => {
+    if (STOPWORDS.has(w) || concept(stem(w)) !== want[0].token) return false;
+    let j = start + 1;
+    for (const { token, gap } of want.slice(1)) {
+      const from = j;
+      while (j < seq.length && STOPWORDS.has(seq[j])) j++;
+      if (j >= seq.length || concept(stem(seq[j])) !== token || (gap && j === from)) return false;
+      j++;
+    }
+    return true;
+  });
+}
+
 /** True when every word in want appears within some run of span consecutive words of seq. */
 function within(seq: string[], want: string[], span: number): boolean {
   const need = new Set(want);
@@ -251,7 +366,7 @@ function within(seq: string[], want: string[], span: number): boolean {
 }
 
 /**
- * Every skill whose best trigger shares a content word with the prompt's window (promptWindow), best first
+ * Every skill whose best trigger shares a content word with the window (promptWindow) of the prompt's prose (splitCode), best first
  * (score, matched words, name). A trigger's score is 1 when its whole phrase appears in the prompt, else the
  * share of its content words (stopwords dropped, lightly stemmed, defect words read as "bug") that the prompt
  * contains. A trigger with one content word scores only on its whole phrase unless that word is specific
@@ -261,10 +376,11 @@ function within(seq: string[], want: string[], span: number): boolean {
  * EVERYDAY_SPAN words of each other.
  */
 export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCandidate[] {
-  const scored = promptWindow(prompt);
+  const scored = promptWindow(splitCode(prompt).prose);
   const seq = tokens(scored);
   const promptSeq = ` ${seq.join(' ')} `;
   const promptSet = new Set(contentTokens(scored));
+  const reported = bugReport(prompt);
   const out: RouteCandidate[] = [];
   for (const skill of skills) {
     let best: RouteCandidate | null = null;
@@ -277,7 +393,7 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
       const phrase = promptSeq.includes(` ${tokens(trigger).join(' ')} `);
       const weakSingle = content.length === 1 && !SPECIFIC_WORD.test(content[0]);
       const thinPartial = matched < content.length && !shared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w));
-      const everyday = !content.some(w => w === 'bug' || SPECIFIC_WORD.test(w));
+      const everyday = !content.some(w => (w === 'bug' && reported) || SPECIFIC_WORD.test(w));
       const scattered = matched === content.length && everyday && !within(seq, content, EVERYDAY_SPAN);
       const score = phrase ? 1 : weakSingle || thinPartial || scattered ? 0 : Math.round((matched / content.length) * 100) / 100;
       const tie = !!best && score === best.score && (matched > best.matched || (matched === best.matched && phrase && !bestPhrase));
@@ -297,20 +413,206 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
  * installed skill that lists triggers routes too (GST-3123): no host but gstack reads `triggers:`, so a skill
  * that writes them is asking gstack to route it.
  */
-export const ROUTED_SKILLS = ['review', 'qa', 'verify'];
+export const ROUTED_SKILLS = ['review', 'qa', 'build-check'];
 const isRouted = (s: InstalledSkill) => !isGstackSkill(s) || ROUTED_SKILLS.includes(baseName(s.name));
+
+/**
+ * A trigger that claims bug reports: the defect and fixing it, and nothing else, as "fix this bug" and "reproduce the bug in a
+ * test" do. The hook names no skill on one (gstack-evals#426: naming the bug-fix skill on bug reports fixed no more bugs); a
+ * trigger that names its own target ("fix lint errors", "fix postgres bugs") claims only that kind of fix and still routes.
+ */
+const FIX_VERBS = ['fix', 'debug', 'repair', 'reproduce'];
+const GENERIC_CLAIM_WORDS = new Set(['bug', 'test', ...FIX_VERBS]);
+const claimsBugReports = (trigger: string) => {
+  const content = contentTokens(trigger);
+  return content.includes('bug') && content.some(w => FIX_VERBS.includes(w)) && content.every(w => GENERIC_CLAIM_WORDS.has(w));
+};
+
+/**
+ * Signs that a prompt reports a defect (bugReport). One strong sign is enough: a word for what went wrong, an exception
+ * name (ValueError), the verb fix, an issue template's expected or actual heading, a failure verb (fails, failed to,
+ * doesn't work), a "should X, not Y" or "should X, but Y" correction, a regression (started with 0.19, used to work), a
+ * security hole or lost data. Feature requests use error, exception and failure as nouns ("add error handling", "a custom
+ * exception class"), so those words, a negated verb, "should" or "must", "instead of" and a word for an unwanted outcome
+ * (lost, ignored, dropped, twice) are weak signs, and a bug report needs two different ones.
+ */
+const SYMPTOM_STEMS = new Set(['bug', 'crash', 'traceback', 'regression', 'broken', 'broke', 'wrong', 'incorrect', 'incorrectly', 'defect',
+  'hang', 'stuck', 'freeze', 'freezes', 'leak', 'corrupt', 'imprecise', 'inaccurate', 'unexpected', 'unexpectedly', 'weird', 'strange',
+  'glitch', 'mismatch', 'typo', 'silently'].map(stem));
+const STRONG_SIGN = new RegExp(String.raw`\b(?:expected (?:behaviou?r|result|output|value)|actual (?:behaviou?r|result|output)|what did you expect`
+  + String.raw`|what happened|steps to reproduce|to reproduce|reproducible|correct (?:output|result|value|answer|behaviou?r)|fails|failing`
+  + String.raw`|fail(?:ed)? to|(?:does|do|did)(?: not|n't) work|not working|no longer|used to (?:work|be|return)|as it did in`
+  + String.raw`|(?:started|began|regressed) (?:with|in|after|since) v?\d|security (?:problem|issue|hole|flaw|bug)|vulnerab\w*|data loss`
+  + String.raw`|los(?:e|es|t|ing) (?:\w+ ){0,2}data)\b|(?:^|[\s(])(?:expected|actual)(?: behaviou?r)?:|\bshould\b[^.!?]*(?:, not\b|\binstead of\b|\bbut\b)`);
+const WEAK_SIGNS = [/\b(?:errors?|exceptions?|failures?|failed)\b/,
+  /\b(?:(?:does|do|did|is|are|was|were|can|could|will|would)(?: not|n't)|cannot|can't|won't|never)\b/,
+  /\b(?:should|must)\b/, /\binstead of\b/,
+  /\b(?:los(?:es|t|ing)|gone|ignored|ignores|drops|dropped|dropping|twice|duplicated?|truncated|half-written|wipes|wiped|resets)\b/];
+
+/** A strong sign in lowercased prose: a symptom word, an exception name as a word, or a STRONG_SIGN phrase. */
+const defectSign = (text: string) => words(text).some(w => SYMPTOM_STEMS.has(stem(w)) || /^[a-z]{3,}(?:error|exception)$/.test(w))
+  || STRONG_SIGN.test(text);
+
+/**
+ * A feature request's title: the prose's first line, or the first line inside the prose's first lone opening tag such as <task>
+ * when the prose outside that tag names no defect, standing alone (a blank line, the prompt's edge or a lone tag on each side),
+ * whose first word, after any leading #, asks for something new and is followed by a space or a colon, the way gstack-evals
+ * draws its non-fit tasks. Its body may name an error or a failing case (GEVA-558: 13 of 27 feature-titled tasks routed as bug
+ * reports), so it is no bug report unless the title names a defect (any strong or weak sign, the verb fix, or an error status
+ * it returns), the body asks for a fix, or the body follows an issue template (steps to reproduce, expected or actual behavior).
+ * A title whose feature word leads a noun phrase and a statement verb (NOUN_LED: "Support page shows a blank screen", "New users
+ * see a blank dashboard") states a symptom and asks for nothing.
+ */
+const FEATURE_TITLE = /^(?:\[?feature(?: request)?\]?|feat(?:\([^)]*\))?:|enhancement|add|adds|adding|support|allow|implement|introduce|provide|expose|new)(?=[\s:]|$)/i;
+const NOUN_LED = new RegExp(String.raw`^(?:feature|support|new|add|allow|expose)\s+(?!(?:a|an|the|for|us)\s)(?:to\s+)?`
+  + String.raw`(?:(?!(?:that|which|who|whose|where|when|if|so|to)\s)[\w-]+\s+){1,3}(?:(?:is|are|was|were|has|have|had|do|does|did|sees?|shows?|loads?`
+  + String.raw`|returns?|redirects?|displays?|renders?|opens?|closes?|stays?|appears?|disappears?|keeps?|looks?|says?|prints?|takes?|goes|gets?)\b`
+  + String.raw`|[a-z]+(?:[^s\W]s|ed)\s+(?:a|an|the|no|nothing)\b)`, 'i');
+const LONE_TAG = /^\s*<\/?[A-Za-z][\w-]*>\s*$/;
+const ERROR_STATUS = /\b(?:returns?|returning|gives?|giving|throws?|responds? with)\s+(?:an?\s+)?(?:http\s+)?[45]\d\d\b/;
+const TEMPLATE_SIGN = /\b(?:steps to reproduce|(?:expected|actual) (?:behaviou?r|result|output))\b|(?:^|\n)\s*(?:expected|actual):/;
+const lowered = (text: string) => text.toLowerCase().replace(/[\u2019`]/g, "'").replace(/\s+/g, ' ');
+function featureTitled(prose: string): boolean {
+  if (TEMPLATE_SIGN.test(prose.toLowerCase())) return false;
+  const lines = prose.split('\n');
+  const edge = (l: string | undefined) => l === undefined || !l.trim() || LONE_TAG.test(l);
+  const namesDefect = (raw: string) => {
+    const text = lowered(raw);
+    return defectSign(text) || WEAK_SIGNS.some(re => re.test(text)) || words(text).some(w => FIX_WORD.test(w)) || ERROR_STATUS.test(text);
+  };
+  const titled = (i: number) => {
+    const line = lines[i];
+    if (line === undefined || LONE_TAG.test(line) || !edge(lines[i - 1]) || !edge(lines[i + 1])) return false;
+    const title = line.trim().replace(/^#+\s*/, '');
+    return FEATURE_TITLE.test(title) && !NOUN_LED.test(title) && !namesDefect(title);
+  };
+  const first = lines.findIndex(l => l.trim());
+  if (first < 0) return false;
+  if (titled(first)) return true;
+  const open = lines.findIndex(l => LONE_TAG.test(l));
+  if (open < 0 || lines[open].trim().startsWith('</')) return false;
+  const close = lines.findIndex((l, i) => i > open && l.trim() === `</${lines[open].trim().slice(1)}`);
+  const outside = [...lines.slice(0, open), ...(close < 0 ? [] : lines.slice(close + 1))].join('\n');
+  return titled(lines.findIndex((l, i) => i > open && l.trim())) && !namesDefect(outside);
+}
+
+/** The verb fix, as a prompt asks for one. */
+const FIX_WORD = /^(?:re-)?fix(?:es|ing)?$/;
+
+/** An exception name as code writes it (ValueError, KeyError, NullPointerException); a helper such as handleError is not one. */
+const EXCEPTION_NAME = /\b[A-Z][A-Za-z0-9]*(?:Error|Exception)\b/;
+
+/**
+ * What the window (promptWindow) of the prompt's prose (splitCode) reports: a defect (one strong sign or two different weak
+ * ones) and whether it asks for a fix (the verb fix), both false under a feature title (featureTitled). Its code counts only
+ * for an exception name, since a pasted traceback or a quoted `KeyError` reports one; a flag such as `--fix` or the word
+ * broken in a log does not.
+ */
+function reportSigns(prompt: string): { defect: boolean; fix: boolean } {
+  const { prose, code } = splitCode(prompt);
+  const text = promptWindow(prose).toLowerCase().replace(/[\u2019`]/g, "'").replace(/\s+/g, ' ');
+  const fix = words(text).some(w => FIX_WORD.test(w));
+  if (!fix && featureTitled(promptWindow(splitCode(prompt, EXCEPTION_NAME).prose))) return { defect: false, fix: false };
+  return {
+    defect: EXCEPTION_NAME.test(promptWindow(code)) || defectSign(text) || WEAK_SIGNS.filter(re => re.test(text)).length >= 2,
+    fix,
+  };
+}
+
+/** True when the prompt reads as a bug report: it reports a defect or asks for a fix (reportSigns). */
+export function bugReport(prompt: string): boolean {
+  const { defect, fix } = reportSigns(prompt);
+  return defect || fix;
+}
 
 export type RouteDecision =
   | { route: RouteCandidate; routes: RouteCandidate[]; candidates: RouteCandidate[] }
-  | { route: null; reason: 'slash-command' | 'empty' | 'below-threshold'; candidates: RouteCandidate[] };
+  | { route: null; reason: 'slash-command' | 'skill-mention' | 'agent-message' | 'empty' | 'mention' | 'below-threshold'; candidates: RouteCandidate[] };
 
-export function routePrompt(prompt: string, skills: InstalledSkill[], threshold = ROUTE_THRESHOLD): RouteDecision {
+/**
+ * The wrappers Claude Code puts around a turn no person typed: a message from another session (`<cross-session-message from=…>`),
+ * a background agent's or command's hand-back (`<task-notification>`), and a subagent's hand-back, which arrives under the line
+ * `Another Claude session sent a message:` in an `<agent-message from=…>` block (#4801). UserPromptSubmit fires for all of them,
+ * and its payload has no field that tells them from a typed prompt (anthropics/claude-code#94675), so the wrapper is the sign (#4423).
+ */
+const AGENT_HEADER = 'Another Claude session sent a message:';
+const AGENT_TAG = /^<(cross-session-message|task-notification|agent-message)[\s>]/;
+
+export type PromptKind = 'typed' | 'agent-message' | 'cross-session-message' | 'task-notification';
+
+/** Who sent the prompt, read from its wrapper at the start: a person (typed) or an agent (the wrapper's tag). The hook logs it as kind=. */
+export function promptKind(prompt: string): PromptKind {
+  const trimmed = prompt.trim();
+  const rest = trimmed.startsWith(AGENT_HEADER) ? trimmed.slice(AGENT_HEADER.length).trimStart() : trimmed;
+  const tag = AGENT_TAG.exec(rest)?.[1] as PromptKind | undefined;
+  return tag ?? (rest === trimmed ? 'typed' : 'agent-message');
+}
+
+/**
+ * A request for the work, not a mention of it (#4802). A trigger that is only a noun phrase (every word a content word: "code
+ * review", "pre-landing review"), or a trigger's words side by side in another order ("pr review" for "review this pr"), names the
+ * work without asking for it: "even mentioning code review triggers it" holds the phrase. Such a match routes only when a sentence
+ * that holds it asks (ASK_CUE: please, can you, let's, I need, or a request verb first, as in "do a code review"), opens with the
+ * trigger as a command does ("fix lint errors in src": the phrase, then nothing or an object word), or says nothing else ("code
+ * review", "pr review?").
+ */
+const nounPhrase = (trigger: string) => words(trigger).every(w => !STOPWORDS.has(w));
+function reordered(seq: string[], content: string[]): boolean {
+  const want = new Set(content);
+  return content.length > 1 && seq.some((_, i) => {
+    const run = seq.slice(i, i + content.length);
+    return run.length === content.length && new Set(run).size === want.size && run.every(w => want.has(w)) && run.some((w, k) => w !== content[k]);
+  });
+}
+const ASK_CUE = new RegExp(String.raw`\bplease\b|\b(?:can|could|would|will) (?:you|we)\b|\blet'?s\b|\b(?:i|we) (?:really )?(?:need|want|would like)\b`
+  + String.raw`|\b(?:i|we)'d like\b|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`);
+const THANKS = new Set(['thanks', 'thank', 'thx', 'pls', 'plz']);
+const OBJECT_WORDS = new Set(['in', 'on', 'for', 'of', 'at', 'to', 'from', 'with', 'across', 'this', 'that', 'these', 'those', 'the', 'a', 'an',
+  'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after']);
+function asksForWork(window: string, trigger: string): boolean {
+  const want = new Set(contentTokens(trigger));
+  const lead = tokens(trigger);
+  return window.split(/[.!?;]+(?:\s|$)|\n+/).some(raw => {
+    const sentence = lowered(raw).trim();
+    const content = contentTokens(sentence);
+    const said = words(sentence);
+    const command = lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
+      && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
+    return content.some(w => want.has(w)) && (command || ASK_CUE.test(sentence) || content.every(w => want.has(w) || THANKS.has(w)));
+  });
+}
+
+/**
+ * A prompt that already names a command is never routed: `/` on both hosts, and Codex's `$skill` mention there. Nor is a message
+ * another agent or session sent (promptKind): it reports work, and asks the person's session for nothing. Another installed
+ * skill's trigger that claims bug reports (claimsBugReports) routes nothing. A report of a defect is not a request to find bugs, so /review and /qa are not named for it unless it holds one of their triggers'
+ * words in order and never asks for a fix (holdsWords: "review my PR, the login page is broken") (GSTA-759: three long reports
+ * that said "test the site" or "find" and "broken" went to /qa); "test the site and fix what you find" reports no defect. Any
+ * other prompt goes to the skills whose triggers reach the threshold. All of this reads the prompt's prose, never its Markdown
+ * code (splitCode), except that an exception name in code reports a bug.
+ */
+export function routePrompt(prompt: string, skills: InstalledSkill[], threshold = ROUTE_THRESHOLD, host: HookHost = 'claude'): RouteDecision {
   const trimmed = prompt.trim();
   if (!trimmed) return { route: null, reason: 'empty', candidates: [] };
   if (trimmed.startsWith('/')) return { route: null, reason: 'slash-command', candidates: [] };
-  const candidates = scorePrompt(prompt, skills.filter(isRouted));
-  const routes = candidates.filter((c, i) => c.score >= threshold && candidates.findIndex(o => o.skill === c.skill) === i).slice(0, MAX_ROUTES);
-  return routes.length ? { route: routes[0], routes, candidates } : { route: null, reason: 'below-threshold', candidates };
+  if (host === 'codex' && trimmed.startsWith('$')) return { route: null, reason: 'skill-mention', candidates: [] };
+  if (promptKind(trimmed) !== 'typed') return { route: null, reason: 'agent-message', candidates: [] };
+  const routed = skills.filter(isRouted).map(s => isGstackSkill(s) ? s : { ...s, triggers: s.triggers.filter(t => !claimsBugReports(t)) });
+  const candidates = scorePrompt(prompt, routed);
+  const window = promptWindow(splitCode(prompt).prose);
+  const asks = () => !words(window).some(w => FIX_WORD.test(w))
+    && routed.some(s => isGstackSkill(s) && ['review', 'qa'].includes(baseName(s.name)) && s.triggers.some(t => holdsWords(window, t)));
+  const defect = reportSigns(prompt).defect;
+  const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
+  const seq = tokens(window);
+  const mentionOnly = (trigger: string) => (nounPhrase(trigger) || reordered(seq, contentTokens(trigger))) && !asksForWork(window, trigger);
+  const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && mentionOnly(c.trigger));
+  const rescored = (s: InstalledSkill) => mentioned.some(c => c.skill === s.name && c.file === s.file) ? { ...s, triggers: s.triggers.filter(t => !mentionOnly(t)) } : s;
+  const asked = mentioned.length ? scorePrompt(prompt, routed.map(rescored)) : candidates;
+  const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && asked.findIndex(o => o.skill === c.skill) === i)
+    .slice(0, MAX_ROUTES);
+  if (routes.length) return { route: routes[0], routes, candidates };
+  return { route: null, reason: mentioned.length ? 'mention' : 'below-threshold', candidates };
 }
 
 export type HintVariant = 'name' | 'step' | 'contract';
@@ -324,13 +626,24 @@ export function hintVariant(env: NodeJS.ProcessEnv = process.env): HintVariant {
 }
 
 /** The one additionalContext line: its source, its off switch, the skill (or two), and the ask to say gstack routed it. */
-export function hintLine(route: RouteCandidate, extra = '', also?: RouteCandidate): string {
+export function hintLine(route: RouteCandidate, extra = '', also?: RouteCandidate, host: HookHost = 'claude'): string {
+  if (host === 'codex') return codexHintLine(route, extra, also);
   const s = `/${route.skill}`;
   const matched = (r: RouteCandidate) => `the installed /${r.skill} trigger "${r.trigger.replace(/["\s]+/g, ' ').trim()}"`;
   const head = `gstack skill routing (UserPromptSubmit hook; matched ${matched(route)}${also ? ` and ${matched(also)}` : ''}; off: gstack-config set skill_routing off): `;
   const ask = also
     ? `this request fits ${s} or /${also.skill}. Run the one that fits better with the Skill tool before you start (${s} if both fit), and tell the user in one sentence which skill gstack routed this to.`
     : `this request fits ${s}. Run ${s} with the Skill tool before you start, and tell the user in one sentence that gstack routed this to ${s}.`;
+  return head + ask + (extra.trim() ? ` ${extra.replace(/\s+/g, ' ').trim()}` : '');
+}
+
+/** hintLine's Codex wording: skills by their Codex names (gstack-review), read and followed rather than run with the Skill tool. */
+function codexHintLine(route: RouteCandidate, extra: string, also?: RouteCandidate): string {
+  const matched = (r: RouteCandidate) => `the installed ${r.skill} trigger "${r.trigger.replace(/["\s]+/g, ' ').trim()}"`;
+  const head = `gstack skill routing (UserPromptSubmit hook; matched ${matched(route)}${also ? ` and ${matched(also)}` : ''}; off: gstack-config set skill_routing off): `;
+  const ask = also
+    ? `this request fits the ${route.skill} or ${also.skill} skill. Read and follow the one that fits better before you start (${route.skill} if both fit), and tell the user in one sentence which skill gstack routed this to.`
+    : `this request fits the ${route.skill} skill. Read and follow the ${route.skill} skill before you start, and tell the user in one sentence that gstack routed this to ${route.skill}.`;
   return head + ask + (extra.trim() ? ` ${extra.replace(/\s+/g, ' ').trim()}` : '');
 }
 

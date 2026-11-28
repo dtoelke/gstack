@@ -69,7 +69,7 @@ describe('precedence and sources', () => {
     expect(resolveAgentModel({ env: e })).toMatchObject({ status: 'selected', id: 'anthropic/claude-opus-5-5', family: 'opus', source: { kind: 'preferences', path: prefs } });
     setConfig(e, 'agent_model: openai/gpt-6.1-sol\n');
     expect(resolveAgentModel({ env: e })).toMatchObject({ id: 'openai/gpt-6.1-sol', source: { kind: 'config' }, sources: { config: 'openai/gpt-6.1-sol', preferences: 'opus' } });
-    expect(resolveAgentModel({ env: e, request: 'fable' })).toMatchObject({ id: 'anthropic/claude-fable-5-1', source: { kind: 'request', path: null } });
+    expect(resolveAgentModel({ env: e, request: 'fable' })).toMatchObject({ id: 'anthropic/claude-fable-5-2', source: { kind: 'request', path: null } });
     expect(resolveAgentModel({ env: e, request: 'host' })).toMatchObject({ status: 'host', source: { kind: 'request' } });
   });
 
@@ -80,7 +80,7 @@ describe('precedence and sources', () => {
     const e = env(base, { GSTACK_PREFERENCES_FILE: prefs });
     const r = modelsMain(['resolve', '--role', 'agent', '--request', 'sol'], e);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/^agent: openai\/gpt-6\.1-sol \(sol\) - requested for this job, not saved$/m);
+    expect(r.stdout).toMatch(/^agent: openai\/gpt-6\.2-sol \(sol\) - requested for this job, not saved$/m);
     expect(fs.existsSync(path.join(e.GSTACK_STATE_ROOT, 'config.yaml'))).toBe(false);
     expect(fs.readFileSync(prefs, 'utf8')).toBe('agent_model: opus\n');
     expect(config(e, ['set', 'agent_model', 'host']).status).toBe(0);
@@ -166,6 +166,12 @@ describe('the preferences file', () => {
     expect(read.warnings[1]).toContain(":5 is not a 'key: value' line; ignored");
     fs.writeFileSync(f, 'agent_model: opus\nagent_model: sol\n');
     expect(() => readPreferencesFile(f)).toThrow(/sets agent_model twice/);
+  });
+
+  test('the telemetry keys are read by gstack-telemetry-tier, so they pass without a warning', () => {
+    const f = path.join(tmp(), 'preferences.yaml');
+    fs.writeFileSync(f, 'agent_model: opus\ntelemetry_capy: anonymous\ntelemetry_capy_source: gt\n');
+    expect(readPreferencesFile(f)).toEqual({ value: 'opus', warnings: [] });
   });
 
   test('CRLF line endings, a byte-order mark and a trailing comment still read the value', () => {

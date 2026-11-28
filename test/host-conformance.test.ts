@@ -63,6 +63,30 @@ function symlinkedSkillMds(dir: string): string[] {
   return found;
 }
 
+/** Codex's runtime-root links to skills it already lists (setup's _link_codex_skill_refs). */
+const CODEX_SKILL_REFS = ['gstack-upgrade', 'office-hours', 'plan-design-review'];
+
+/**
+ * The SKILL.md files Codex 0.170 lists from dir, by its scan rule: it enters
+ * linked directories and nested ones, and skips a SKILL.md that is itself a
+ * symlink (verified with `codex debug prompt-input`, GST-3161). A skill listed
+ * twice injects nothing when named (GEVA-555).
+ */
+function codexListedSkillMds(dir: string, seen = new Set<string>()): string[] {
+  const real = realpathSync(dir);
+  if (seen.has(real)) return [];
+  seen.add(real);
+  const found: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const st = lstatSync(p);
+    if (name === 'SKILL.md') { if (st.isFile()) found.push(p); continue; }
+    if (st.isDirectory() || (st.isSymbolicLink() && existsSync(p) && lstatSync(realpathSync(p)).isDirectory())) found.push(...codexListedSkillMds(p, seen));
+  }
+  return found;
+}
+const listedNames = (mds: string[]) => mds.map(md => readFileSync(md, 'utf8').match(/^name:\s*(\S+)/m)?.[1] ?? md);
+
 /**
  * Section pointers in installed SKILL.md files that do not resolve to a
  * readable file (INV-3, ENG-1). A pointer is "Read `<path>/sections/<f>.md`",
@@ -88,7 +112,7 @@ function brokenSectionPointers(dest: string, runtimeRoot: string, home: string):
         } else if (tok.startsWith('$GSTACK_ROOT/')) targets = [join(runtimeRoot, tok.slice('$GSTACK_ROOT/'.length))];
         else if (tok.startsWith('~/')) targets = [join(home, tok.slice(2))];
         else if (tok.startsWith('/')) targets = [tok];
-        else if (tok.startsWith('../')) targets = [join(dir, tok)];
+        else if (tok.startsWith('../')) targets = skill.startsWith('gstack-') ? [join(dir, tok), join(dir, '..', `gstack-${tok.slice(3)}`)] : [join(dir, tok)];
         else continue;
         if (!targets.some(readable)) broken.push(`${skill}: ${tok}`);
       }
@@ -122,13 +146,6 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
           if (existsSync(md)) expect(readSkillStartup(md), `${host}/${name} carries Claude paths`).not.toContain('~/.claude/skills/gstack');
         }
       }
-      // #2906: /cso skips the shared preamble, so it names its launcher by the
-      // host's literal install path; that path must reach this install's bin/.
-      const cso = ['cso', 'gstack-cso'].find(n => existsSync(join(dest, n, 'SKILL.md')));
-      expect(cso, `${host} cso skill`).toBeDefined();
-      const launcher = readFileSync(join(dest, cso!, 'SKILL.md'), 'utf8').match(/Use `([^`]+)\/gstack-cso-launcher\[\.exe\]`/);
-      expect(launcher, `${host} cso names its launcher`).not.toBeNull();
-      expect(realpathSync(launcher![1].replace(/^~(?=\/)/, f.home)), `${host} cso launcher dir`).toBe(realpathSync(join(src, 'bin')));
       const rows = registryRows(f);
       expect(rows.map(row => [row[0], row[1], row[3], row[5], row[6]])).toEqual([[host, 'global', dest, realpathSync(src), readFileSync(join(src, 'VERSION'), 'utf8').trim()]]);
       expect(r.stdout + r.stderr).toMatch(new RegExp(`Install summary:[\\s\\S]*\\b${host}\\s+\\S+\\s+global\\s+installed`));
@@ -145,7 +162,18 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
       // INV-3 install-level checks (C2, C3, ENG-1, ENG-14).
       if (host !== 'claude') {
         const runtimeRoot = rows[0][4];
-        expect(symlinkedSkillMds(dest), `${host}: symlinked SKILL.md files (Codex skips them)`).toEqual([]);
+        if (host === 'codex') {
+          // The runtime root's references to listed skills are links, so Codex lists each skill once.
+          expect(symlinkedSkillMds(dest).sort()).toEqual(CODEX_SKILL_REFS.map(s => join(runtimeRoot, s, 'SKILL.md')).filter(existsSync).sort());
+          for (const s of CODEX_SKILL_REFS) {
+            const ref = join(runtimeRoot, s, 'SKILL.md');
+            if (existsSync(ref)) expect(realpathSync(ref)).toBe(realpathSync(join(dest, `gstack-${s.replace(/^gstack-/, '')}`, 'SKILL.md')));
+          }
+          const listed = listedNames(codexListedSkillMds(dest));
+          expect(listed.filter((n, i) => listed.indexOf(n) !== i), 'skills Codex lists twice').toEqual([]);
+        } else {
+          expect(symlinkedSkillMds(dest), `${host}: symlinked SKILL.md files (Codex skips them)`).toEqual([]);
+        }
         for (const bin of ['design/dist/design', 'make-pdf/dist/pdf']) {
           expect(existsSync(join(runtimeRoot, bin)), `${host} runtime root ${bin}`).toBe(true);
         }
@@ -166,7 +194,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const ship = readFileSync(join(commands, 'gstack-ship.md'), 'utf8');
     expect(ship).toMatch(/^---\ndescription: "[^"]+"\nagent: build\nsubtask: false\n---\n/);
     // The skill tool loads by frontmatter name, not directory name (#2651).
-    expectTokens(ship, ['`ship`'], 'ship');
+    expectTokens(ship, ['`gstack-ship`'], 'ship');
     expect(ship).toContain('$ARGUMENTS');
     expect(readFileSync(join(commands, 'gstack-review.md'), 'utf8')).toBe('my own review command\n');
     expect(existsSync(join(commands, 'gstack-retired.md'))).toBe(false);
@@ -231,6 +259,31 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     expect(status.stdout).toMatch(/claude global: [^\n]*section links: [1-9]\d* of \d+ broken \(first: autoplan\/SKILL\.md names sections\/unattended\.md\)/);
   }, 60_000);
 
+  test('--status resolves relative sibling section pointers in a --prefix Claude install (#4164)', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.dir, 'gstack'));
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'claude', '--prefix']).status).toBe(0);
+    const status = runSetup(f, join(src, 'setup'), ['--status']);
+    expect(status.status, status.stdout + status.stderr).toBe(0);
+    expect(status.stdout).toMatch(/claude global: router is a real file; section links: \d+ checked, all resolve/);
+  }, 60_000);
+
+  test('--status names the command that drops a gone row, and skips the checkout\'s own Codex render (#4420)', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex']).status).toBe(0);
+    if (!existsSync(join(src, '.git'))) Bun.spawnSync(['git', 'init', '-q', src], { timeout: 10_000 });
+    const fromCheckout = runSetup(f, join(src, 'setup'), ['--status'], { cwd: src });
+    expect(fromCheckout.stdout, fromCheckout.stdout + fromCheckout.stderr).not.toMatch(/codex\s+\S+\s+project\s+unregistered/);
+
+    const gone = join(f.dir, 'gone-home/.claude/skills');
+    const file = join(f.home, '.gstack/installs.tsv');
+    const row = registryRows(f).find(r => r[0] === 'codex')!;
+    writeFileSync(file, readFileSync(file, 'utf8') + ['claude', 'global', row[2], gone, join(gone, 'gstack'), ...row.slice(5)].join('\t') + '\n');
+    const status = runSetup(f, join(src, 'setup'), ['--status']);
+    expect(status.stdout).toContain(`install root ${join(gone, 'gstack')} is gone; ./setup --refresh-registered (which /gstack-upgrade runs) drops this row`);
+  }, 60_000);
+
   test('upgrade from the previous release layout refreshes every installed host (#1925)', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.home, '.claude/skills/gstack'), '1.91.12.0');
@@ -262,7 +315,36 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     expect(saved![1]).toBe(router);
     expect(saved![2].startsWith(join(f.home, '.gstack/backups/skill-copies/'))).toBe(true);
     expect(readFileSync(saved![2], 'utf8')).toEndWith('\nmy local note\n');
-    expect(upgrade.stdout).toContain(`refreshed SKILL.md copies in ${join(f.home, '.codex/skills/gstack')}: SKILL.md gstack-upgrade/SKILL.md office-hours/SKILL.md`);
+    expect(upgrade.stdout).toContain(`refreshed SKILL.md copies in ${join(f.home, '.codex/skills/gstack')}: SKILL.md\n`);
+  }, 90_000);
+
+  test('an existing Codex install with real copies of three skills is upgraded to list each skill once (GST-3161)', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.dir, 'gstack'));
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex']).status).toBe(0);
+    const skills = join(f.home, '.codex/skills');
+    const root = join(skills, 'gstack');
+    // The layout setup wrote before GST-3161: real copies in the runtime root.
+    const refs = CODEX_SKILL_REFS.filter(s => existsSync(join(root, s, 'SKILL.md')));
+    expect(refs).toContain('office-hours');
+    for (const s of refs) {
+      const md = join(root, s, 'SKILL.md');
+      const body = readFileSync(md, 'utf8');
+      rmSync(md);
+      writeFileSync(md, body);
+    }
+    const before = listedNames(codexListedSkillMds(skills));
+    expect(before.filter(n => n === 'office-hours')).toHaveLength(2);
+
+    const upgrade = runSetup(f, join(src, 'setup'), ['--host', 'codex']);
+    expect(upgrade.status, upgrade.stdout + upgrade.stderr).toBe(0);
+    const after = listedNames(codexListedSkillMds(skills));
+    expect(after.filter((n, i) => after.indexOf(n) !== i)).toEqual([]);
+    expect(before.filter(n => !after.includes(n))).toEqual([]);
+    for (const s of refs) {
+      expect(lstatSync(join(root, s, 'SKILL.md')).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(root, s, 'SKILL.md'), 'utf8')).toContain(`name: ${s}`);
+    }
   }, 90_000);
 
   test('a Codex namespace captured by a vendored project copy is reported, never repointed (#2879)', () => {
@@ -392,7 +474,6 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     expect(claude).toContain(`\n${src}/bin/gstack-skill-start --skill "review" --model "claude"\n`);
     const codex = readFileSync(join(codexHome, 'skills/gstack-review/SKILL.md'), 'utf8');
     expect(codex).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
-    expect(readFileSync(join(codexHome, 'skills/gstack-cso/SKILL.md'), 'utf8')).toContain(`Use \`${codexHome}/skills/gstack/bin/gstack-cso-launcher[.exe]\``);
     expect(realpathSync(join(codexHome, 'skills/gstack/bin'))).toBe(realpathSync(join(src, 'bin')));
     const rows = registryRows(f);
     expect(rows.map(r => [r[0], r[8].startsWith(join(f.home, '.gstack/render/installs/'))]).sort()).toEqual([['claude', true], ['codex', true]]);

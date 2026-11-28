@@ -7,24 +7,19 @@ never carries a local edit.
 
 ## What the fork adds
 
-Everything the fork adds is a commit on `main`; `git log --first-parent
---no-merges upstream/main..main` lists them.
+`git diff upstream/main main` shows everything the fork adds.
 
 - **Pre-gate fixes** (`lib/pregate/`, `docs/pregate.md`, their tests):
-  - literals: an uppercase constant counts a JS/TS test as a consumer only
-    when the test names the constant or imports the module.
+  - literals: an uppercase constant counts a JS/TS test of a JS/TS module as
+    a consumer only when the test names the constant or quotes the module's
+    path whole outside a comment (an import, or a path it runs), never for a
+    comment or a shell command that mentions the path.
   - lane selection: a removed non-test path that no remaining test selects
     owes no lane.
   - lanes: a selected vitest file runs under the first script-named config
     that includes it; the `vitest_scripts` config key limits which scripts'
-    configs run.
-  - supervise: the stall guard counts CPU across the runner's process tree.
-- **Oversize approval** (`lib/review-oversize.ts`, `bin/gstack-review-dispatch oversize`,
-  `gstack-ship-receipt write --oversize-approval`, the /ship Step 9, 11, 11.5 and receipt
-  steps, `docs/ship-policy.md#oversize-approval`, `test/review-oversize.test.ts`): a diff
-  over the review ceiling ships on the repo owner's recorded approval,
-  `/ship --oversize-approval <file>`, in place of the pre-landing review; the receipt
-  carries the approval word for word. Without the flag the ceiling refuses as before.
+    configs run; a nested package.json that declares no runner defers to the
+    next package.json up.
 - **Fork wiring** (`bin/gstack-update-check`, `fork/`): the version check
   reads this fork instead of upstream, and merges upstream into the fork
   first.
@@ -66,9 +61,8 @@ git remote add upstream https://github.com/garrytan/gstack.git
 git fetch upstream main
 git merge upstream/main          # fix the conflicts, then git commit
 bun install --frozen-lockfile
-bun test test/pregate-import-graph-paths.test.ts test/pregate-policy-lane-verdicts.test.ts \
-  test/pregate-removed-paths.test.ts test/pregate-selection.test.ts test/pregate-supervise.test.ts \
-  test/review-oversize.test.ts
+bun test test/pregate-policy-lane-verdicts.test.ts test/pregate-removed-paths.test.ts \
+  test/pregate-selection.test.ts test/pregate-literals-consumers.test.ts
 git push origin main
 ```
 

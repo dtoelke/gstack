@@ -119,7 +119,7 @@ ROWS
 _dc_check_host() {
   local id="$1" fix="cd $SRC && ./setup --host $1"
   [ "$1" = claude ] && fix="$fix --no-prefix"
-  [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6-astra>"
+  [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6.2-astra>"
   _dc_host_status "$id"
   case "$_dc_hs_result" in
     current) _dc_row PASS "$id" "$_dc_hs_scope current ($_dc_hs_ver) at $_dc_hs_dest" ;;
@@ -129,7 +129,7 @@ _dc_check_host() {
 }
 
 _dc_check_patch() {
-  local file="" model fix="cd $SRC && ./setup --host codex --model <model id, e.g. gpt-6-astra>"
+  local file="" model fix="cd $SRC && ./setup --host codex --model <model id, e.g. gpt-6.2-astra>"
   _dc_host_status codex
   if [ "$_dc_hs_result" = none ]; then
     _dc_fail_or_skip patch "Codex skills are not installed, so the Codex render carries no behavioral patch" "$fix" COMPONENT_MISSING "not needed; Codex skills not installed"
@@ -230,16 +230,6 @@ _dc_check_browser() {
   else
     _dc_row FAIL browser "Chromium did not launch and render via $engine (exit $rc: $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | clamp ' -~' 160))" "$fix" BROWSER_UNAVAILABLE
   fi
-}
-
-_dc_check_cso() {
-  local file="$SRC/bin/.gstack-cso-build-result" reason=""
-  if [ -x "$SRC/bin/gstack-cso-launcher$EXE" ] && [ -x "$SRC/bin/gstack-cso-core$EXE" ]; then
-    _dc_row PASS cso "native helper built"
-    return
-  fi
-  [ -f "$file" ] && reason=$(sed -n 's/^reason=//p' "$file" 2>/dev/null | clamp ' -~' 100)
-  _dc_fail_or_skip cso "native helper not built${reason:+ ($reason)}" "cd $SRC && ./setup (it names any missing build prerequisite)" COMPONENT_MISSING "optional; toolchain absent or helper not built${reason:+: $reason}"
 }
 
 # _dc_check_helpers — the read-only helpers `--for review-voice` certifies
@@ -673,7 +663,6 @@ gstack_doctor_check() {
       codex-cli) _dc_check_codex_cli ;;
       browse-bundle) _dc_check_browse_bundle ;;
       browser) _dc_check_browser ;;
-      cso) _dc_check_cso ;;
       helpers) _dc_check_helpers ;;
       runtime) _dc_check_runtime ;;
       pins) _dc_check_pins ;;

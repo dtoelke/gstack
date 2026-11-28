@@ -13,7 +13,7 @@ import { HOST_PATHS } from '../scripts/resolvers/types';
  */
 
 const ROOT = join(import.meta.dir, '..');
-const SKILLS = ['review', 'qa', 'verify'];
+const SKILLS = ['review', 'qa', 'build-check'];
 // splitCatalogDescription cuts a longer Claude lead with "...", which drops the end of the when-clause.
 const LEAD_CAP = 200;
 // test/catalog-budget.test.ts PER_SKILL_BYTE_CAP: name + Claude description bytes.
@@ -85,8 +85,8 @@ describe('discovery-target descriptions (GST-1088)', () => {
     ['review my changes before I merge', 'review'],
     ['test the site and fix what you find', 'qa'],
     ['can you qa test this page', 'qa'],
-    ['run the checks and make it green', 'verify'],
-    ['verify my change', 'verify'],
+    ['run the checks and make it green', 'build-check'],
+    ['make the tests pass', 'build-check'],
   ];
   for (const [prompt, want] of PROMPTS) {
     test('untold prompt "' + prompt + '" carries ' + (want ? 'a ' + want + ' trigger and no other' : 'no') + ' target trigger', () => {
@@ -185,6 +185,8 @@ describe('contract-done-means renderer', () => {
     ['marker missing', one({ id: 'a', kind: 'selected_specialists_dispatched' }), /marker must be a non-empty string/],
     ['match missing', one({ id: 'a', kind: 'agent_dispatch' }), /match must be a non-empty string/],
     ['field from another kind', one({ id: 'a', kind: 'agent_dispatch', match: 'x', heading: 'R' }), /unknown key "heading"/],
+    ['task_name on another kind', one({ id: 'a', kind: 'report_labels', heading: 'R', labels: ['S'], task_name: 'x' }), /unknown key "task_name"/],
+    ['task_name not a plain name', one({ id: 'a', kind: 'agent_dispatch', match: 'x', task_name: 'Two Words' }), /task_name must be lowercase/],
   ];
   for (const [name, value, want] of MALFORMED) {
     test('a malformed block fails loudly: ' + name, () => {
@@ -223,9 +225,11 @@ describe('contract-done-means renderer', () => {
     const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath: join(ROOT, 'review', 'SKILL.md.tmpl'), host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
     const ids = (host: string, excluded: string[] = []) => [...render(host, excluded).matchAll(/^- \u0060([a-z-]+)\u0060:/gm)].map(m => m[1]);
     expect(ids('claude', ['section:review/review-army', 'section:review/adversarial'])).toEqual(['review-report']);
-    expect(ids('claude')).toEqual(['specialists-dispatched', 'adversarial-pass', 'review-report']);
+    expect(ids('claude')).toEqual(['specialists-dispatched', 'adversarial-pass', 'outside-voice', 'review-report']);
     expect(ids('codex')).toEqual(['adversarial-pass', 'review-report']);
     expect(ids('hermes')).toEqual(['review-report']);
+    expect(render('codex')).toContain('- ' + BT + 'adversarial-pass' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: adversarial' + BT + '), its prompt including "Think like an attacker and a chaos engineer".');
+    expect(render('claude')).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "Think like an attacker and a chaos engineer".');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

@@ -3,7 +3,7 @@
  *
  * Single source of truth shared by `lib/redact-engine.ts`, `bin/gstack-redact`,
  * `bin/gstack-redact-prepush`, and (via `scripts/resolvers/redact-doc.ts`) the
- * generated SKILL.md docs for /spec, /ship, /cso, /document-release, and
+ * generated SKILL.md docs for /spec, /ship, /document-release, and
  * /document-generate.
  *
  * Design notes (locked in /plan-eng-review + two Codex passes):
@@ -175,7 +175,7 @@ function looksLikeWallet(span: string): boolean {
 /**
  * A bc1 address is bech32 (BIP 173) or bech32m (BIP 350): `bc`, the separator `1`, then data from a 32-letter alphabet
  * with no `1`, `b`, `i` or `o`, ending in a six-letter checksum. A git sha that starts with `bc1` read as a wallet and
- * was redacted out of `<sha>..<sha>` (Free Tests 41715139988, test/cso-cli.test.ts); the alphabet in the regex refuses
+ * was redacted out of `<sha>..<sha>` (Free Tests 41715139988); the alphabet in the regex refuses
  * most such shas, and the checksum, which a random string passes about once in 500 million tries, refuses the rest. Every real
  * address carries a valid checksum, so none is lost.
  */
@@ -225,6 +225,60 @@ function looksLikeCompactTimestamp(span: string): boolean {
     minute <= 59 &&
     second <= 59
   );
+}
+
+/**
+ * TRUT-39 (truther#1231): a run folder named by date and minute
+ * (`20261123-1711`, YYYYMMDD-HHMM) reads as an 8-4 digit phone number.
+ * Only that exact shape with a real calendar date, hour and minute from the
+ * years 1900-2099 is exempt; a phone number written 8-4 is not a national
+ * format, and every other grouping, a `+` or any separator but one `-`
+ * still reports.
+ */
+const RUN_STAMP = /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-(?:[01]\d|2[0-3])[0-5]\d$/;
+export function looksLikeRunStamp(span: string): boolean {
+  if (!RUN_STAMP.test(span)) return false;
+  const [year, month, day] = [span.slice(0, 4), span.slice(4, 6), span.slice(6, 8)].map(Number);
+  return new Date(Date.UTC(year!, month! - 1, day!)).getUTCDate() === day;
+}
+
+/**
+ * HARN-108: two provider shapes are short enough to turn up by chance inside
+ * long base64 text (a data: URI, an encoded blob or session): Google's
+ * `AIza` + 35 characters inside standard base64, and OpenAI's bare `sk-` + 32
+ * or more letters and digits inside base64url. Only those two call this; a
+ * longer fixed prefix (`sk-ant-api03-`, `sk-or-v1-`, `sk-proj-`, Google's
+ * `AQ.`) cannot occur by chance and always reports. A match is chance when it
+ * starts at least 64 characters into a run of 200 or more characters of one
+ * alphabet (standard `+` and `/` for `AIza`, url-safe `-` and `_` for
+ * `sk-`) that the match itself belongs to (GST-4104: an `AIza` key holding
+ * `-` or `_` is never chance in standard base64), the 64 or more
+ * characters before it hold an uppercase letter, a lowercase letter and a
+ * digit with no `=` (padding only ends a run), and at
+ * most one in 16 of them is a `+`, `/`, `-` or `_`, so a path or a long
+ * name (`MY_LONG_SERVICE_..._KEY_V2=`, `/v1/Projects/Abc123/...`) never
+ * qualifies. A known secret's exact value, base64 forms included, is found by
+ * value in redact-engine whatever surrounds it. The scan looks at most 200
+ * characters each way, so it stays linear.
+ */
+const BASE64_STANDARD = /[A-Za-z0-9+/]/;
+const BASE64_URL = /[A-Za-z0-9_-]/;
+const BASE64_RUN_MIN = 200;
+const BASE64_DEPTH_MIN = 64;
+function chanceMatchInBase64(match: RegExpExecArray): boolean {
+  const { start, end } = spanBounds(match);
+  const text = match.input;
+  const alphabet = text.startsWith("sk-", start) ? BASE64_URL : BASE64_STANDARD;
+  for (let i = start; i < end; i++) if (!alphabet.test(text[i]!)) return false;
+  let before = 0;
+  while (before < BASE64_RUN_MIN && start - before > 0 && alphabet.test(text[start - before - 1]!)) before++;
+  if (before < BASE64_DEPTH_MIN) return false;
+  const lead = text.slice(start - before, start);
+  if (!/[A-Z]/.test(lead) || !/[a-z]/.test(lead) || !/\d/.test(lead)) return false;
+  if (lead.replace(/[A-Za-z0-9]/g, "").length * 16 > lead.length) return false;
+  let after = 0;
+  while (before + (end - start) + after < BASE64_RUN_MIN && end + after < text.length && alphabet.test(text[end + after]!)) after++;
+  return before + (end - start) + after >= BASE64_RUN_MIN;
 }
 
 /**
@@ -399,20 +453,56 @@ export function isNumericMetadataValue(span: string, match: RegExpExecArray): bo
  * owner's ruling that a run id is not a phone number; gstack-post's chained-id
  * allowlist reads the same position the same way. The same digits anywhere
  * else still report.
+ *
+ * Code names the run with a camelCase identifier instead (#4861), so an
+ * 11-digit id also counts as the whole value of a key or assignment named by
+ * a compound run identifier: Run after a lowercase letter or digit, optionally
+ * followed by Id/ID or GithubId/GitHubID/ActionsId/WorkflowId (`lastRun := <id>`,
+ * `RunGithubID: <id>` inside a struct, `workflowRunID = <id>`), or run/Run
+ * starting the name with one of those Id endings (`runId: <id>`); or as an
+ * argument of a call whose name ends in Run plus Id, Detection, Status,
+ * Result, Attempt, Log, Job or Artifact, after only plain identifier
+ * arguments (`resolveRunDetection(t, db, d, <id>,`). A plain `run` key is
+ * left to the run-word rule above, so a quoted JSON `"run": <n>` still
+ * reports. The id must end the value (a closing quote matching an opening
+ * one, else the line end, a space, `,`, `;`, `)`, `}` or `]`), so
+ * `runId: '<n>-<stamp>'` reports. `runner`, `brunId` and `myRunnerPhone`
+ * exempt nothing, and neither does a phone word anywhere on the line within
+ * 80 characters either side of the id, read as a substring of the lowercased
+ * text (phone, tel, mobile, cell, fax, sms, contact, msisdn, whatsapp, call,
+ * dial: `phoneRun`, `cellphoneRunId`, `user.phone.lastRun`,
+ * `"phone-lastRunId"`, `resolveRunDetection(t, phone, <n>`,
+ * `lastRun = <n>; // mobile`), nor a key or call whose name the
+ * 80-character window cuts off, since the cut part could hold one.
  */
 const CI_ID_POSITION_BEFORE =
   /(?:--(?:run|job)(?:-id)?(?:[ \t]+|[ \t]*=[ \t]*)|\bgh[ \t]+run[ \t]+(?:view|watch|rerun|download|cancel)[ \t]+|(?:^|[\s\/(\[<"'])actions\/runs\/|\/jobs?\/|(?:run|job)_id["']?[ \t]*[:=][ \t]*["']?)$/i;
 const CI_RUN_LIST = /(?<![\w-])runs?=\d{11,12}\/\d{1,3}(?:,\d{11,12}\/\d{1,3})*(?![\w\/])/gi;
 /** A run word with an optional ':' '#' '=' right before an 11-digit token; shared with gstack-post's chained-id allowlist. */
 export const CI_RUN_WORD_BEFORE = /\b(?:runs?|screens?|gates?|backstop|bisect|rerun|dispatch(?:ed)?|failed|passed)\s*[:#=]?\s*$/i;
+const RUN_KEY_BEFORE = /(?<![\w$])([A-Za-z_$][\w$]*)["']?[ \t]*(?::=|[:=])[ \t]*(["']?)$/;
+const RUN_CALL_BEFORE = /(?<![\w$])([A-Za-z_$][\w$]*)\((?:[ \t]*[A-Za-z_$][\w$.]*[ \t]*,)*[ \t]*$/;
+const RUN_KEY_NAME = /(?:[a-z\d]Run(?:(?:Git[Hh]ub|Actions?|Workflow)?I[Dd])?|^[rR]un(?:Git[Hh]ub|Actions?|Workflow)?I[Dd])$/;
+const RUN_CALL_NAME = /(?:^[rR]|[a-z\d]R)un(?:I[Dd]s?|Detection|Status|Results?|Attempts?|Logs?|Jobs?|Artifacts?)$/;
+const PHONE_WORD = /phone|tel|mobile|cell|fax|sms|contact|msisdn|whatsapp|call|dial/;
+function isCamelCaseRunIdPosition(before: string, after: string, truncated: boolean): boolean {
+  const key = RUN_KEY_BEFORE.exec(before);
+  const call = RUN_CALL_BEFORE.exec(before);
+  const hit = key && RUN_KEY_NAME.test(key[1]!) ? key : call && RUN_CALL_NAME.test(call[1]!) ? call : null;
+  if (!hit || (truncated && hit.index === 0)) return false;
+  const quote = hit === key ? key[2]! : "";
+  if (quote ? after[0] !== quote : !/^(?:$|[\s,;)}\]])/.test(after)) return false;
+  return !PHONE_WORD.test((before + after).toLowerCase());
+}
 export function isCiRunIdentifier(span: string, match: RegExpExecArray): boolean {
   if (!/^\d+$/.test(span)) return false;
   const input = match.input ?? "";
   const { start } = spanBounds(match);
   const lineStart = input.lastIndexOf("\n", start - 1) + 1;
   const before = input.slice(Math.max(lineStart, start - 80), start);
-  if (CI_ID_POSITION_BEFORE.test(before) || (span.length === 11 && CI_RUN_WORD_BEFORE.test(before))) return true;
   const lineEnd = input.indexOf("\n", start);
+  const after = input.slice(start + span.length, Math.min(lineEnd < 0 ? input.length : lineEnd, start + span.length + 80));
+  if (CI_ID_POSITION_BEFORE.test(before) || (span.length === 11 && (CI_RUN_WORD_BEFORE.test(before) || isCamelCaseRunIdPosition(before, after, start - 80 > lineStart)))) return true;
   const line = input.slice(lineStart, lineEnd < 0 ? input.length : lineEnd);
   const at = start - lineStart;
   return [...line.matchAll(CI_RUN_LIST)].some(m => m.index! < at && at + span.length <= m.index! + m[0].length);
@@ -1117,6 +1207,68 @@ function isSourceExpression(span: string, match: RegExpExecArray, sourcePath: st
 }
 
 /**
+ * GST-3474: in Rust source, `name: Type` at the start of a line is a struct
+ * field or parameter type (`token: Option<&str>,`, `key: &RelationshipKey,`)
+ * and `Name::Variant(..) =>` is a match arm's path pattern; neither holds a
+ * value. Only a line-start match with an unquoted name and a `:` passes, and
+ * only when its code up to a trailing `//` comment is made of Rust type and
+ * pattern tokens: names, paths, lifetimes, `&`, `*`, brackets, `+`, `?`,
+ * `!`, `|`, `->`, `=>`, an array length after `;`, and one closing `,`
+ * with nothing after it, which a field or parameter line has and a line of
+ * text does not (a match arm needs no comma). A lowercase name is a primitive
+ * or keyword (`u32`, `str`, `dyn`), a path segment before `::` or a match
+ * arm's binding; an all-caps name over four letters is a path segment or an
+ * array length. pregate reads a .rs file's added lines alone, so a
+ * `token: <value>` line inside a string or block comment arrives looking like
+ * code: a lowercase, all-caps or comma-less value there still reports. A
+ * string or char literal, an `=` assignment, a `.`, a `;`, a second field, or
+ * a name that reads as random (three digit runs, a word over 20 letters, or
+ * case changes about every two letters in a name of 12 or more) still reports.
+ * Another file, a scan without a path, a comment and a `/` start are unchanged.
+ */
+const RUST_SOURCE = /\.rs$/i;
+const JS_SOURCE = /\.[cm]?[jt]sx?$/i;
+const GO_SOURCE = /\.go$/i;
+const RUST_TYPE_TOKEN = /[ \t]+|::|->|=>|'[A-Za-z_]\w*|[A-Za-z_]\w*|\d+|[&*<>()[\]{},;:+?!|]/y;
+const RUST_LOWERCASE_TYPE = /^(?:[iu](?:8|16|32|64|128|size)|f32|f64|bool|char|str|dyn|impl|fn|mut|const|unsafe|extern|for|self|crate|super)$/;
+function readsAsRustName(name: string): boolean {
+  if ((name.match(/\d+/g) ?? []).length > 2) return false;
+  const words = name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
+  if (words.some((word) => word.length > 20)) return false;
+  return name.length < 12 || words.join("").length >= 3 * words.length;
+}
+function isRustTypeAnnotation(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  if (!sourcePath || !RUST_SOURCE.test(sourcePath)) return false;
+  if (match.index > 0 && match.input[match.index - 1] !== "\n") return false;
+  const { start } = spanBounds(match);
+  if (!/^[ +-]{0,2}[ \t]*[A-Za-z_]\w*[ \t]*:[ \t]*$/.test(match.input.slice(match.index, start))) return false;
+  const code = match.input.slice(start).split("\n", 1)[0]!.replace(/\r$/, "").replace(/[ \t]*\/\/.*$/, "");
+  const arm = code.startsWith(":") && code.includes("=>");
+  let depth = 0;
+  let closed = false;
+  let previous = "";
+  for (let i = 0; i < code.length; ) {
+    RUST_TYPE_TOKEN.lastIndex = i;
+    const token = RUST_TYPE_TOKEN.exec(code)?.[0];
+    if (!token) return false;
+    i += token.length;
+    if (/^[ \t]/.test(token)) continue;
+    if (closed) return false;
+    if (/^\d/.test(token) ? previous !== ";" : /^[A-Za-z_]/.test(token) && !readsAsRustName(token)) return false;
+    if (/^[A-Za-z_]/.test(token) && !code.startsWith("::", i)) {
+      if (/^[a-z_]/.test(token) && !RUST_LOWERCASE_TYPE.test(token) && !(arm && depth > 0)) return false;
+      if (!/[a-z]/.test(token) && token.length > 4 && previous !== ";") return false;
+    }
+    if (/^[<([{]$/.test(token)) depth += 1;
+    else if (/^[>)\]}]$/.test(token)) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && token === ";") return false;
+    else if (depth === 0 && token === ",") closed = true;
+    previous = token;
+  }
+  return closed || arm;
+}
+
+/**
  * #4209: in Python and Dart source, an unquoted dotted name chain that is the
  * whole right-hand side of an `=` assignment (`session = self.client.session`,
  * `token = request.auth`) reads an attribute; it holds no credential. Only
@@ -1166,6 +1318,108 @@ function holdsSecretText(text: string): boolean {
   return isSecretRun(text.replace(/\s+/g, ""));
 }
 
+/**
+ * GST-3500: a value shaped like a secret, judged on the value alone, for
+ * rules whose name match is too common to carry any weight (a JS/TS or Go
+ * declaration, a JSON `"key"` field). It either starts with a provider key
+ * prefix and is a secret run by isSecretRun (`sk-…`, `ghp_…`, `AKIA…`), or
+ * it is random text: at least 16 characters, at least 3.5 bits per
+ * character, holding a run of 8 or more letters and digits, with a digit and
+ * two letters, that is not a word followed or led by a number (`OAUTH2`,
+ * `v2024`).
+ * Hex text (a digest, a UUID with its dashes removed) is judged at 3.0 bits:
+ * its alphabet caps it at 4, and a random 32-digit hex string falls under 3.5
+ * about one time in five.
+ * A CONSTANT_CASE or camelCase name, a letters-only passphrase, a lowercase
+ * path and a placeholder never qualify; neither does a low-entropy human
+ * password, on purpose.
+ */
+const KNOWN_SECRET_PREFIX =
+  /^(?:sk-|sk_live_|rk_live_|pk_live_|sb_secret_|sbp_|gh[pousr]_|github_pat_|gl(?:pat|ptt|dt)-|gsk_|tvly-|ntn_|secret_|hf_|npm_|dop_v1_|AKIA|ASIA|xox[baprs]-|AIza|AQ\.|SG\.|GOCSPX-|eyJ)/;
+const RANDOM_TEXT_MIN_LENGTH = 16;
+const RANDOM_TEXT_MIN_BITS = 3.5;
+const HEX_TEXT = /^[0-9a-f]+(?:-[0-9a-f]+)*$/i;
+const HEX_TEXT_MIN_BITS = 3.0;
+function isRandomRun(run: string): boolean {
+  const digits = run.replace(/\D/g, "").length;
+  return digits >= 1 && run.length - digits >= 2 && !/^(?:[A-Za-z]+\d+|\d+[A-Za-z]+)$/.test(run);
+}
+export function isSecretShapedValue(value: string): boolean {
+  if (isPlaceholderSpan(value)) return false;
+  if (KNOWN_SECRET_PREFIX.test(value) && isSecretRun(value)) return true;
+  if (value.length < RANDOM_TEXT_MIN_LENGTH || !(value.match(/[A-Za-z0-9]{8,}/g) ?? []).some(isRandomRun)) return false;
+  return HEX_TEXT.test(value) ? shannonEntropy(value.replace(/-/g, "")) >= HEX_TEXT_MIN_BITS : shannonEntropy(value) >= RANDOM_TEXT_MIN_BITS;
+}
+
+/**
+ * GST-3500: the literal a JS/TS or Go declaration assigns, read whole and
+ * judged by isSecretShapedValue: a `+` chain of quoted pieces is joined
+ * (concatenationHoldsSecret), a quoted literal is read to its closing quote
+ * on the line, and a template literal's static text beside its `${…}` slots
+ * is read piece by piece. Each candidate is split at whitespace first, since
+ * no key holds a space.
+ */
+const TEMPLATE_TEXT_BREAK = /[\s"'=:,;(){}[\]|@]+/;
+function declaredLiteralIsSecret(span: string, match: RegExpExecArray): boolean {
+  if (concatenationHoldsSecret(match, isSecretShapedValue)) return true;
+  const { start } = spanBounds(match);
+  const line = match.input.slice(start - 1).split("\n", 1)[0]!;
+  if (line[0] === "\x60") {
+    const close = line.indexOf("\x60", 1);
+    const body = close < 0 ? line.slice(1) : line.slice(1, close);
+    return body.split(/\$\{[^}]*\}/).some((text) => text.split(TEMPLATE_TEXT_BREAK).some(isSecretShapedValue));
+  }
+  const literal = line[0] === '"' || line[0] === "'" ? (quotedAt(line, 0)?.text ?? span) : span;
+  return literal.split(/\s+/).some(isSecretShapedValue);
+}
+
+/**
+ * GST-4104: the name env.kv.js binds, read from the text before the
+ * declaration's `=`: the last declarator after a comma outside brackets,
+ * quotes and block comments, then the last word before its type's `:`. The type reads up to the
+ * `=`, so `let token: string, buildHash =` names `buildHash` (the value is
+ * not the token's), while `Brand<string, "key">` stays one type.
+ */
+function declaredName(head: string): string | undefined {
+  let from = 0;
+  for (let i = 0, depth = 0; i < head.length; i++) {
+    const c = head[i]!;
+    if (c === '"' || c === "'" || c === "\x60") {
+      const close = head.indexOf(c, i + 1);
+      if (close < 0) break;
+      i = close;
+    } else if (c === "/" && head[i + 1] === "*") {
+      const close = head.indexOf("*/", i + 2);
+      if (close < 0) break;
+      i = close + 1;
+    } else if ("<([{".includes(c)) depth++;
+    else if (">)]}".includes(c)) depth--;
+    else if (c === "," && depth === 0) from = i + 1;
+  }
+  return /([$\w]+)[?!]?[ \t]*$/.exec(head.slice(from).split(":", 1)[0]!)?.[1]?.replace(/\$/g, "");
+}
+
+/**
+ * GBRA-108: in a .json, .json5, .jsonc or .jsonl file, a field named exactly `"key"` whose value is a short
+ * lowercase path of words (`"key": "sources/vector-index"`,
+ * `"key": "config/embedding_model"` in a check's golden output) names a
+ * setting, not a credential. Every `/`, `_`, `.` or `-` separated word is
+ * letters only or at most four characters (`v2`, `e2e`), the value holds a
+ * `/` and is at most 120 characters, and it is not secret-shaped. Any other
+ * name, quoting, an uppercase letter, a long mixed run of letters and digits
+ * (`sources/x7k2m9q4`), a key prefix (`"key": "sk-…"`), another file type or
+ * a scan without a path is checked as before.
+ */
+const JSON_KEY_FIELD = /"key"[ \t]*:[ \t]*"$/;
+const JSON_SOURCE = /\.json[5cl]?$/i;
+const LOWERCASE_KEY_PATH = /^[a-z][a-z0-9]*(?:[/_.-][a-z0-9]+)*$/;
+function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !span.includes("/") || !LOWERCASE_KEY_PATH.test(span)) return false;
+  if (!span.split(/[/_.-]/).every((word) => /^[a-z]+$/.test(word) || word.length <= 4)) return false;
+  const { start, end } = spanBounds(match);
+  return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
+}
+
 /** The text of the `"…"` or `'…'` literal whose quote is at `i` and the index after it, or null when it does not close on the line. */
 function quotedAt(line: string, i: number): { text: string; end: number } | null {
   for (let j = i + 1; j < line.length; j += line[j] === "\\" ? 2 : 1) if (line[j] === line[i]) return { text: line.slice(i + 1, j), end: j + 1 };
@@ -1182,7 +1436,7 @@ function quotedAt(line: string, i: number): { text: string; end: number } | null
  */
 const CHAIN_NAME = /[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*/y;
 const CHAIN_PLUS = /[ \t]*\+[ \t]*/y;
-function concatenationHoldsSecret(match: RegExpExecArray): boolean {
+function concatenationHoldsSecret(match: RegExpExecArray, holdsSecret: (text: string) => boolean = holdsSecretText): boolean {
   const { start } = spanBounds(match);
   const line = match.input.slice(/["']/.test(match.input[start - 1] ?? "") ? start - 1 : start).split("\n", 1)[0]!;
   let joined = "";
@@ -1196,7 +1450,7 @@ function concatenationHoldsSecret(match: RegExpExecArray): boolean {
     CHAIN_PLUS.lastIndex = literal ? literal.end : CHAIN_NAME.lastIndex;
     if (!CHAIN_PLUS.exec(line)) break;
   }
-  return pieces > 1 && holdsSecretText(joined);
+  return pieces > 1 && holdsSecret(joined);
 }
 
 /**
@@ -1205,11 +1459,36 @@ function concatenationHoldsSecret(match: RegExpExecArray): boolean {
  * match that starts after other text on its line is a comment's, and its value,
  * less trailing punctuation, reports only when it is a secret run by
  * isSecretRun. Code before the comment is matched from the line start and
- * checked as before.
+ * checked as before. GST-3297: a match that starts after a path's `/` is not
+ * a comment's (`a/token=…`), so it is checked like a line-start match; one
+ * after a comment marker that opens a quoted string or bracket (`"// key: …"`)
+ * is still a comment's.
  */
+const COMMENT_MARKER_BEFORE = /(?:^|[ \t"'`([])(?:#{1,6}|\/{2,3}|\/\*{1,2}|<!--)$/;
+
+/**
+ * GST-3297: a name that starts after a `/` can be the start of a regex
+ * literal (`content.match(/authtoken:\s*(.+)/)`), whose "value" is pattern
+ * text. It is one only when the `/` follows an operator or opening bracket
+ * (never a path segment) and the body before the closing `/` holds regex
+ * syntax (an escape, a character class, a group or a {n,m} quantifier), so a
+ * Markdown link or a YAML value whose path holds a key=value secret still
+ * reports.
+ * Matches from the line start or a comment marker never qualify.
+ */
+const REGEX_LITERAL_OPENER = /(?:[(,=:[!&|?{};]|\breturn)[ \t]*\/$/;
+const REGEX_LITERAL_SYNTAX = /\\|\[[^\]]*\]|\([^)]*\)|\{\d+(?:,\d*)?\}/;
+function isRegexLiteralBody(span: string, match: RegExpExecArray): boolean {
+  const close = span.indexOf("/");
+  if (close < 0 || !REGEX_LITERAL_SYNTAX.test(span.slice(0, close))) return false;
+  const lineStart = match.input.lastIndexOf("\n", match.index - 1) + 1;
+  return REGEX_LITERAL_OPENER.test(match.input.slice(lineStart, match.index));
+}
 function isCommentText(span: string, match: RegExpExecArray): boolean {
   const lineStart = match.input.lastIndexOf("\n", match.index - 1) + 1;
-  if (/^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?[ \t]*$/.test(match.input.slice(lineStart, match.index))) return false;
+  const before = match.input.slice(lineStart, match.index);
+  if (/^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?[ \t]*$/.test(before)) return false;
+  if (!COMMENT_MARKER_BEFORE.test(before)) return false;
   return !isSecretRun(span.replace(/[,;.)]+$/, ""));
 }
 
@@ -1518,6 +1797,7 @@ export const PATTERNS: RedactPattern[] = [
     //   bare:     sk- + contiguous alphanumeric run (legacy), keeps {32,} floor
     regex:
       /\b(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,})\b/,
+    validate: (span, match) => !(/^sk-[A-Za-z0-9]+$/.test(span) && chanceMatchInBase64(match)),
   },
   {
     id: "openrouter.key",
@@ -1649,8 +1929,9 @@ export const PATTERNS: RedactPattern[] = [
     id: "google.api_key",
     tier: "MEDIUM",
     category: "secret",
-    description: "Google API key (AIza…; sometimes a public client key)",
-    regex: /\b(AIza[0-9A-Za-z\-_]{35})\b/,
+    description: "Google API key (AIza… or AQ.…; sometimes a public client key)",
+    regex: /\b(AIza[0-9A-Za-z\-_]{35}|AQ\.[0-9A-Za-z\-_]{20,})\b/,
+    validate: (span, match) => !(span.startsWith("AIza") && chanceMatchInBase64(match)),
   },
   {
     id: "jwt",
@@ -1695,7 +1976,12 @@ export const PATTERNS: RedactPattern[] = [
     // matched on its own from the line start. A short first piece followed by
     // `+` is captured so concatenationHoldsSecret can read the rest of the
     // chain.
-    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:#{1,6}|\/{2,3}|\/\*{1,2}|<!--)))[ \t]*(?:export[ \t]+)?["']?[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)["']?[ \t]*[:=][ \t]*["']?([^\s'"]{8,}|[^\s'"]{1,7}(?=["']?[ \t]*\+))["']?/i,
+    // GST-3297: a name may also start right after a `/`, so a key=value
+    // secret at the end of a path (`../password=…`, `cfg/api_key=…`) reports
+    // wherever it sits: a symlink target in `git log -p`, a diff header, a
+    // quoted string, mid-line. The name class excludes `/`, so each attempt
+    // ends at the next separator and the scan stays linear.
+    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:#{1,6}|\/{2,3}|\/\*{1,2}|<!--))|(?<=\/))[ \t]*(?:export[ \t]+)?["']?[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)["']?[ \t]*[:=][ \t]*["']?([^\s'"]{8,}|[^\s'"]{1,7}(?=["']?[ \t]*\+))["']?/i,
     // Only fire on credential-shaped names with high-entropy values — kills
     // `FOO_KEY=changeme` and `cacheKey: <entropic-id>` FPs. #2912: a value
     // that is exactly an environment read (`os.environ["X"]`,
@@ -1706,11 +1992,14 @@ export const PATTERNS: RedactPattern[] = [
     // #2899: a function call assigned to the name is code, not a value (see
     // isCallExpression). #3048, #3630: so is a TS/JSX/Dart/Python type or expression (isSourceExpression).
     // #4209: so is a dotted attribute read assigned with = in Python or Dart (isAttributeReference).
+    // GST-3474: so is a Rust type annotation or match-arm path (isRustTypeAnnotation).
     // #3208: so is a schema field identifier (isSchemaFieldIdentifier).
     // GST-1894: so is a self-named fixture label in a test file (isTestFixtureLabel).
+    // GBRA-108: so is a JSON "key" field's lowercase path (isJsonKeyPath).
     // GST-3004: so is a dotted field path (isDottedFieldPath, #4289), and so
     // is key-naming text in a comment
-    // (isCommentText). A secret literal in a `+` chain reports first,
+    // (isCommentText). GST-3297: so is a regex literal's body after its
+    // opening `/` (isRegexLiteralBody). A secret literal in a `+` chain reports first,
     // whatever the exemptions say about the chain's first piece
     // (concatenationHoldsSecret).
     validate: (span, match, opts) =>
@@ -1721,12 +2010,92 @@ export const PATTERNS: RedactPattern[] = [
           !isBareEnvRead(span, match) &&
           !isCallExpression(span, match) &&
           !isSourceExpression(span, match, opts?.sourcePath) &&
+          !isRustTypeAnnotation(span, match, opts?.sourcePath) &&
           !isAttributeReference(span, match, opts?.sourcePath) &&
           !isDottedFieldPath(span, match, opts?.sourcePath) &&
           !isCommentText(span, match) &&
+          !isRegexLiteralBody(span, match) &&
           !isSchemaFieldIdentifier(span, match) &&
           !isTestFixtureLabel(span, opts?.sourcePath) &&
+          !isJsonKeyPath(span, match, opts?.sourcePath) &&
           shannonEntropy(span) >= 3.0)),
+  },
+  {
+    id: "env.kv.rust",
+    tier: "MEDIUM",
+    category: "secret",
+    description: "Secret-named Rust let, const or static binding with a high-entropy string literal",
+    // GST-3474 (gbrain #10028): env.kv needs the name to start its line (or
+    // follow a comment marker or `/`), so `let token = "<key>";` and
+    // `const API_KEY: &str = "<key>";` in a .rs file gave no finding while
+    // `token: "<key>"` did. This rule reads a `let`, `let mut`, `const`,
+    // `static` or `static mut` binding, with an optional `pub` or `pub(..)`,
+    // an optional type, and a string, raw or byte literal that is the value
+    // itself or the first argument of `Some`, `String::from`, `Box::new` or
+    // `Cow::Borrowed`/`Cow::Owned`, at a line start (diff markers as env.kv)
+    // or after `//`, `///`, `//!`, `/*` or `/**`. It is its own pattern so
+    // env.kv's matches, and the spans they consume, are unchanged in every
+    // file. validate keeps it to Rust: a scan with a path reports it only in a
+    // .rs file, so a JS or TS `let` or `const` reads exactly as before; a scan
+    // without a path reports it. The name and value get env.kv's checks: a
+    // credential-shaped name, no placeholder or `${` read, and 3.0 bits.
+    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:\/{2,3}!?|\/\*{1,2})))[ \t]*(?:pub(?:\([a-z:_ \t]{0,40}\))?[ \t]+)?(?:let|const|static)[ \t]+(?:mut[ \t]+)?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)(?:[ \t]*:[^=\n]{1,120}?)?[ \t]*=[ \t]*&?[ \t]*(?:(?:Some|String::from|Box::new|Cow::Borrowed|Cow::Owned)\([ \t]*&?)?(?:b?r#{0,3}|b)?"([^\s"\\]{8,})/i,
+    validate: (span, match, opts) => {
+      if (opts?.sourcePath && !RUST_SOURCE.test(opts.sourcePath)) return false;
+      const name = /\b(?:let|const|static)[ \t]+(?:mut[ \t]+)?(\w+)/i.exec(match[0])?.[1];
+      return !!name && isCredentialShapedEnvName(`${name}=`) && !isPlaceholderSpan(span) && !/^\$\{?[A-Za-z_]/.test(span) && shannonEntropy(span) >= 3.0;
+    },
+  },
+  {
+    id: "env.kv.js",
+    tier: "MEDIUM",
+    category: "secret",
+    description: "Secret-named JS/TS const, let, var or class field holding a secret-shaped string literal",
+    // GST-3500: env.kv needs the name to start its line, so a key bound by a
+    // JavaScript or TypeScript declaration (`const token = "<key>";`,
+    // `export let API_KEY = '<key>'`) or a class field (`private apiKey =
+    // "<key>";`) gave no finding. This rule reads one to four of `declare`,
+    // `public`, `private`, `protected`, `static`, `readonly`, `override`,
+    // `accessor`, `const`, `let` and `var` (after an optional `export`),
+    // up to four earlier declarators without a value (`let a: string, token
+    // = "<key>"`; GST-4104; each type ends on a non-space so spaces before a
+    // comma have one reading), an optional `#` private name, a secret-named
+    // name with an optional `?`/`!` and type (which stops at `;`, so the value belongs to the same
+    // declaration), then `=` and a quoted or template literal (an empty
+    // first piece of a `+` chain and leading spaces are read past), at a line
+    // start (diff markers as env.kv) or after `//` or `/*`. A name with no
+    // keyword is left to env.kv, so no line reports twice. Names like these
+    // are everywhere in code, so the name never decides: the literal must be
+    // secret-shaped (declaredLiteralIsSecret), which leaves key names, paths,
+    // environment-variable names and words as values clean without a list of
+    // exemptions. It is its own pattern so env.kv's matches are unchanged,
+    // and validate keeps it to .js, .jsx, .ts, .tsx, .mjs, .cjs, .mts and .cts
+    // files; a scan without a path is env.kv.rust's.
+    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:\/{2,3}|\/\*{1,2})))[ \t]*(?:export[ \t]+)?(?:(?:declare|public|private|protected|static|readonly|override|accessor|const|let|var)[ \t]+){1,4}(?:[$\w]+[?!]?(?:[ \t]*:[^=;,\n]{0,119}[^=;,\s])?[ \t]*,[ \t]*){0,4}#?[$\w]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)[?!]?(?:[ \t]*:[^=;\n]{1,120}?)?[ \t]*=[ \t]*["'\x60]((?:["'\x60][ \t]*\+[ \t]*["'\x60]|[ \t]+)?[^\s'"\x60\\]{8,}|[^\s'"\x60\\]{1,7}(?=["'\x60]?[ \t]*\+))/i,
+    validate: (span, match, opts) => {
+      if (!opts?.sourcePath || !JS_SOURCE.test(opts.sourcePath)) return false;
+      const name = declaredName(match[0].slice(0, match[0].indexOf("=")));
+      return !!name && isCredentialShapedEnvName(`${name}=`) && declaredLiteralIsSecret(span, match);
+    },
+  },
+  {
+    id: "env.kv.go",
+    tier: "MEDIUM",
+    category: "secret",
+    description: "Secret-named Go var, const or := binding holding a secret-shaped string literal",
+    // GST-3500 coverage matrix (gbrain #10028): env.kv reads `token = "<key>"`
+    // but not Go's `token := "<key>"`, `var token = "<key>"` or
+    // `const apiKey string = "<key>"`. This rule reads those three forms, with
+    // an optional type after a `var` or `const` name, and a quoted or raw
+    // string literal, at a line start (diff markers as env.kv) or after `//`
+    // or `/*`. As in env.kv.js, the literal must be secret-shaped
+    // (declaredLiteralIsSecret); validate keeps it to .go files.
+    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:\/{2,3}|\/\*{1,2})))[ \t]*(?:(?:var|const)[ \t]+\w*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)(?:[ \t]+[\w.*[\]]{1,60})?[ \t]*=|\w*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)[ \t]*:=)[ \t]*["\x60]((?:["\x60][ \t]*\+[ \t]*["\x60]|[ \t]+)?[^\s"\x60\\]{8,}|[^\s"\x60\\]{1,7}(?=["\x60]?[ \t]*\+))/i,
+    validate: (span, match, opts) => {
+      if (!opts?.sourcePath || !GO_SOURCE.test(opts.sourcePath)) return false;
+      const name = /(?:\b(?:var|const)[ \t]+)?(\w+)(?:[ \t]+[\w.*[\]]+)?[ \t]*:?=/i.exec(match[0])?.[1];
+      return !!name && isCredentialShapedEnvName(`${name}=`) && declaredLiteralIsSecret(span, match);
+    },
   },
   {
     id: "auth.bearer",
@@ -1777,6 +2146,7 @@ export const PATTERNS: RedactPattern[] = [
       !insideUuid(match) &&
       span.replace(/\D/g, "").length >= 10 &&
       !looksLikeCompactTimestamp(span) &&
+      !looksLikeRunStamp(span) &&
       !isNumericConstant(span) &&
       !looksLikeParcelId(span, match) &&
       !looksLikeDecimalCoordinates(span) &&

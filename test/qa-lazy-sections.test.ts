@@ -67,7 +67,7 @@ describe('QA-only cross-host lazy rendering', () => {
     expect(record).toContain('`10.0` when small-diff specialists were skipped or this host omits Review Army');
     expectMentions(record, [['not', 'completion', 'evidence']], 'record');
     expectMentions(record, [['not', 'inconclusive', 'required']], 'record');
-    expect(record).toContain('`/ship` named-risk acceptance cannot complete `/review`');
+    expect(record).toContain('`/gstack-ship` named-risk acceptance cannot complete `/review`');
     expectTokens(record, ['`issues_found`'], 'record');
     expect(record).toContain('State INCOMPLETE if `COMPLETED` is false, even when N=0');
   });
@@ -264,7 +264,7 @@ describe('QA-only cross-host lazy rendering', () => {
           expect(explorer).toContain('## 3. Parent handoff');
           expect(explorer).toContain('Return test_stub proposals');
           expectMentions(explorer, [['never', 'create', 'freeze']], 'explorer');
-          expect(explorer).not.toMatch(/before repair|For \/review and \/ship|every new \/ship/);
+          expect(explorer).not.toMatch(/before repair|For \/review and \/(?:gstack-)?ship|every new \/(?:gstack-)?ship/);
         }
       }
       const browser = fs.readFileSync(path.join(rendered, qaDirectory, 'sections/qa-patterns.md'), 'utf8');
@@ -305,6 +305,12 @@ describe('QA-only cross-host lazy rendering', () => {
           expect(fs.readFileSync(prefixedScope, 'utf8')).toBe(fs.readFileSync(scopeTarget, 'utf8'));
           expect(fs.readFileSync(prefixedTarget, 'utf8')).toBe(fs.readFileSync(target, 'utf8'));
           expect(fs.existsSync(path.resolve(registry, `gstack-${caller}`, '../qa/sections/exploratory.md'))).toBe(false);
+          if (caller === 'ship') expect(body).toContain('use `../gstack-qa/sections/exploratory.md` instead when that file exists');
+          const mixed = path.join(owned, 'mixed-callers', caller);
+          fs.mkdirSync(path.join(mixed, `gstack-${caller}`), { recursive: true });
+          fs.cpSync(path.join(base, 'qa'), path.join(mixed, 'qa'), { recursive: true });
+          expect(fs.existsSync(path.resolve(mixed, `gstack-${caller}`, '../gstack-qa/sections/exploratory.md'))).toBe(false);
+          expect(fs.readFileSync(path.resolve(mixed, `gstack-${caller}`, '../qa/sections/exploratory.md'), 'utf8')).toBe(fs.readFileSync(target, 'utf8'));
         }
       }
     });
@@ -529,7 +535,7 @@ describe('installed QA pointers', () => {
     '_gstack_generated_header', '_claude_entry_owned_strongly', '_claude_entry_is_ours', '_write_owned_marker',
     '_backup_skill_md', '_cleanup_weak_dir', '_gstack_dir_only_links', '_cleanup_linked_dir',
     '_owned_for_windows_refresh', '_sidecar_root_user_owned', '_prune_stale_generated', '_skill_source_exists',
-    '_link_runtime_dists', '_copy_runtime_skill_refs', '_copy_skill_md', '_skill_copy_hash', '_skill_copy_unmodified', '_preserve_skill_copy_edits', '_record_skill_copies',
+    '_link_runtime_dists', '_copy_runtime_skill_refs', '_link_codex_skill_refs', '_copy_skill_md', '_skill_copy_hash', '_skill_copy_unmodified', '_preserve_skill_copy_edits', '_record_skill_copies',
   ].map(setupFunction).join('\n')
     // Install-registry rows (setup's _setup_arm_* / _setup_row) are not under test here.
     + '\n_setup_arm_begin() { :; }\n_setup_arm_publish() { :; }\n_setup_row() { :; }';

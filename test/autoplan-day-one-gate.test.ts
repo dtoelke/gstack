@@ -26,7 +26,8 @@ import { confirmBlock, openEarlier, settledIds } from '../lib/autoplan-confirm';
 import { buildTasks } from '../lib/autoplan-export';
 import { exportPublic } from '../lib/autoplan-public';
 import * as crypto from 'node:crypto';
-import { cutDrops, parseCuts, parseDayOne, parseOwnerWords, ownerWordsLine } from '../lib/autoplan-owner-text';
+import { cutDrops, parseCuts, parseDayOne, parseOwnerWords, ownerWordsLine, renderOwnerPage } from '../lib/autoplan-owner-text';
+import { detectScope, RESULT_FORMAT } from '../lib/autoplan-prompts';
 import { ownerWords, redactOwnerWords } from '../lib/autoplan-owner-words';
 import { consensusRecord, parseReviewResult, reconcile } from '../lib/autoplan-reconcile';
 import { decisionSeverity } from '../lib/autoplan-revise';
@@ -62,7 +63,7 @@ const planText = (o: { owner?: string | null; dayOne?: boolean } = {}) => [
   '### Units', '', 'U1 the live lane. U2 the transcript. U3 the before-meeting card. U4 the promise review screen.', '',
   '## Review record', ''].join('\n');
 
-type Row = Partial<FindingRow> & { id: string; severity: FindingRow['severity']; title: string; user_challenge?: boolean; changes?: string; owner_quote?: number; resolves?: string };
+type Row = Partial<FindingRow> & { id: string; severity: FindingRow['severity']; title: string; user_challenge?: boolean; changes?: string; owner_quote?: number; narrows_quote?: number; resolves?: string };
 const row = (phase: string, voice: 'native' | 'outside', r: Row): FindingRow => ({ schema_version: 1, run: RUN, phase, voice, disposition: 'open', ...r } as FindingRow);
 
 /** Round 1 of the CEO phase: the build-order and promise-scope challenges that round 2 never repeated. */
@@ -137,17 +138,22 @@ describe('replay: a reviewed app plan whose product challenges were hidden', () 
     expect(list.items.find(i => i.id === 'p1')!.recommended).toBe('b');
   });
 
-  test('day one: the assumed row is an owner question, the cut that drops the Today screen is lettered, the rest are one item', () => {
+  test('day one: the assumed row is an owner question; on a first version every cut is lettered and a quote with no line is asked about', () => {
     expect(byClass(list, 'day_one').map(i => i.title)).toEqual(['Day one: the plan assumes you will do "reviews the promises made in a meeting" (daily); is that right?']);
-    expect(byClass(list, 'cut').map(i => i.title)).toEqual(['Cut: No Today screen in the first build: notifications only']);
-    expect(byClass(list, 'cuts').map(i => i.title)).toEqual(['2 other cuts: No Android build; No shared team calendars']);
+    expect(byClass(list, 'cut').map(i => [i.title, i.why])).toEqual([
+      ['Cut: No Today screen in the first build: notifications only', 'this cut drops something on the day-one page'],
+      ['Cut: No Android build', 'on a first version every cut is your decision, one letter each'],
+      ['Cut: No shared team calendars', 'on a first version every cut is your decision, one letter each']]);
+    expect(byClass(list, 'cuts')).toEqual([]);
+    expect(byClass(list, 'owner_words').map(i => [i.title, i.recommended])).toEqual([['1 of your quoted messages has no time or no line saying what this version does with it: “I want to remember what I promised people after every meeting” (missing a line (does it, choice or ruled out))', 'a']]);
+    expect(list.first_version).toBe(true);
     expect(list.owner_words).toMatchObject({ status: 'ok', quotes: [{ n: 1, verified: false }] });
   });
 
-  test('lettered-item counts (recorded for the PR): 3 proposals, 3 day-one items, 1 High finding', () => {
+  test('lettered-item counts (recorded for the PR): 3 proposals, 1 day-one question, 3 cuts, 1 owner-words line, 1 High finding', () => {
     expect(byClass(list, 'proposal').length).toBe(3);
     expect(byClass(list, 'finding').length).toBe(1);
-    expect(lettered(list)).toBe(7);
+    expect(lettered(list)).toBe(9);
   });
 });
 
@@ -161,7 +167,7 @@ describe('negative controls', () => {
     expect(d1.options[0]!.text).toBe('keep your direction');
     expect(byClass(list, 'confirm_direction')).toEqual([]);
     expect(byClass(list, 'proposal').length).toBe(2);
-    expect(lettered(list)).toBe(7);
+    expect(lettered(list)).toBe(9);
   });
 
   test("(b) no Owner's words section: today's keep-direction default stays, plus one confirm-direction item", () => {
@@ -174,7 +180,8 @@ describe('negative controls', () => {
     expect(confirm.length).toBe(1);
     expect(confirm[0]!.title).toContain(kept.map(i => i.id).join(', '));
     expect(list.owner_words).toBeUndefined();
-    expect(lettered(list)).toBe(8);
+    expect(byClass(list, 'owner_words').map(i => i.title)).toEqual(['This is a first version, but the plan quotes none of your messages that ask for it']);
+    expect(lettered(list)).toBe(10);
   });
 
   test('(c) a round-1 challenge the revision fixed (resolves) or the owner answered does not resurface', () => {
@@ -184,7 +191,7 @@ describe('negative controls', () => {
     expect(covering(list, `${RUN}-ceo-native-18`)).toBeUndefined();
     expect(openEarlier(state, 'ceo', [...round2({ resolved: true }).native])).toEqual([]);
     expect(byClass(list, 'proposal').length).toBe(1);
-    expect(lettered(list)).toBe(5);
+    expect(lettered(list)).toBe(7);
   });
 
   test('a later round staying silent never closes a challenge, and a lean run carries nothing', () => {
@@ -267,7 +274,7 @@ describe('owner_quote downgrade, the day-one page requirement and the cost line'
 
   test('a changed cut list or challenge list gets a new origin, so an earlier answer is asked again instead of carried', () => {
     const origin = (list: GateList, cls: string) => byClass(list, cls)[0]!.origin;
-    const cuts = (extra: string) => planText().replace('- No shared team calendars\n', `- No shared team calendars\n${extra}`);
+    const cuts = (extra: string) => planText({ dayOne: false }).replace('### Units', "### What it won't do yet\n\n- No Android build\n- No shared team calendars\n\n### Units").replace('- No shared team calendars\n', `- No shared team calendars\n${extra}`);
     const before = buildGate(makeRun('cuts-before', { plan: cuts(''), round2: round2(), round1: false }), 1);
     const after = buildGate(makeRun('cuts-after', { plan: cuts('- No web dashboard\n'), round2: round2(), round1: false }), 1);
     expect(origin(after, 'cuts')).not.toBe(origin(before, 'cuts'));
@@ -431,5 +438,262 @@ describe('parsers, render and redaction', () => {
     const out = redactOwnerWords('The plan says: I want to remember what I promised people after every meeting.', words);
     expect(out.redacted).toBe(1);
     expect(out.text).not.toContain('promised people');
+  });
+});
+
+describe('first versions: the owner page quotes the owner and letters what it leaves out (GST-3608)', () => {
+  const CASE4 = [
+    "### Owner's words", '',
+    '- The owner, 2026-11-19 10:04Z: "making it really good two-way is awesome also. being able to send and receive." → does it',
+    '- The owner, 2026-11-19 10:06Z: "contacts are awesome. notes are awesome too." → choice; size: one day; leave out: notes need a second helper permission',
+  ].join('\n');
+  const plan = (owner: string, cuts = '- It never writes to your Contacts: writes keep going through the iCloud route\n- No Android build\n') => [
+    '# Contacts for the agent (synthetic, the shape of a real first version)', '', '## Implementation plan', '', owner, '',
+    '### Day one', '', '| action | frequency | source | feature | route | first build | check |', '|---|---|---|---|---|---|---|',
+    '| asks the agent who someone is | daily | owner words 1 | Contact lookup | chat | build 1 | the agent answers from the address book |', '',
+    "### What it won't do yet", '', cuts, '## Review record', ''].join('\n');
+  const narrowing = (o: { quote?: number } = {}) => ({
+    native: [row('ceo', 'native', { id: `${RUN}-ceo-r2-native-1`, severity: 'High', title: 'Read-only contacts does less than the two-way the owner asked for', changes: 'scope', resolution: 'make contacts read and write', ...(o.quote ? { narrows_quote: o.quote } : {}) } as Row)],
+    outside: [] as FindingRow[],
+  });
+
+  test('the parser reads each line and keeps an arrow inside the quote', () => {
+    const w = parseOwnerWords(CASE4 + '\n- The owner, 2026-11-20 08:00Z: "a -> b → c in the quote" -> does it');
+    expect(w.status).toBe('ok');
+    expect(w.quotes.map(q => [q.text, q.line])).toEqual([
+      ['making it really good two-way is awesome also. being able to send and receive.', { kind: 'does' }],
+      ['contacts are awesome. notes are awesome too.', { kind: 'choice', size: 'one day', leave_out: 'notes need a second helper permission' }],
+      ['a -> b → c in the quote', { kind: 'does' }],
+    ]);
+    expect(parseOwnerWords('### Owner\'s words\n\n- The owner, day 0: "x"').quotes[0]!.line).toBeUndefined();
+  });
+
+  test('case 4: a read-only cut that shares no words with "two-way", flagged by a reviewer, becomes one choice recommending build', () => {
+    const list = buildGate(makeRun('case4', { plan: plan(CASE4), round2: narrowing({ quote: 1 }), round1: false, ui: false }), 1);
+    const choices = byClass(list, 'owner_choice');
+    expect(choices.map(i => [i.title, i.recommended])).toEqual([
+      ['Your words (2026-11-19 10:04Z): “making it really good two-way is awesome also. being able to send and receive.”, which this version doesn\'t fully do', 'a'],
+      ['Your words (2026-11-19 10:06Z): “contacts are awesome. notes are awesome too.”, which this version doesn\'t fully do', 'b'],
+    ]);
+    expect(choices[0]!.why).toBe('a reviewer (native) says the plan narrows it: Read-only contacts does less than the two-way the owner asked for');
+    expect(choices[0]!.options.map(o => o.text)).toEqual(['build it in this version (size not stated)', 'leave it out for now']);
+    expect(choices[1]!.recommended_basis).toBe("the plan's reason to leave it out: notes need a second helper permission");
+    expect(choices[1]!.cost).toBe('a adds about one day to this version and reopens ceo and eng once the plan is revised');
+    expect(covering(list, `${RUN}-ceo-r2-native-1`)).toBeUndefined();
+    expect(byClass(list, 'cut').map(i => i.title)).toEqual(['Cut: It never writes to your Contacts: writes keep going through the iCloud route', 'Cut: No Android build']);
+    expect(rec(list)[choices[0]!.id]).toBe('a');
+  });
+
+  test('without the reviewer finding, the same read-only cut is still its own letter on a first version, never a grouped "other cuts" line', () => {
+    const list = buildGate(makeRun('case4-quiet', { plan: plan(CASE4), round2: narrowing(), round1: false, ui: false }), 1);
+    expect(byClass(list, 'cuts')).toEqual([]);
+    expect(byClass(list, 'cut').length).toBe(2);
+  });
+
+  test('a cut that names a quoted line is that quote\'s build-it choice, exactly one item, and leaves the "won\'t do yet" list', () => {
+    const cuts = '- No notes: contacts awesome, notes awesome too later\n- No Android build\n';
+    const state = makeRun('cut-quote', { plan: plan(CASE4, cuts), round2: narrowing(), round1: false, ui: false });
+    const list = buildGate(state, 1);
+    const notes = byClass(list, 'owner_choice').filter(i => i.title.includes('notes are awesome'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.why).toBe('the plan\'s line for it says this version doesn\'t do it yet; the plan cuts it: "No notes: contacts awesome, notes awesome too later"');
+    expect(byClass(list, 'cut').map(i => i.title)).toEqual(['Cut: No Android build']);
+    const page = renderOwnerPage(fs.readFileSync(state.active_plan, 'utf8'), list.owner_words?.quotes, { firstVersion: true }).join('\n');
+    expect(page).toContain('### Your words this plan follows');
+    expect(page.indexOf('### Your words this plan follows')).toBeLessThan(page.indexOf('### Day one'));
+    expect(page).toContain('“contacts are awesome. notes are awesome too.” (not found in your recorded replies) → not in this version yet: a lettered choice below');
+    expect(page).toContain("### What it won't do yet\n\n- No Android build\n");
+    expect(page).not.toContain('- No notes');
+    expect(page).toContain('(gstack-first-use)');
+    expect(renderOwnerPage(fs.readFileSync(state.active_plan, 'utf8'), list.owner_words?.quotes, { firstVersion: false }).join('\n')).not.toContain('(gstack-first-use)');
+  });
+
+  test('a High finding that narrows a quote recommends build over the plan\'s leave-out reason, and only build settles it', () => {
+    const list = buildGate(makeRun('high-narrow', { plan: plan(CASE4), round2: narrowing({ quote: 2 }), round1: false, ui: false }), 1);
+    const notes = byClass(list, 'owner_choice').find(i => i.title.includes('notes are awesome'))!;
+    expect(notes.recommended).toBe('a');
+    expect(notes.recommended_basis).toBe('your own words asked for it, and a High finding says the plan falls short of them');
+    expect(notes.origin!.split('|')[1]!.split('+')).toContain(`${RUN}-ceo-r2-native-1`);
+    expect(notes.origin!.endsWith('|finding')).toBe(true);
+  });
+
+  describe("a ruled-out line beats a reviewer only when the owner's recorded replies hold his ruling (GST-3646)", () => {
+    const RULING = 'never touch my calendar, I mean it';
+    const CASE5 = CASE4 + `\n- The owner, 2026-11-12 09:00Z: "never touch my calendar" → ruled out 2026-11-12: "${RULING}"`;
+    const calendar = (voice: 'native' | 'outside', tagged = true) => row('ceo', voice, { id: `${RUN}-ceo-r2-${voice}-1`, severity: 'High', title: 'Leaving the calendar out does less than the owner asked for', changes: 'scope', resolution: 'add calendar reads', ...(tagged ? { narrows_quote: 3 } : {}) } as Row);
+    const run = (name: string, o: { said?: boolean; native?: FindingRow[]; outside?: FindingRow[]; cuts?: string }) => {
+      const state = makeRun(name, { plan: plan(CASE5, o.cuts), round2: { native: o.native ?? [], outside: o.outside ?? [] }, round1: false, ui: false });
+      if (o.said) fs.writeFileSync(path.join(state.out, 'attempts.jsonl'), JSON.stringify({ ts: '2026-11-12T09:00:12Z', owner_reply: `c3: no. ${RULING}` }) + '\n');
+      return state;
+    };
+    const calendarItems = (list: GateList) => list.items.filter(i => i.title.includes('calendar'));
+
+    test('the parser reads the ruled-out line, and only a recorded reply verifies the ruling', () => {
+      expect(parseOwnerWords(CASE5).quotes[2]!.line).toEqual({ kind: 'ruled_out', date: '2026-11-12', ruling: RULING });
+      expect(ownerContext(run('ruled-ctx', {}), []).ruled).toEqual(new Set());
+      expect(ownerContext(run('ruled-ctx-said', { said: true })).ruled).toEqual(new Set([3]));
+      expect(ownerContext(run('ruled-ctx-other', {}), ['never touch my calendar']).ruled).toEqual(new Set());
+    });
+
+    test('a ruling dated with a time parses; a short ruling, or one that only repeats the quote, never counts as recorded', () => {
+      expect(parseOwnerWords("### Owner's words\n\n- The owner, 2026-11-23 10:04Z: \"add dark mode\" → ruled out 2026-11-24 09:12Z: \"not in the first version\"").quotes[0]).toMatchObject({ text: 'add dark mode', line: { kind: 'ruled_out', date: '2026-11-24 09:12Z', ruling: 'not in the first version' } });
+      const ruledWith = (ruling: string, replies: Array<{ text: string; at?: string }>) => {
+        const state = makeRun(`ruled-floor-${ruling.replace(/\W+/g, '-')}`, { plan: plan(CASE4 + `\n- The owner, 2026-11-12 09:00Z: "never touch my calendar or my reminders" → ruled out 2026-11-12: "${ruling}"`), round2: { native: [], outside: [] }, round1: false, ui: false });
+        return ownerContext(state, replies).ruled;
+      };
+      const at = '2026-11-12T09:00:00Z';
+      expect(ruledWith('no', [{ text: 'c1: no, keep the dark mode', at }])).toEqual(new Set());
+      expect(ruledWith('never touch my calendar', [{ text: 'never touch my calendar or my reminders', at }])).toEqual(new Set());
+      expect(ruledWith('leave my calendar alone', [{ text: 'never touch my calendar or my reminders. actually leave my calendar alone', at }])).toEqual(new Set([3]));
+    });
+
+    test('a ruling is checked against the one reply its citation names; no reply, two replies or another day means he is asked', () => {
+      const ruledCiting = (cite: string, replies: Array<{ text: string; at?: string; id?: string }>) => {
+        const state = makeRun(`ruled-cite-${cite.replace(/\W+/g, '-')}-${replies.length}`, { plan: plan(CASE4 + `\n- The owner, 2026-11-12 09:00Z: "never touch my calendar" → ruled out ${cite}: "${RULING}"`), round2: { native: [], outside: [] }, round1: false, ui: false });
+        return ownerContext(state, replies).ruled;
+      };
+      const said = { text: `c3: no. ${RULING}`, at: '2026-11-12T09:00:12Z', id: 'run-g1-d3' };
+      const other = { text: 'c1: yes, build the contacts', at: '2026-11-12T16:30:00Z', id: 'run-g1-d1' };
+      expect(ruledCiting('2026-11-12', [said])).toEqual(new Set([3]));
+      expect(ruledCiting('2026-11-12', [said, other])).toEqual(new Set());
+      expect(ruledCiting('2026-11-12 09:00Z', [said, other])).toEqual(new Set([3]));
+      expect(ruledCiting('run-g1-d3', [said, other])).toEqual(new Set([3]));
+      expect(ruledCiting('run-g1-d1', [said, other])).toEqual(new Set());
+      expect(ruledCiting('2026-11-13', [said])).toEqual(new Set());
+      expect(ruledCiting('2026-11-12', [{ text: said.text }])).toEqual(new Set());
+      const copies = [{ ...said, id: 'run-g1-p1' }, { ...said, id: 'run-g1-c3' }, { text: said.text, at: '2026-11-12T09:00:12.004Z' }, { text: said.text, at: said.at, id: 'appr-1' }];
+      expect(ruledCiting('2026-11-12', copies)).toEqual(new Set([3]));
+      expect(ruledCiting('2026-11-12 09:00Z', copies)).toEqual(new Set([3]));
+      expect(ruledCiting('2026-11-12', [...copies, other])).toEqual(new Set());
+    });
+
+    test('paired findings that name different quotes each reach their own item', () => {
+      const onDoesIt = row('ceo', 'outside', { id: `${RUN}-ceo-r2-outside-1`, severity: 'High', title: 'Leaving the calendar out does less than the owner asked for', changes: 'scope', resolution: 'add calendar reads', narrows_quote: 1 } as Row);
+      const list = buildGate(run('ruled-twin-apart', { said: true, native: [calendar('native')], outside: [onDoesIt] }), 1);
+      expect(calendarItems(list).filter(i => i.item_class === 'challenge1').map(i => i.origin!.split('|')[1])).toEqual([`${RUN}-ceo-r2-native-1`]);
+      const twoWay = byClass(list, 'owner_choice').find(i => i.title.includes('two-way'))!;
+      expect(twoWay.origin!.split('|')[1]!.split('+')).toEqual(['quote:1', `${RUN}-ceo-r2-outside-1`]);
+      expect(twoWay.recommended).toBe('a');
+    });
+
+    test('keeping a recorded ruling leaves no build task for the fix it turned down; accepting the change keeps the task', () => {
+      for (const chosen of ['a', 'b'] as const) {
+        const state = run(`ruled-task-${chosen}`, { said: true, native: [calendar('native')] });
+        const item = calendarItems(buildGate(state, 1))[0]!;
+        expect(item.origin!.endsWith('|ruling')).toBe(true);
+        writeDecisions(state.out, [{ schema_version: 1, run: RUN, id: `${RUN}-g1-${item.id}`, gate_rev: 1, label: item.id.toUpperCase(), title: item.title, status: 'overridden', chosen, origin: item.origin } as any]);
+        const tasks = buildTasks(state, [calendar('native')]);
+        expect(tasks.map(t => t.findings), chosen).toEqual(chosen === 'a' ? [] : [[`${RUN}-ceo-r2-native-1`]]);
+      }
+    });
+
+    test('a recorded ruling beats a High finding: one item recommending the ruling, never a build-it choice or a proposal', () => {
+      const list = buildGate(run('ruled-said', { said: true, native: [calendar('native')] }), 1);
+      const items = calendarItems(list);
+      expect(items.map(i => [i.item_class, i.kind, i.recommended, i.options[0]!.text, i.options[0]!.changes_plan])).toEqual([['challenge1', 'auto', 'a', 'keep your ruling', false]]);
+      expect(items[0]!.why).toBe(`native says the plan does less than your words “never touch my calendar”, but you ruled it out on 2026-11-12: “${RULING}”`);
+      expect(rec(list)[items[0]!.id]).toBe('a');
+    });
+
+    test('an unrecorded ruling and the High finding are one question, side by side, recommending the ruling', () => {
+      const list = buildGate(run('ruled-unsaid', { native: [calendar('native')] }), 1);
+      const items = calendarItems(list);
+      expect(items.map(i => [i.item_class, i.kind, i.recommended])).toEqual([['owner_choice', 'approval', 'b']]);
+      const item = items[0]!;
+      expect(item.why).toBe(`the plan says you ruled it out on 2026-11-12: “${RULING}”, but no recorded reply of yours says that; a reviewer (native) says the plan narrows it: Leaving the calendar out does less than the owner asked for`);
+      expect(item.options.map(o => [o.text, o.changes_plan])).toEqual([['build it in this version (size not stated)', true], [`leave it out, as your ruling says: “${RULING}”`, false]]);
+      expect(item.recommended_basis).toBe("your ruling as the plan quotes it; it isn't in your recorded replies, so this asks you beside the High finding");
+      expect(item.origin!.split('|')[1]!.split('+')).toEqual(['quote:3', `${RUN}-ceo-r2-native-1`]);
+      expect(item.origin!.endsWith('|finding')).toBe(true);
+      expect(rec(list)[item.id]).toBe('b');
+      const page = renderOwnerPage(fs.readFileSync(path.join(TMP, 'ruled-unsaid', 'plan-active.md'), 'utf8'), list.owner_words?.quotes).join('\n');
+      expect(page).toContain(`→ you ruled it out on 2026-11-12: “${RULING}” (not found in your recorded replies: asked below)`);
+    });
+
+    test('an unrecorded ruling with no finding and no cut still costs one question; a recorded one costs none', () => {
+      expect(calendarItems(buildGate(run('ruled-quiet', {}), 1)).map(i => [i.item_class, i.recommended])).toEqual([['owner_choice', 'b']]);
+      const said = buildGate(run('ruled-quiet-said', { said: true }), 1);
+      expect(calendarItems(said)).toEqual([]);
+      expect(renderOwnerPage(fs.readFileSync(path.join(TMP, 'ruled-quiet-said', 'plan-active.md'), 'utf8'), said.owner_words?.quotes).join('\n')).toContain(`→ you ruled it out on 2026-11-12: “${RULING}”\n`);
+    });
+
+    test('a cut that follows a recorded ruling stays a cut recommending keep; an unrecorded one is asked beside the quote', () => {
+      const cuts = '- It never touches your calendar: never touch my calendar\n- No Android build\n';
+      const said = buildGate(run('ruled-cut-said', { said: true, cuts }), 1);
+      expect(calendarItems(said).map(i => [i.title, i.recommended])).toEqual([['Cut: It never touches your calendar: never touch my calendar', 'a']]);
+      const unsaid = buildGate(run('ruled-cut-unsaid', { cuts }), 1);
+      expect(calendarItems(unsaid).map(i => [i.item_class, i.recommended])).toEqual([['owner_choice', 'b']]);
+      expect(calendarItems(unsaid)[0]!.why).toContain('the plan cuts it: "It never touches your calendar: never touch my calendar"');
+    });
+
+    test.each([['recorded', true], ['unrecorded', false]] as const)('an untagged twin of a finding on a %s ruling joins its item and never becomes a take-the-change proposal', (_, said) => {
+      for (const [tagged, untagged] of [['native', 'outside'], ['outside', 'native']] as const) {
+        const rows = { [tagged]: [calendar(tagged)], [untagged]: [calendar(untagged, false)] } as { native: FindingRow[]; outside: FindingRow[] };
+        const list = buildGate(run(`ruled-twin-${said}-${tagged}`, { said, ...rows }), 1);
+        expect(byClass(list, 'proposal'), `${tagged} tagged`).toEqual([]);
+        const items = calendarItems(list);
+        expect(items.length, `${tagged} tagged`).toBe(1);
+        expect(items[0]!.origin!.split('|')[1]!.split('+').sort(), `${tagged} tagged`).toEqual(said ? [`${RUN}-ceo-r2-native-1`, `${RUN}-ceo-r2-outside-1`] : ['quote:3', `${RUN}-ceo-r2-native-1`, `${RUN}-ceo-r2-outside-1`]);
+        expect(items[0]!.options.find(o => o.key === rec(list)[items[0]!.id])!.changes_plan, `${tagged} tagged`).toBe(false);
+      }
+    });
+  });
+
+  describe("the default reply never changes or overrides an owner line, whatever kind of finding touches it", () => {
+    type Kind = { name: string; native: Row[]; outside?: Row[] };
+    const finding = (voice: 'native' | 'outside', quote: number, severity: FindingRow['severity'] = 'High') =>
+      ({ id: `${RUN}-ceo-r2-${voice}-1`, severity, title: 'Read-only contacts does less than what the owner asked for', changes: 'scope', resolution: 'make contacts read and write', narrows_quote: quote } as Row);
+    const KINDS: Kind[] = [
+      { name: 'narrows a does-it quote', native: [finding('native', 1)] },
+      { name: 'narrows an open choice quote (High)', native: [finding('native', 2)] },
+      { name: 'narrows an open choice quote (Medium)', native: [finding('native', 2, 'Medium')] },
+      { name: 'a paired finding: both on a does-it quote', native: [finding('native', 1)], outside: [finding('outside', 1)] },
+      { name: 'a paired finding: only the native names the does-it quote', native: [finding('native', 1)], outside: [{ ...finding('outside', 1), narrows_quote: undefined }] },
+    ];
+    test.each(KINDS.map(k => [k.name, k] as const))('%s', (_, kind) => {
+      const state = makeRun(`rec-${kind.name.replace(/\W+/g, '-')}`, { plan: plan(CASE4), round2: { native: kind.native.map(r => row('ceo', 'native', r)), outside: (kind.outside ?? []).map(r => row('ceo', 'outside', r)) }, round1: false, ui: false });
+      const list = buildGate(state, 1);
+      const chosen = rec(list);
+      const quotes = parseOwnerWords(CASE4).quotes;
+      for (const r of [...kind.native, ...(kind.outside ?? [])]) {
+        const q = quotes.find(x => x.n === (r.narrows_quote ?? kind.native[0]!.narrows_quote))!;
+        const items = list.items.filter(i => i.title.includes(r.id) || (i.item_class === 'owner_choice' && i.title.includes(q.text)));
+        expect(items.length, `${r.id} reaches the gate`).toBeGreaterThan(0);
+        for (const item of items) {
+          expect(item.item_class, `${r.id}: never a plain proposal`).not.toBe('proposal');
+          expect(item.why ?? '').not.toContain('no quoted owner line says otherwise');
+          const option = item.options.find(o => o.key === (chosen[item.id] ?? item.recommended))!;
+          if (item.item_class === 'owner_choice' && (r.severity === 'High' || r.severity === 'Critical' || q.line?.kind === 'does')) expect([item.id, option.text.startsWith('build it')], `${r.id}: the default builds what was asked`).toEqual([item.id, true]);
+        }
+      }
+    });
+  });
+
+  test('--first-version makes a plan with no Day one section a first version; a plain backend plan stays as it was', () => {
+    const noDay = plan(CASE4).replace(/### Day one[\s\S]*?\n\n### What/, '### What');
+    const flagged = makeRun('fv-flag', { plan: noDay, round2: narrowing(), round1: false, ui: false });
+    (flagged.scope as any).first_version = true;
+    expect(buildGate(flagged, 1).first_version).toBe(true);
+    const plain = buildGate(makeRun('fv-none', { plan: noDay.replace(/ → [^\n]*/g, ''), round2: narrowing(), round1: false, ui: false }), 1);
+    expect(plain.first_version).toBeUndefined();
+    expect(byClass(plain, 'owner_words')).toEqual([]);
+    expect(byClass(plain, 'cuts').map(i => i.title)).toEqual(['2 other cuts: It never writes to your Contacts: writes keep going through the iCloud route; No Android build']);
+  });
+
+  test('--first-version reaches the run scope from the CLI flag and from the plan\'s scope marker', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fv-scope-'));
+    const bare = path.join(dir, 'bare.md'), marked = path.join(dir, 'marked.md');
+    fs.writeFileSync(bare, '# A plan\n\n## Implementation plan\n\n- Edit lib/x.ts\n\n## Review record\n');
+    fs.writeFileSync(marked, '<!-- gstack-autoplan-scope: --first-version -->\n' + fs.readFileSync(bare, 'utf8'));
+    expect(detectScope(bare, dir, { firstVersion: true }).first_version).toBe(true);
+    expect(detectScope(marked, dir, {}).first_version).toBe(true);
+    expect(detectScope(bare, dir, {}).first_version).toBeUndefined();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('the reviewer prompt asks for narrows_quote and the reconciler keeps it', () => {
+    expect(RESULT_FORMAT('eng', SHA, '/x')).toContain('"narrows_quote": <n>');
+    const parsed = parseReviewResult('INPUT: eng ' + SHA + '\n\n```gstack-findings\n{"id":"F1","severity":"High","title":"t","changes":"scope","narrows_quote":2}\n```\n');
+    expect(JSON.stringify(parsed)).toContain('"narrows_quote":2');
   });
 });

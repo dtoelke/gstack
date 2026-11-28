@@ -56,7 +56,7 @@ const CONTRACT: Record<TestValueBarMode, { render: string; required: string[]; a
       'No `tests_rejected` path may remain on disk as a new file', 'dispatch one read-only Agent', 'it uses no generation\n   pass',
       'Regression proof — fails at HEAD: yes · passes at base: yes | unavailable (<reason>) | manual · passes after fix: yes | pending',
       'base control unavailable: collection error', 'N of M regression tests got base control', 'worktree add --quiet --detach',
-      'trap cleanup EXIT INT TERM', 'timeout 30 git -C "$ROOT" fetch', 'within a 3-minute total per /ship run',
+      'trap cleanup EXIT INT TERM', 'timeout 30 git -C "$ROOT" fetch', 'within a 3-minute total per /gstack-ship run',
       "find \"${TMPDIR:-/tmp}\" -maxdepth 1 -name 'gstack-base-control.*'",
       'K = `tests_added.length`', 'R = `tests_rejected.length`', 'E = `tests_extended.length`', 'W = `weak_gaps.length`',
       'The gate only asks; it never hard-fails.', `C) These paths don't need tests — mark as intentionally uncovered. ${SWEEP_POINTER}`,
@@ -171,7 +171,7 @@ describe('ship parent decision rules', () => {
 
   test('the rejection step removes new rejected files and reports tracked ones for a hunk revert', () => {
     const start = shipSection.indexOf('   REJECTED_FILE="$(git rev-parse');
-    const end = shipSection.indexOf('   rm -f "$REJECTED_FILE"\n', start) + '   rm -f "$REJECTED_FILE"\n'.length;
+    const end = shipSection.indexOf('   rm -- "$REJECTED_FILE"\n', start) + '   rm -- "$REJECTED_FILE"\n'.length;
     const block = shipSection.slice(start, end).split('\n').map(line => line.replace(/^ {3}/, '')).join('\n');
     expect(block).toContain('<rejected-file-name>');
     expect(block).toContain('done < "$REJECTED_FILE"');
@@ -243,6 +243,16 @@ describe('template contracts', () => {
     expect(audit).toContain('`SESSION_KIND: spawned` or `headless`, this run is hard report-only');
     expect(audit).toContain('treat every batch as C) stop');
     expect(audit).toContain('A) approve this batch B) skip it C) stop');
+  });
+
+  test('/test-audit sets BRANCH the way the plan writer does before the seed plan lookup (#4216)', () => {
+    for (const file of ['test-audit/SKILL.md.tmpl', 'test-audit/SKILL.md']) {
+      const content = read(file);
+      const assign = content.indexOf('BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH');
+      const lookup = content.indexOf('-"$BRANCH"-eng-review-test-plan-');
+      expect(assign, `${file} must set BRANCH with gstack-slug`).toBeGreaterThan(-1);
+      expect(lookup, `${file} must look up the seed plan by BRANCH`).toBeGreaterThan(assign);
+    }
   });
 
   test('the caller search keeps production resolvers and excludes tests', () => {
