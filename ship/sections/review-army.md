@@ -23,6 +23,10 @@ Finish the complete review and QA before applying any fix in Step 9.4.
 `Pre-Landing Review: replaced by the recorded owner approval (<bytes> bytes, over the review ceiling)`
 and `Gate edits: UNAVAILABLE — pre-landing review replaced by the owner approval`; run no plan,
 reader, gate scan, QA, log row, stub or repeat decision; continue at Step 10.
+A driven run (`ship/DRIVER.md`) keeps the flag's path under the record's **Decisions** for a `--resume`, runs
+`oversize` before the pass, and after `REVIEW_OVERSIZE_APPROVED:` skips Phase 4's review, Step 11 and Phase 5's
+verify and review read; Phase 8's receipt write takes `--oversize-approval <file>` in place of the summary,
+`--review-loop`, `--review-targeted` and `--review-exclude`.
 
 **Review plan.** Pass 1 runs `~/.claude/skills/gstack/bin/gstack-review-plan
 --base <base>`, plus `--depth-floor <d>` on every plan run when the /ship prompt

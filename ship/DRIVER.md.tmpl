@@ -71,12 +71,6 @@ Never read TODOS.md or the full diff into the parent. A `PERSIST:` hint never re
 
 ## 3. Audits and review: Steps 7, 8, 9, 9.1, 9.2, 9.2.1
 
-With `--oversize-approval <file>` (saved in the record, so a `--resume` keeps it), the program runs
-`gstack-review-dispatch oversize --base <base> --oversize-approval <file>` before the pass. `REVIEW_OVERSIZE_APPROVED:`
-takes Step 9's oversize route (`sections/review-army.md`): no pass, no Phase 4 review or Step 11 reader, no Phase 5
-`verify` or `gstack-review-read`; the tree it saves is the reviewed tree, and Phase 8's write drops the summary,
-`--review-loop`, `--review-targeted` and `--review-exclude` for `--oversize-approval <file>`.
-
 One program: the audit readers `READER:` names (Step 7 from `sections/test-coverage.md`, Step 8 from
 `sections/plan-completion.md`, each run as written; Step 7 may write tests, so it settles first), 9.2.1's Reads only and the pass
 (above): Steps 9-9.2 from `sections/review-army.md` as written. `Coverage:` and Step 8's line come from `--audit` when no
