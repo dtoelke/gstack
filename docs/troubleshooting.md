@@ -4890,7 +4890,7 @@ renamed JS, TS, Python, Dart or bats test that nothing remaining imports prints
 that still name it, and a deleted test runs its owning suite or says
 `coverage removed: <file> has no remaining test`. These are still this error:
 a removed test that remaining code imports or that a file with no test still
-names, a deleted or renamed Go or Ruby test, a deleted test whose merge-base
+names, a removed test that a symlink the branch keeps still points at, a deleted or renamed Go or Ruby test, a deleted test whose merge-base
 text cannot be read (a symlink, invalid UTF-8, over 1 MiB), any other removed
 path (a renamed source file's old name included), and a modified file whose
 only test the branch deleted. `--explain` prints the reason as `<path>:
@@ -5018,6 +5018,21 @@ needs a larger `--stall-timeout`; `0` disables the stall kill and leaves only
 `--timeout`. The `--remote` gate never stalls: it is bounded by `--timeout`
 (else `timeout_s`), so a gate that waits on CI needs a timeout long enough for
 the CI run.
+
+<a id="pregate-time-limit-hit"></a>
+### `PREGATE: time limit hit`
+
+**Meaning.** `gstack-ship-preflight` or `gstack-ship-release` (`finish`,
+`accept` or `push`) stopped the `gstack-pregate` run it started because the
+whole run passed the step's budget: `--step-timeout`, else `step_timeout_s` in
+the base branch's `.gstack/pregate.json`, else 3600 s. The line names which
+of the three applied. There is no verdict: the tests neither passed nor failed.
+
+**Fix.** Let CI's full run carry the long lanes (map them in
+`ship_lanes_from`, push, `gstack-ci-carry wait --base <base>`, then rerun the
+command), or rerun with a larger `--step-timeout <s>`, or land a larger
+`step_timeout_s` on the base branch for every run. See
+[the step budget](pregate.md#step-timeout).
 
 <a id="pregate-receipt-invalid"></a>
 ### `PREGATE_RECEIPT_INVALID`
@@ -8742,7 +8757,7 @@ These codes come from `bin/gstack-plain-title`, which /gstack-ship, gstack-post 
 <a id="plain-body-refused"></a>
 ### `PLAIN_BODY: PLAIN_BODY_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The PR body, folded the way gstack-post posts it, breaks the plain shape (docs/writing-prs.md). `visible-lines`: more than three lines or 600 characters show before the first fold. `unfolded`: text sits outside a fold between the first fold and the Agent notes section. `term`: a listed word appears above the Agent notes section (code spans, code blocks, links and quotes are skipped). `receipt-placement`: the /gstack-ship receipt sits outside the Agent notes section, or text follows that section. gstack-post exits 4 and posts nothing, and the Plain title CI check fails, in a repository with `.gstack/plain-titles.json` and for a PR created on or after its `body_since` date; everywhere else, and for comments, these are warnings. **Fix.** Rewrite the body file the way the line says: up to three plain lines first, every other section under a `## ` heading (gstack-post folds it; `gstack-post fold --body-file F` shows the result without posting), and records in the Agent notes section. Then post it again; an edited body reruns the CI check.
+**Meaning.** The PR body, folded the way gstack-post posts it, breaks the plain shape (docs/writing-prs.md). `visible-lines`: more than three lines or 600 characters show before the first fold. `unfolded`: text sits outside a fold between the first fold and the Agent notes section, or a `## ` heading is left open that `unfolded_headings` in `.gstack/plain-titles.json` does not list (a `<!-- gstack-post: keep-unfolded -->` line keeps a section open only where there is no such file). `term`: a listed word appears above the Agent notes section (code spans, code blocks, links and quotes are skipped). `receipt-placement`: the /gstack-ship receipt sits outside the Agent notes section, or text follows that section. gstack-post exits 4 and posts nothing, and the Plain title CI check fails, in a repository with `.gstack/plain-titles.json` and for a PR created on or after its `body_since` date; everywhere else, and for comments, these are warnings. **Fix.** Rewrite the body file the way the line says: up to three plain lines first, every other section under a `## ` heading (gstack-post folds it; `gstack-post fold --body-file F` shows the result without posting), and records in the Agent notes section. A section another check needs open goes in `unfolded_headings` (docs/writing-prs.md#sections-kept-open). Then post it again; an edited body reruns the CI check.
 
 <a id="plain-changelog-refused"></a>
 ### `PLAIN_TITLE: PLAIN_CHANGELOG_REFUSED <kind> "<match>" — …`
