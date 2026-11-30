@@ -5072,9 +5072,16 @@ with no run profile refuses with this code too, reading `REUSE: refused
 reason=<code> — …`: `run_ref_invalid` (not an Actions run URL or id on this
 repository), `api_error` (gh could not read the run), `workflow_mismatch` (a
 run of another workflow), `run_in_progress` (still queued or running) or
-`run_not_success` (it failed, was cancelled or timed out). Each prints a fix
-line; after the last three, clear again with a finished green run of the
-lane's own workflow ([run evidence](pregate.md#run-evidence)). For a lane whose
+`run_not_success` (it failed, was cancelled or timed out), `head_mismatch` (it
+ran at a commit other than pregate.json's head), `tree_mismatch` (that head's
+tree is not pregate.json's tree), `job_missing` (the lane's job is not in the
+run), `job_not_success` (the lane's job or one of its matrix cells failed, was
+cancelled or timed out) or `job_skipped` (the lane's job was skipped, and no
+base run profile's gate verifiably decided that skip; GST-4324), or `run_changed`
+(a new attempt of the run started while it was being read). Each prints a
+fix line; clear again with a finished green run of the lane's own workflow at
+pregate.json's head in which the lane's job ran
+([run evidence](pregate.md#run-evidence)). For a lane whose
 workflow runs only through `workflow_call`, a run of a workflow whose job says
 `uses: ./.github/workflows/<lane's>.yml` counts as a run of the lane (GST-971);
 it refuses `caller_job_skipped` when its `<calling job> / <lane job>` job did not succeed,
@@ -7629,6 +7636,20 @@ records `approval.status: unavailable` and prints `approval=unchecked`.
 
 **Fix.** `git fetch origin <base>` and rerun. The working-tree copy is never
 used.
+
+<a id="approval-diff-unreadable"></a>
+### `APPROVAL_DIFF_UNREADABLE`
+
+**Meaning.** The base resolved and its approval classes were read, but the
+branch's own diff could not be: `git diff` failed, git's per-file line counts
+hold an entry that is not one file's count, the counts and the changed-file
+list disagree on a file, or the added lines gstack parsed for a file disagree
+with git's count for that file. Nothing was checked, so `check` exits 3 and
+`gstack-ship-receipt write` writes no receipt. The line names the file, and
+both counts when they disagree.
+
+**Fix.** Rerun once on the same head. If the same line comes back, report it as
+a gstack bug with that line. Fetching the base does not help.
 
 <a id="state-matrix-incomplete"></a>
 ### `STATE_MATRIX_INCOMPLETE`
