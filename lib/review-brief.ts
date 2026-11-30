@@ -148,16 +148,18 @@ export function renderBrief(role: BriefRole, slots: Slots, t: SectionTexts): str
 }
 
 /**
- * A slice reader's role text (lib/review-slices.ts): every git diff command reads only the slice's paths, and a closing
- * paragraph says which slice this is. A command the rewrite cannot reach (a section that changed) fails the render.
+ * A slice reader's role text (lib/review-slices.ts): every git diff command reads only the slice's paths, through the
+ * slice's attributes file (`slice_git`, the `git -c core.attributesFile=<file>` prefix), and a closing paragraph says which
+ * slice this is. A command the rewrite cannot reach (a section that changed) fails the render.
  */
 function withSlice(role: BriefRole, text: string, slots: Slots): string {
-  const items = need(slots, 'slice_items'), tests = need(slots, 'slice_tests');
+  const items = need(slots, 'slice_items'), tests = need(slots, 'slice_tests'), git = slots.slice_git ?? 'git';
   const [index, total] = need(slots, 'slice').split('/');
   const out = text.split('"$DIFF_BASE" -- . ').join(`"$DIFF_BASE" -- ${items} `)
     .split(`"$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*'`).join(`"$DIFF_BASE" -- ${tests}`)
-    .split('"$DIFF_BASE"`').join(`"$DIFF_BASE" -- ${items}\``);
-  const commands = [...out.matchAll(/git diff\b[^`]*/g)].map(m => m[0]);
+    .split('"$DIFF_BASE"`').join(`"$DIFF_BASE" -- ${items}\``)
+    .split('git diff').join(`${git} diff`);
+  const commands = out.split(`${git} diff`).slice(1).map(c => `${git} diff${c.split('`')[0]}`);
   const loose = commands.filter(c => !c.includes(` -- ${items}`) && !c.includes(` -- ${tests}`));
   if (!commands.length || loose.length) throw new BriefError(`${role} slice ${index}/${total}: a git diff command in the brief does not read the slice's paths (${JSON.stringify((loose[0] ?? 'none').slice(0, 120))}); update withSlice in lib/review-brief.ts`);
   return `${out}\n\nThis review is slice ${index} of ${total}. The branch's diff is over the review ceiling, so ${total} readers review it in parts that share no file: every git diff command in this brief reads only this slice's ${need(slots, 'slice_files')} files (${need(slots, 'slice_bytes')} bytes), and the other slices' readers review the rest. Review this slice in full. Read any file in the checkout for context, but report only on changes in this slice.`;

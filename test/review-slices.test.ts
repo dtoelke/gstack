@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { REVIEW_DIFF_MAX_BYTES, type DiffUnit } from '../lib/review-exclude';
+import { KEEP_ARG_MAX_BYTES, REVIEW_DIFF_MAX_BYTES, type DiffUnit } from '../lib/review-exclude';
 import { SLICE_CAP, planSlices } from '../lib/review-slices';
 import type { Manifest } from '../lib/review-pass';
 import { quarantinedIds, readLedger } from '../lib/review-ledger';
@@ -80,10 +80,12 @@ const runPassBin = (repo: FixtureRepo, extra: string[] = []) => {
   return { r, out, file, m: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest : null };
 };
 const mergeBase = (repo: FixtureRepo) => repo.git('merge-base', 'origin/main', 'HEAD');
+/** A brief's git diff command, a slice's (`git -c 'core.attributesFile=<file>' diff`) included. */
+const GIT_DIFF = "git (?:-c '[^']*' )?diff";
 /** What every git diff command in a brief shows, as NUL-separated --name-only paths run in the fixture. */
 function briefNames(repo: FixtureRepo, brief: string, mb: string): string[][] {
-  return [...brief.matchAll(/`((?:DIFF_BASE=[0-9a-f]+ && )?git diff [^`]*)`/g)].map(m => {
-    const cmd = m[1]!.replace(/^DIFF_BASE=[0-9a-f]+ && /, '').replace(/^git diff( --stat| --name-status)?/, 'git diff --name-only -z --no-renames');
+  return [...brief.matchAll(new RegExp(`\`((?:DIFF_BASE=[0-9a-f]+ && )?${GIT_DIFF} [^\`]*)\``, 'g'))].map(m => {
+    const cmd = m[1]!.replace(/^DIFF_BASE=[0-9a-f]+ && /, '').replace(new RegExp(`^(${GIT_DIFF})( --stat| --name-status)?`), '$1 --name-only -z --no-renames');
     const r = spawnSync('bash', ['-c', cmd], { cwd: repo.work, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...repo.env, DIFF_BASE: mb } });
     expect({ cmd, status: r.status, err: r.stderr }).toMatchObject({ status: 0 });
     return r.stdout.split('\0').filter(Boolean);
@@ -142,10 +144,50 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     expect(v.out).toContain('VERIFY: clean briefs=3 outputs=3');
   }, 300_000);
 
+  // Value: protects=a restructure whose cross-directory renames leave a slice's paths far past one command's argument bytes
+  //   is still reviewed in slices, each brief command short and reading only its slice; fails_when=pass refuses with
+  //   slices=args=, a brief command carries the slice's paths, or verify does not replay coverage; why_new=a restructure that
+  //   renames ~1,800 files across directories stopped at REVIEW_DIFF_TOO_LARGE (slice 1 needed 97,653 argument bytes);
+  //   seam=gstack-review-dispatch pass, the rendered briefs run by git, verify
+  test.skipIf(!POSIX)('cross-directory renames past the argument limit: slices read through their attributes files and verify clean', () => {
+    const n = 30;
+    const name = (i: number, j: number) => `module_${String(i).padStart(2, '0')}_${String(j).padStart(2, '0')}_with_a_longer_file_name.ts`;
+    const from = (i: number, j: number) => `x/source_directory_${String(i).padStart(2, '0')}/${name(i, j)}`;
+    const to = (i: number, j: number) => `y/target_directory_${String(j).padStart(2, '0')}/${name(i, j)}`;
+    const body = (i: number, j: number) => src(`m${i}_${j}`, 3).split('\n');
+    const pairs = Array.from({ length: n * n }, (_, k) => [Math.floor(k / n), k % n] as const);
+    const base = Object.fromEntries(pairs.map(([i, j]) => [from(i, j), body(i, j).join('\n')]));
+    const head = Object.fromEntries(pairs.flatMap(([i, j]) => [[from(i, j), null], [to(i, j), body(i, j).map((l, k) => (k % 3 ? l : `${l} // moved`)).join('\n')]]));
+    const repo = fixture(head, base);
+    const mb = mergeBase(repo);
+    expect(repo.git('diff', '--name-status', '-M', mb).split('\n').filter(l => l.startsWith('R')).length).toBe(n * n);
+    const { r, m } = runPassBin(repo);
+    expect({ status: r.status, err: r.err }).toEqual({ status: EXIT.ok, err: '' });
+    const sliced = m!.readers.filter(x => x.slice && x.state === 'rendered');
+    expect(sliced.length).toBeGreaterThan(1);
+    const literalBytes = (paths: string[]) => paths.reduce((b, p) => b + Buffer.byteLength(`':(top,literal)${p}' `), 0);
+    const seen = new Map<string, string>();
+    let widest = 0;
+    for (const x of sliced) {
+      const brief = fs.readFileSync(x.file!, 'utf8');
+      for (const c of brief.matchAll(new RegExp(`${GIT_DIFF} [^\`]*`, 'g'))) expect(Buffer.byteLength(c[0])).toBeLessThan(1_000);
+      const names = [...new Set(briefNames(repo, brief, mb).flat())];
+      widest = Math.max(widest, literalBytes(names));
+      for (const p of names) { expect(seen.get(p)).toBeUndefined(); seen.set(p, x.reader); }
+      expect(x.slice!.bytes).toBeLessThanOrEqual(REVIEW_DIFF_MAX_BYTES);
+    }
+    expect(widest).toBeGreaterThan(KEEP_ARG_MAX_BYTES);
+    expect([...seen.keys()].sort()).toEqual(fullNames(repo, mb));
+    collectAll(repo, m!);
+    const v = verifyOut(repo, m!);
+    expect(v.out).toMatch(new RegExp(`^SLICE specialist-batched MATCH slices=${sliced.length} files=${2 * n * n} `, 'm'));
+    expect(v.out).toContain('VERIFY: clean');
+  }, 600_000);
+
   // Value: protects=verify refuses a slice set that is incomplete or no longer partitions the reader's files; fails_when=a missing,
   //   uncollected, overlapping or dropping slice set verifies clean; why_new=GST-4019 zero-drop check; seam=verify on the ledger
   //   and git at the reviewed tree; no_claim=what a reader did with its brief
-  test.skipIf(!POSIX)('verify refuses a missing slice, an uncollected slice, an overlap and a dropped file', () => {
+  test.skipIf(!POSIX)('verify refuses a missing slice, an uncollected slice, an overlap, a dropped file and a rewritten attributes file', () => {
     const repo = three();
     const { m } = runPassBin(repo);
     const ledger = fs.readFileSync(m!.ledger, 'utf8');
@@ -163,8 +205,7 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     expect(v.out).toMatch(/^SLICE specialist-batched MISSING slices=3 missing=2\/3$/m);
     expect(v.out).toContain('VERIFY: dirty');
     fs.writeFileSync(m!.ledger, done);
-    const alpha = m!.readers.find(x => x.reader === 'specialist-batched#1/3')!.slice!.exclude.slice(3);
-    editRenders(m!, 'specialist-batched#2/3', e => ({ ...e, slice: { ...e.slice, exclude: `${e.slice.exclude} ${alpha}` } }));
+    editRenders(m!, 'specialist-batched#2/3', e => ({ ...e, slice: { ...e.slice, exclude: `${e.slice.exclude} ':(top,literal)alpha'` } }));
     v = verifyOut(repo, m!);
     expect(v.out).toMatch(/^SLICE specialist-batched CHANGED slices=3 .*overlaps=1 /m);
     expect(v.out).toContain('VERIFY: dirty');
@@ -172,6 +213,12 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     editRenders(m!, 'specialist-batched#3/3', e => ({ ...e, slice: { ...e.slice, exclude: "-- ':(top,literal)gamma/m0.ts'" } }));
     v = verifyOut(repo, m!);
     expect(v.out).toMatch(/^SLICE specialist-batched CHANGED slices=3 .*dropped=5 paths=/m);
+    expect(v.out).toContain('VERIFY: dirty');
+    fs.writeFileSync(m!.ledger, done);
+    const attributes = m!.readers.find(x => x.reader === 'specialist-batched#3/3')!.slice!.attributes;
+    fs.appendFileSync(attributes, '"/alpha/m0.ts" -diff\n');
+    v = verifyOut(repo, m!);
+    expect(v.out).toMatch(/^SLICE specialist-batched CHANGED slices=3 .*slice=3 attributes_changed/m);
     expect(v.out).toContain('VERIFY: dirty');
   }, 300_000);
 
@@ -428,9 +475,9 @@ describe.skipIf(!POSIX)('slice readers in the fetch quarantine and the native te
     const summarized: string[] = [];
     for (const x of native) {
       const brief = fs.readFileSync(x.file!, 'utf8');
-      const stat = [...brief.matchAll(/`(git diff --stat [^`]*)`/g)].map(c => c[1]!);
+      const stat = [...brief.matchAll(new RegExp(`\`(${GIT_DIFF} --stat [^\`]*)\``, 'g'))].map(c => c[1]!);
       expect(stat.length).toBe(1);
-      const own = new Set(briefNames(repo, brief.replace(/`git diff --stat [^`]*`/, ''), mb).flat());
+      const own = new Set(briefNames(repo, brief.replace(new RegExp(`\`${GIT_DIFF} --stat [^\`]*\``), ''), mb).flat());
       const names = briefNames(repo, `\`${stat[0]}\``, mb).flat();
       for (const n of names) { expect(own.has(n)).toBe(true); expect(n).toMatch(/test|fixture|\.spec\./); expect(n.startsWith('results/')).toBe(false); }
       summarized.push(...names);

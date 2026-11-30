@@ -317,23 +317,23 @@ const mergeBaseWith = (base: string) => [`origin/${base}`, base].map(ref => git(
 const readerLine = (m: Manifest, r: PassReader) => `READER: ${r.reader} stage=${r.stage} state=${r.state} title="${r.title}"${r.sha256 ? ` sha256=${r.sha256} bytes=${r.bytes} chunks=${r.chunks}` : ''}${r.path ? ` path=${r.path}` : ''}`;
 /** Each selection is read once per process: the ceiling check and the outside voice's embedded diff share it. */
 const selections = new Map<string, ReaderDiff>();
-const selectionOf = (base: string, exclude: string | undefined, keep: readonly string[] = [], excerpt: readonly string[] = []) => {
-  const key = JSON.stringify([base, exclude ?? '', keep, excerpt]);
-  if (!selections.has(key)) selections.set(key, readSelection(checkoutRoot(), base, parseTail(exclude), keep, excerpt));
+const selectionOf = (base: string, exclude: string | undefined, keep: readonly string[] = [], excerpt: readonly string[] = [], attributes?: string) => {
+  const key = JSON.stringify([base, exclude ?? '', keep, excerpt, attributes ?? '']);
+  if (!selections.has(key)) selections.set(key, readSelection(checkoutRoot(), base, parseTail(exclude), keep, excerpt, undefined, undefined, attributes));
   return selections.get(key)!;
 };
-const branchDiff = (base: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => {
-  const d = selectionOf(base, r?.exclude, r?.keep, r?.excerpt);
+const branchDiff = (base: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'> & Partial<Pick<PassReader, 'slice'>>) => {
+  const d = selectionOf(base, r?.exclude, r?.keep, r?.excerpt, r?.slice?.attributes);
   if (!d.ok) throw new BriefError(`git diff ${base} failed`);
   return d.text;
 };
 
 /** The ceiling over every reader about to render: the first one over or unreadable stops the step before it writes anything else. */
-function ceiling(context: string, base: string, outDir: string, readers: ReadonlyArray<Pick<PassReader, 'reader' | 'role' | 'exclude' | 'keep' | 'excerpt' | 'diff_base' | 'prompt_file'> & { diff_base?: string }>, diffBase: string, known: PlanExclude | undefined): { exit: number; line: string } | null {
+function ceiling(context: string, base: string, outDir: string, readers: ReadonlyArray<Pick<PassReader, 'reader' | 'role' | 'exclude' | 'keep' | 'excerpt' | 'diff_base' | 'prompt_file' | 'slice'> & { diff_base?: string }>, diffBase: string, known: PlanExclude | undefined): { exit: number; line: string } | null {
   for (const r of readers) {
     if (r.prompt_file) continue;
     const at = r.diff_base ?? diffBase;
-    const d = selectionOf(at, r.exclude, r.keep, r.excerpt);
+    const d = selectionOf(at, r.exclude, r.keep, r.excerpt, r.slice?.attributes);
     if (!d.ok) return { exit: EXIT.fail, line: unreadableLine(context, r.reader, d, at, base, outDir) };
     if (d.bytes > REVIEW_DIFF_MAX_BYTES && r.role !== 'outside-voice') return { exit: EXIT.refused, line: tooLargeLine(context, r.reader, d, ceilingContext(process.cwd(), base, known), unsliced(context, d)).line };
   }
@@ -352,7 +352,8 @@ function unsliced(context: string, d: Extract<ReaderDiff, { ok: true }>): SliceN
 /**
  * Each reader over the review ceiling becomes slice readers R#1/k..R#k/k in place (lib/review-slices.ts), before the ceiling
  * check; one that cannot be sliced stops the pass with REVIEW_DIFF_TOO_LARGE and the reason. The outside voice keeps its own
- * cut diff and a fix-check reads named hunks, so neither is sliced; a reader at or under the ceiling is untouched.
+ * cut diff and a fix-check reads named hunks, so neither is sliced; a reader at or under the ceiling is untouched. Each
+ * slice's attributes file goes to <out>/slices; pass removes what it created there when it refuses.
  */
 function sliceManifest(context: string, base: string, m: Manifest, known: PlanExclude | undefined): { exit: number; line: string } | null {
   const readers: PassReader[] = [];
@@ -361,7 +362,7 @@ function sliceManifest(context: string, base: string, m: Manifest, known: PlanEx
     const d = r.prompt_file || r.role === 'outside-voice' || r.role === 'fix-check' ? null : selectionOf(at, r.exclude, r.keep, r.excerpt);
     if (!d?.ok || d.bytes <= REVIEW_DIFF_MAX_BYTES) { readers.push(r); continue; }
     const plan = planSlices(d.units ?? []);
-    const s = plan.ok ? sliceSelection(checkoutRoot(), at, r, plan.slices) : null;
+    const s = plan.ok ? sliceSelection(checkoutRoot(), at, r, plan.slices, path.join(m.out, 'slices')) : null;
     if (!s?.ok) return { exit: EXIT.refused, line: tooLargeLine(context, r.reader, d, ceilingContext(process.cwd(), base, known), plan.ok ? (s as Extract<typeof s, { ok: false }>).note : planNote(plan as Extract<typeof plan, { ok: false }>)).line };
     for (const x of s.slices) {
       const { keep: _k, excerpt: _x, ...rest } = r;
@@ -391,9 +392,9 @@ function slicesMoved(readers: readonly PassReader[]): string | null {
 function settleExcerpts(m: Manifest): void {
   for (const r of m.readers) settleExcerpt(r, r.diff_base ?? m.diff_base, path.join(m.out, 'briefs'));
 }
-function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'excerpt' | 'excerpt_file'>, diffBase: string, dir: string): void {
+function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'excerpt' | 'excerpt_file'> & Partial<Pick<PassReader, 'slice'>>, diffBase: string, dir: string): void {
   if (!r.excerpt?.length) return;
-  const d = selectionOf(diffBase, r.exclude, r.keep, r.excerpt);
+  const d = selectionOf(diffBase, r.exclude, r.keep, r.excerpt, r.slice?.attributes);
   if (!d.ok) throw new BriefError(`git diff ${diffBase} failed for ${r.reader}'s excerpt`);
   const whole = r.excerpt.filter(s => d.whole?.includes(s));
   if (whole.length) r.keep = [...(r.keep ?? []), ...whole];
@@ -497,8 +498,12 @@ function pass(): number {
     voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices') });
+  const slicesDir = path.join(m.out, 'slices'), fresh = [m.out, slicesDir].find(d => !fs.existsSync(d));
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
-  if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
+  if (over) {
+    if (fresh) fs.rmSync(fresh, { recursive: true, force: true });
+    process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit;
+  }
   fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
   settleExcerpts(m);
   const t = sectionTexts(ROOT);

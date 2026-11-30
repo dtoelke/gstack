@@ -651,9 +651,10 @@ function excerptOf(out: string, specs: readonly string[]): { text: string; whole
  * directory. The kept and excerpt files are read in git calls of at most KEEP_ARG_MAX_BYTES of pathspecs each, so however many
  * there are no command passes Windows' limit. `excerpt` files (ActiveExclusion.excerpt) are read with `git diff --text` and count as their secret-line
  * excerpt, appended to `text` and returned as `excerpt`; a file the excerpt could not be built for counts whole, its
- * section joins `text` and its item is listed in `whole` for the caller's keep command.
+ * section joins `text` and its item is listed in `whole` for the caller's keep command. A slice reader's `attributes` file
+ * (lib/review-slices.ts) is every call's `core.attributesFile`, as in the commands its brief runs.
  */
-export function readSelection(root: string, diffBase: string, pathspecs: readonly string[], keep: readonly string[] = [], excerpt: readonly string[] = [], timeoutMs = REVIEW_DIFF_TIMEOUT_MS, head?: string): ReaderDiff {
+export function readSelection(root: string, diffBase: string, pathspecs: readonly string[], keep: readonly string[] = [], excerpt: readonly string[] = [], timeoutMs = REVIEW_DIFF_TIMEOUT_MS, head?: string, attributes?: string): ReaderDiff {
   let text = '';
   let raw = '';
   let full = false;
@@ -663,7 +664,7 @@ export function readSelection(root: string, diffBase: string, pathspecs: readonl
     ...argChunks(excerpt, size).map(c => [c, textFlags] as [readonly string[], string[]])];
   for (const [specs, flags] of reads) {
     const tail = specs.length ? (specs[0] === '--' ? specs : ['--', ...specs]) : [];
-    const r = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', ...flags, diffBase, ...(head ? [head] : []), ...tail], { cwd: root, encoding: 'utf8', timeout: timeoutMs, maxBuffer: MAX_BUFFER });
+    const r = spawnSync('git', ['-c', 'core.quotePath=false', ...(attributes ? ['-c', `core.attributesFile=${attributes}`] : []), 'diff', '--no-color', '--no-ext-diff', ...flags, diffBase, ...(head ? [head] : []), ...tail], { cwd: root, encoding: 'utf8', timeout: timeoutMs, maxBuffer: MAX_BUFFER });
     const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOBUFS') { text += raw + (r.stdout ?? ''); full = true; break; }
     if (code === 'ETIMEDOUT' || (r.signal && r.status === null)) return { ok: false, reason: 'timeout', exit: null, stderr: r.stderr ?? '', timeoutMs };

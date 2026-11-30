@@ -775,20 +775,30 @@ reviews it in slices instead of cutting it (`lib/review-slices.ts`):
    subfolders and files in sorted path order. Both sides of a rename stay in one
    slice, and so does a file beside the folder that replaces it.
 2. **Each slice is a reader.** Reader `R` becomes `R#1/k` … `R#k/k` in the manifest.
-   Every `git diff` command in a slice's brief names that slice's paths as
-   `:(top,literal)` items next to the reader's exclude items (a folder whose every
-   file is in the slice is named once), kept files under the base policy's patterns
-   come back through the slice's own keep command, and the brief says it is slice
-   `i` of `k`. A native reader's fixture summary lists only that slice's test,
-   fixture and spec files. Collect and sent take `--slice i/k`.
-3. **Coverage is checked twice.** Before anything is written, pass asks git for each
-   slice's file list and refuses unless the lists share no file, together equal the
-   reader's whole kept-file list, and each slice's diff is at or under the ceiling.
-   The manifest and each slice's ledger render record the sha256 of the kept-file
-   list and of the slice's list. `verify` recomputes them with git at the reviewed
-   tree and prints one `SLICE <reader>` row: `MATCH` only when every slice 1..k was
-   rendered from one plan on one tree and collected, no two slices share a file and
-   no kept file is in no slice. `MISSING`, `NOT_COLLECTED`, `MIXED`, `CHANGED`,
+   Pass writes each slice an attributes file under `<out>/slices/`, named by its
+   sha256, that sets the attribute `gstack-slice-<id>` on every one of the slice's
+   paths (one anchored, escaped line per path). Every `git diff` command in a
+   slice's brief runs as `git -c 'core.attributesFile=<file>' diff` and names
+   `:(top,attr:gstack-slice-<id>)` next to the reader's exclude items, so a command
+   stays a few hundred bytes however many paths the slice holds: a restructure that
+   renames ~1,800 files across directories, whose renamed paths leave almost no
+   whole folder to name, slices like any other diff. The file starts with the
+   attributes the reader's own `git diff` would read (`core.attributesFile`, else
+   `$XDG_CONFIG_HOME/git/attributes`), so the slice's diff renders as the unsliced one
+   would. Kept files under the base policy's patterns come back through the slice's
+   own keep command, and the brief says it is slice `i` of `k`. A native reader's
+   fixture summary lists only that slice's test, fixture and spec files. Collect
+   and sent take `--slice i/k`.
+3. **Coverage is checked twice.** Before the manifest is written, pass asks git,
+   through each slice's attributes file, for each slice's file list and refuses
+   unless the lists share no file, together equal the reader's whole kept-file list,
+   and each slice's diff is at or under the ceiling; a refused pass removes the
+   attributes files it wrote. The manifest and each slice's ledger render record
+   the sha256 of the kept-file list, of the slice's list and of its attributes
+   file. `verify` recomputes them with git at the reviewed tree and prints one
+   `SLICE <reader>` row: `MATCH` only when every slice 1..k was rendered from one
+   plan on one tree and collected, each attributes file is unchanged, no two slices
+   share a file and no kept file is in no slice. `MISSING`, `NOT_COLLECTED`, `MIXED`, `CHANGED`,
    `OVERLAP`, `DROPPED`, `OVER` or `UNREADABLE` makes it `VERIFY: dirty`, so the
    pass binds no review row and no receipt. A `stage` whose tree moved after pass
    planned the slices refuses before rendering them.
@@ -798,9 +808,10 @@ reviews it in slices instead of cutting it (`lib/review-slices.ts`):
    findings are collected under each slice's key and judged together.
 
 What still stops with `REVIEW_DIFF_TOO_LARGE`: one file (one diff section) over
-2,000,000 bytes by itself (`slices=refused(file=…)` names it), a diff that needs
-more than 8 slices (`slices=refused(needs=N cap=8)`), and a slice whose paths
-would take more than the 24,000 argument bytes one command may carry. A standalone
+2,000,000 bytes by itself (`slices=refused(file=…)` names it) and a diff that
+needs more than 8 slices (`slices=refused(needs=N cap=8)`). A slice's commands
+carry none of its paths, so the 24,000 argument bytes one command may carry never
+limit slicing. A standalone
 `render` never slices; its refusal says how many slices the pass would use. The
 outside voice is not sliced: it keeps its single embedded diff, cut at the ceiling
 with the files it left out named in its brief. A reader at or under the ceiling is

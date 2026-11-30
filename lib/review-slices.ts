@@ -8,17 +8,24 @@
  * (a file that replaces a folder of the same name). One section over the ceiling, or a plan that needs more than
  * SLICE_CAP slices, still stops with REVIEW_DIFF_TOO_LARGE.
  *
- * Each slice is a manifest reader R#i/k whose main diff command names its paths as `:(top,literal)` items (a directory
- * whose every main-command path is in the slice is named once) beside the reader's own exclude items, and whose keep and
- * excerpt lists are the reader's, cut to the slice. sliceSelection checks the plan with git before anything is written:
- * the slices' file lists are pairwise disjoint, their union is the reader's kept-file list, and each slice's diff is at or
- * under the ceiling. The manifest and every slice's ledger render record the sha256 of the kept-file list and of the
- * slice's own list; verifySlices recomputes all of it at the reviewed tree and refuses a missing, uncollected, overlapping,
- * dropping or oversized slice. A sliced reader stays one reviewer: one plan entry, one review-log row, one R51 round.
+ * Each slice is a manifest reader R#i/k whose diff commands select its paths by a git attribute: the slice's attributes
+ * file (written once under the pass directory, named by its sha256) sets `gstack-slice-<id>` on each of the slice's paths,
+ * every command runs as `git -c core.attributesFile=<file> diff`, and its main command names `:(top,attr:gstack-slice-<id>)`
+ * beside the reader's own exclude items. However many paths a slice holds, even when renames across directories leave
+ * few whole folders to name, its commands stay a few hundred bytes. The keep and excerpt lists are the reader's, cut to the
+ * slice. sliceSelection checks the plan with git, through those attributes files, before the manifest is written: the
+ * slices' file lists are pairwise disjoint, their union is the reader's kept-file list, and each slice's diff is at or
+ * under the ceiling. The manifest and every slice's ledger render record the sha256 of the kept-file list, of the slice's
+ * own list and of its attributes file; verifySlices recomputes all of it at the reviewed tree and refuses a missing,
+ * uncollected, overlapping, dropping, oversized or rewritten slice. A sliced reader stays one reviewer: one plan entry,
+ * one review-log row, one R51 round.
  */
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
-import { KEEP_ARG_MAX_BYTES, REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_TIMEOUT_MS, argChunks, parseTail, readSelection, type DiffUnit, type SliceNote } from './review-exclude';
+import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_TIMEOUT_MS, argChunks, parseTail, readSelection, type DiffUnit, type SliceNote } from './review-exclude';
 import type { LedgerEvent, VerifyRow } from './review-ledger';
 
 /** The most slices one reader is split into. */
@@ -87,10 +94,12 @@ export function planSlices(units: readonly DiffUnit[], max = REVIEW_DIFF_MAX_BYT
   return slices.length > cap ? { ok: false, reason: 'cap', needed: slices.length, cap } : { ok: true, slices };
 }
 
-/** A slice reader's manifest entry: its command tail, keep and excerpt lists, and the hashes verify recomputes. */
+/** A slice reader's manifest entry: its command tail, keep and excerpt lists, attributes file, and the hashes verify recomputes. */
 export interface Slice {
   index: number; total: number; of: string; diff_base: string;
   exclude: string; keep: string[]; excerpt: string[]; items: string; tests: string;
+  /** The attributes file every one of the slice's git commands reads (`git -c core.attributesFile=<file>`), and its sha256. */
+  attributes: string; attributes_sha256: string;
   files: number; files_sha256: string; kept: number; kept_sha256: string; bytes: number;
   /** The reader's whole selection the slices partition. */
   base: { exclude?: string; keep?: string[]; excerpt?: string[] };
@@ -98,27 +107,38 @@ export interface Slice {
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const LITERAL = ':(top,literal)';
-const literal = (p: string) => `${LITERAL}${p}`;
-const SUMMARY = ['test', 'fixture', '.spec.'];
-/** The native summary's '*test*' '*fixture*' '*.spec.*' inside one slice: an item whose path already matches, else the patterns under it. */
-const summaryItems = (positives: readonly string[]) => positives.flatMap(p => {
-  const q = p.slice(LITERAL.length);
-  return SUMMARY.some(w => q.includes(w)) ? [p] : SUMMARY.map(w => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/*' + w + '*');
-});
 const isExclude = (s: string) => /^:(?:\([^)]*\bexclude\b[^)]*\)|[!^])/.test(s);
 export const listSha = (names: readonly string[]) => createHash('sha256').update(names.join('\0')).digest('hex');
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+/** The git config a selection's commands run under: its slice's attributes file, when it has one. */
+const attrConfig = (attributes: string | undefined) => (attributes ? ['-c', `core.attributesFile=${attributes}`] : []);
+/** The command prefix a slice brief's git diff commands start with. */
+export const sliceGit = (s: Pick<Slice, 'attributes'>) => `git -c ${shellQuote(`core.attributesFile=${s.attributes}`)}`;
+/** One gitattributes line giving exactly `p` the attribute: anchored at the top, glob characters escaped, C-quoted. */
+const attrLine = (p: string, attr: string) => `"/${p.replace(/[*?[\\]/g, '\\$&').replace(/[\\"\x00-\x1f\x7f]/g, c => (c === '\\' ? '\\\\' : c === '"' ? '\\"' : '\\' + c.charCodeAt(0).toString(8).padStart(3, '0')))}" ${attr}`;
+
+/**
+ * The attributes the reader's own commands see without a slice (`core.attributesFile`, else git's default
+ * `$XDG_CONFIG_HOME/git/attributes`): a slice's file starts with them, so naming it changes which files a command reads
+ * and nothing about how their diff renders.
+ */
+function userAttributes(root: string): string {
+  const r = spawnSync('git', ['config', '--path', '--get', 'core.attributesFile'], { cwd: root, encoding: 'utf8', timeout: 30_000 });
+  const file = r.status === 0 && r.stdout.trim() ? r.stdout.trim() : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'git', 'attributes');
+  try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
+}
 
 /**
  * The paths one selection shows, with renames split (`--no-renames`), so both sides of a rename count wherever they are
  * read: its main command, then its keep and excerpt lists in argument chunks, as readSelection reads them.
  */
-export function selectionNames(root: string, base: string, head: string | undefined, sel: { exclude?: string; keep?: readonly string[]; excerpt?: readonly string[] }): { ok: true; names: string[] } | { ok: false; err: string } {
+export function selectionNames(root: string, base: string, head: string | undefined, sel: { exclude?: string; keep?: readonly string[]; excerpt?: readonly string[]; attributes?: string }): { ok: true; names: string[] } | { ok: false; err: string } {
   const size = (s: string) => Buffer.byteLength(shellQuote(s)) + 1;
   const main = parseTail(sel.exclude);
   const reads: string[][] = [main.length ? (main[0] === '--' ? main : ['--', ...main]) : [], ...[...argChunks(sel.keep ?? [], size), ...argChunks(sel.excerpt ?? [], size)].map(c => ['--', ...c])];
   const names = new Set<string>();
   for (const tail of reads) {
-    const r = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', base, ...(head ? [head] : []), ...tail], { cwd: root, encoding: 'utf8', timeout: REVIEW_DIFF_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
+    const r = spawnSync('git', ['-c', 'core.quotePath=false', ...attrConfig(sel.attributes), 'diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', base, ...(head ? [head] : []), ...tail], { cwd: root, encoding: 'utf8', timeout: REVIEW_DIFF_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
     if (r.status !== 0) return { ok: false, err: (r.stderr || String(r.error ?? r.signal ?? 'git failed')).trim().slice(0, 300) };
     for (const n of (r.stdout ?? '').split('\0')) if (n) names.add(n);
   }
@@ -130,45 +150,44 @@ const fail = (field: string, lead: string) => ({ ok: false as const, note: { fie
 const sample = (paths: readonly string[]) => paths.slice(0, 5).map(p => JSON.stringify(p)).join(',') + (paths.length > 5 ? `,+${paths.length - 5}` : '');
 
 /**
- * The slice readers for one planned reader: each slice's command tail (a directory whose every main-command path is in the
- * slice is named once), its keep and excerpt lists, and the coverage git confirms before anything is written.
+ * The slice readers for one planned reader: each slice's attributes file (written to `dir`), command tail, keep and excerpt
+ * lists, and the coverage git confirms before the manifest is written. The attribute marks every path of the slice, so the
+ * native summary's '*test*' '*fixture*' '*.spec.*' read through it are exactly the slice's share of the unsliced summary.
  */
-export function sliceSelection(root: string, at: string, r: Reader, plan: Array<{ paths: string[] }>, max = REVIEW_DIFF_MAX_BYTES): { ok: true; slices: Slice[] } | { ok: false; note: SliceNote } {
+export function sliceSelection(root: string, at: string, r: Reader, plan: Array<{ paths: string[] }>, dir: string, max = REVIEW_DIFF_MAX_BYTES): { ok: true; slices: Slice[] } | { ok: false; note: SliceNote } {
   const tail = parseTail(r.exclude);
   const strip = (list: readonly string[] | undefined) => (list ?? []).map(s => (s.startsWith(LITERAL) ? s.slice(LITERAL.length) : null));
-  const keepPaths = strip(r.keep), excerptPaths = strip(r.excerpt);
-  if ((tail.length && !(tail[0] === '--' && tail[1] === '.' && tail.slice(2).every(isExclude))) || keepPaths.includes(null) || excerptPaths.includes(null)) {
+  if ((tail.length && !(tail[0] === '--' && tail[1] === '.' && tail.slice(2).every(isExclude))) || strip(r.keep).includes(null) || strip(r.excerpt).includes(null)) {
     return fail('shape', `this reader's pathspecs are not one \`.\` with exclude items and literal keep files, so gstack cannot cut them into slices`);
   }
   const excl = tail.slice(2);
-  const K = new Set(keepPaths as string[]), X = new Set(excerptPaths as string[]);
-  const main = plan.map(s => s.paths.filter(p => !K.has(p) && !X.has(p)));
-  const owner = new Map<string, Set<number>>();
-  main.forEach((ps, i) => { for (const p of ps) { const segs = p.split('/'); for (let n = 1; n <= segs.length; n++) { const q = segs.slice(0, n).join('/'); (owner.get(q) ?? owner.set(q, new Set()).get(q)!).add(i); } } });
   const full = selectionNames(root, at, undefined, r);
   if (!full.ok) return fail('unreadable', `git could not list this reader's files (${JSON.stringify(full.err)})`);
+  const user = userAttributes(root);
   const slices: Slice[] = [];
   const seen = new Map<string, number>();
   for (const [i, s] of plan.entries()) {
-    const items = new Set<string>();
-    for (const p of main[i]!) { const segs = p.split('/'); for (let n = 1; n <= segs.length; n++) { const q = segs.slice(0, n).join('/'); if (owner.get(q)!.size === 1) { items.add(q); break; } } }
-    const keep = (r.keep ?? []).filter(k => s.paths.includes(k.slice(LITERAL.length)));
-    const excerpt = (r.excerpt ?? []).filter(k => s.paths.includes(k.slice(LITERAL.length)));
-    const positives = items.size ? [...items].sort().map(literal) : [...keep, ...excerpt];
-    if (!positives.length || (!items.size && !excl.length)) return fail('shape', `slice ${i + 1} has no path its main command can name`);
-    const tests = summaryItems(positives);
-    const args = Math.max(...[positives, tests].map(l => l.reduce((n, p) => n + Buffer.byteLength(shellQuote(p)) + 1, 0)));
-    if (args > KEEP_ARG_MAX_BYTES) return fail(`args=${i + 1}:${args}`, `slice ${i + 1}'s paths take ${args} argument bytes, more than the ${KEEP_ARG_MAX_BYTES} one reader command may carry`);
-    const exclude = `-- ${[...positives, ...excl].map(shellQuote).join(' ')}`;
-    const names = selectionNames(root, at, undefined, { exclude, keep, excerpt });
+    const own = new Set(s.paths);
+    const keep = (r.keep ?? []).filter(k => own.has(k.slice(LITERAL.length)));
+    const excerpt = (r.excerpt ?? []).filter(k => own.has(k.slice(LITERAL.length)));
+    const attr = `gstack-slice-${listSha(s.paths).slice(0, 16)}`;
+    const text = `${user}${user && !user.endsWith('\n') ? '\n' : ''}${s.paths.map(p => attrLine(p, attr)).join('\n')}\n`;
+    const attributes_sha256 = sha256(text);
+    const attributes = path.join(dir, `${attributes_sha256.slice(0, 16)}.gitattributes`);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(attributes, text, { mode: 0o600 });
+    const items = `:(top,attr:${attr})`;
+    const exclude = `-- ${[items, ...excl].map(shellQuote).join(' ')}`;
+    const names = selectionNames(root, at, undefined, { exclude, keep, excerpt, attributes });
     if (!names.ok) return fail('unreadable', `git could not list slice ${i + 1}'s files (${JSON.stringify(names.err)})`);
     const twice = names.names.filter(n => seen.has(n));
     if (twice.length) return fail(`overlap=${i + 1}`, `slice ${i + 1} would read files slice ${seen.get(twice[0]!)! + 1} reads (${sample(twice)})`);
     for (const n of names.names) seen.set(n, i);
-    const d = readSelection(root, at, parseTail(exclude), keep, excerpt);
+    const d = readSelection(root, at, parseTail(exclude), keep, excerpt, REVIEW_DIFF_TIMEOUT_MS, undefined, attributes);
     if (!d.ok) return fail('unreadable', `git could not read slice ${i + 1}'s diff`);
     if (d.bytes > max) return fail(`over=${i + 1}:${d.bytes}`, `slice ${i + 1} reads ${d.bytes} bytes, over the ceiling`);
-    slices.push({ index: i + 1, total: plan.length, of: r.reader, diff_base: at, exclude, keep, excerpt, items: positives.map(shellQuote).join(' '), tests: tests.map(shellQuote).join(' '),
+    slices.push({ index: i + 1, total: plan.length, of: r.reader, diff_base: at, exclude, keep, excerpt, items: shellQuote(items),
+      tests: ['*test*', '*fixture*', '*.spec.*'].map(g => shellQuote(items + g)).join(' '), attributes, attributes_sha256,
       files: names.names.length, files_sha256: listSha(names.names), kept: full.names.length, kept_sha256: listSha(full.names), bytes: d.bytes,
       base: { ...(r.exclude ? { exclude: r.exclude } : {}), ...(r.keep?.length ? { keep: [...r.keep] } : {}), ...(r.excerpt?.length ? { excerpt: [...r.excerpt] } : {}) } });
   }
@@ -194,8 +213,9 @@ export function sliceMembers(events: readonly LedgerEvent[], render: LedgerEvent
 
 /**
  * One SLICE row per reader whose newest render was a slice: MATCH only when every slice 1..k was rendered from one plan on
- * one tree and collected, and git at that tree gives each slice the file list its render recorded, the lists share no file,
- * their union is the reader's whole kept-file list and no slice's diff is over the ceiling.
+ * one tree and collected, each slice's attributes file is the one its render recorded, git at that tree gives each slice the
+ * file list its render recorded, the lists share no file, their union is the reader's whole kept-file list and no slice's
+ * diff is over the ceiling.
  */
 export function verifySlices(events: readonly LedgerEvent[], rows: readonly VerifyRow[], max = REVIEW_DIFF_MAX_BYTES): VerifyRow[] {
   const renders = events.filter(e => e.event === 'rendered');
@@ -223,13 +243,19 @@ export function verifySlices(events: readonly LedgerEvent[], rows: readonly Veri
     const seen = new Map<string, number>();
     for (const e of members) {
       const m = sliceOf(e!)!;
+      if (m.attributes) {
+        let text: string | null = null;
+        try { text = fs.readFileSync(m.attributes, 'utf8'); } catch { /* reported below */ }
+        if (text === null) flag('UNREADABLE', `slice=${m.index} attributes_unreadable=${JSON.stringify(m.attributes)}`);
+        else if (sha256(text) !== m.attributes_sha256) flag('CHANGED', `slice=${m.index} attributes_changed`);
+      }
       const names = selectionNames(root, m.diff_base, tree, m);
       if (!names.ok) { flag('UNREADABLE', `slice=${m.index} err=${JSON.stringify(names.err)}`); continue; }
       if (listSha(names.names) !== m.files_sha256) flag('CHANGED', `slice=${m.index} files_changed=${names.names.length}/${m.files}`);
       const twice = names.names.filter(n => seen.has(n));
       if (twice.length) flag('OVERLAP', `slice=${m.index} overlaps=${seen.get(twice[0]!)} paths=${sample(twice)}`);
       for (const n of names.names) seen.set(n, m.index);
-      const d = readSelection(root, m.diff_base, parseTail(m.exclude), m.keep, m.excerpt, REVIEW_DIFF_TIMEOUT_MS, tree);
+      const d = readSelection(root, m.diff_base, parseTail(m.exclude), m.keep, m.excerpt, REVIEW_DIFF_TIMEOUT_MS, tree, m.attributes);
       if (!d.ok) flag('UNREADABLE', `slice=${m.index} diff_unreadable`);
       else if (d.bytes > max) flag('OVER', `slice=${m.index} bytes=${d.bytes} max=${max}`);
     }

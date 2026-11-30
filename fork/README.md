@@ -20,6 +20,13 @@ never carries a local edit.
     that includes it; the `vitest_scripts` config key limits which scripts'
     configs run; a nested package.json that declares no runner defers to the
     next package.json up.
+- **Review slices by attribute** (`lib/review-slices.ts`, `lib/review-brief.ts`,
+  `lib/review-pass.ts`, `lib/review-exclude.ts`, `bin/gstack-review-dispatch`,
+  `docs/review-policy.md#review-ceiling`, `test/review-slices.test.ts`): a slice
+  reader's commands select its paths through a per-slice attributes file
+  (`git -c core.attributesFile=<file> diff -- ':(top,attr:gstack-slice-<id>)'`)
+  instead of naming them, so a diff whose renames cross directories is sliced
+  instead of refused for a command over 24,000 argument bytes.
 - **Fork wiring** (`bin/gstack-update-check`, `fork/`): the version check
   reads this fork instead of upstream, and merges upstream into the fork
   first.
