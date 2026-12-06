@@ -171,12 +171,12 @@ Chromium can launch, so on an install where the best-effort Chromium step
 was skipped (`GSTACK_SKIP_PLAYWRIGHT=1`) or failed, these gates run and fail
 at browser launch instead of skipping. Fix the bootstrap (or move the binary
 aside) before running them locally; CI always installs Chromium first.
-`test/dom-dump-hygiene.test.ts` is the one free-suite case on the same leg: it
-runs `lib/dom-dump.js` (the rendered-DOM dump `/design-review` hands the design
-detector) inside a real Chromium page through the built browse binary, so it
-self-skips when the binary is absent and, because a cold Chromium launch is
-load-sensitive on a busy dev box, runs only in CI or on explicit opt-in
-(`GSTACK_DOM_DUMP_HYGIENE=1`).
+`test/dom-dump-hygiene.test.ts` is the free-suite case that exercises
+`lib/dom-dump.js` (the rendered-DOM dump `/design-review` hands the design
+detector) inside a real Chromium page, driven directly through Playwright
+rather than the browse daemon so sharded runs don't starve on daemon startup.
+It runs on POSIX whenever Playwright's Chromium binary (or `GSTACK_CHROMIUM_PATH`)
+is present on disk, and self-skips on Windows or when Chromium is not installed.
 
 **Free suite (`bun run test:free`).** `scripts/test-free-shards.ts` runs N
 concurrent shard processes (serial within each) with strict-output
@@ -199,8 +199,8 @@ one duration-packed `--ci-plan`, 10 ordinary `--ci-run` shards plus a separate
 exclusive-fixture shard, and a `--ci-verify` aggregate. CI shards still run on
 independent machines without ordering unrelated jobs. Three workflow-level
 constants in `free-tests.yml` set that size for every event: `FREE_SUITE_RUNNER`
-(`ubicloud-standard-8`), `FREE_SUITE_SHARDS` (`'10'`) and `FREE_SUITE_JOBS`
-(`'4'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
+(`ubuntu-24.04`), `FREE_SUITE_SHARDS` (`'10'`) and `FREE_SUITE_JOBS`
+(`'3'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
 side), which `free-plan` resolves into the shards' runner, shard count and plan.
 GSTA-203 first chose 10 × `ubicloud-standard-8` at k = 4 by a 3-run A/B against
 20 × `ubicloud-standard-4` at k = 1 (the PR that set them has the table). GST-3303
@@ -211,8 +211,11 @@ the 2026-11-23 weekly CI audit (a sample of 100 Free Tests runs from that week):
 on 16 cores, shard jobs took 2.6 min p50 against 4.4 on 8 cores, but a whole run
 only went from 6.2 to 5.8 min p50, because the macOS jobs and the final aggregate
 job set the finish, while a run's Ubicloud cost went from $0.23 to $0.31 p50.
+In December 2026, `Free Tests` moved to GitHub-hosted `ubuntu-24.04` (4 vCPU,
+16 GB RAM, free for public repositories) at 10 shards and k = 3 to stay inside
+the 20-job public concurrency cap while removing per-PR runner spend.
 A `workflow_dispatch` run may
-override them with `free_runner` (`ubicloud-standard-2`, `-4`, `-8` or `-16`),
+override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
 `free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments only;
 its job summary says so, and it is never cited as a PR or train Free Tests result.
 Each `free-suite` job's GitHub timeout comes from the plan, not a fixed number
@@ -434,7 +437,7 @@ archaeology.
 **Eval verdict policy** (`EVAL_POLICY` version 2 in
 `test/helpers/periodic-exclude-data.ts`; version 1 pre-registered 2026-09-29,
 version 2 approved 2026-10-04 with the decision memo in
-[test-audit-2026-10.md](test-audit-2026-10.md)). Paid evals
+[archive/test-audit-2026-10.md](archive/test-audit-2026-10.md)). Paid evals
 never retry, except the gate's one [flaky rerun](#flaky-reruns). Each live case has exactly one kind in `E2E_KINDS`
 (`test/helpers/touchfiles-data.ts`; `test/eval-kinds.test.ts` enforces coverage),
 and the kind fixes its trials before the run:
@@ -655,7 +658,7 @@ The highest-precedence cause with evidence wins:
 
 A detector, harness or product fault is a human diagnosis, never a cause.
 Readers before this field accept the new records (a frozen v1 reader runs over
-them in `test/eval-store.test.ts`); an unknown cause from a newer gstack is
+them in `test/helpers/eval-store.test.ts`); an unknown cause from a newer gstack is
 rejected with `unknown failure_cause "<x>" (written by a newer gstack; update
 this checkout to read it)`.
 
@@ -1023,8 +1026,12 @@ in the CI lane's environment. It needs `UBICLOUD_API_KEY` (a project token from
 the Ubicloud console) plus `bash`, `curl`, `python3`, `ssh`, `ssh-keygen`, and
 `tar` locally.
 
-`scripts/ubicloud/ubi-runner.sh` creates the VM (`UBI_SIZE`, default
-`standard-16`; `UBI_LOCATION`, default `eu-central-h1`) and streams the
+`scripts/ubicloud/test-free.sh` invokes `scripts/ubicloud/ubi-runner.sh` with
+`-s "${UBI_SIZE:-standard-16}"` (16 vCPU by default for the full free suite;
+override with `UBI_SIZE`), while bare `scripts/ubicloud/ubi-runner.sh` creates
+`standard-4` (4 vCPU) VMs by default (`UBI_LOCATION`, default `eu-central-h1`;
+pass `-s standard-16/30/60` only when extra CPU or RAM is needed). The runner
+streams the
 checkout to it: tracked files, untracked files that are not ignored, and
 `.git`, so uncommitted edits are tested. It then runs
 `scripts/ubicloud/setup-free-suite.sh`, which mirrors the `free-suite` CI job
@@ -1058,10 +1065,11 @@ destroy, so a killed runner leaves a name to clean up. `run` and `verify` end
 with `UBICLOUD: left=<0|1|unknown> owner=<o> vm=<name> others=<n>`, checked
 against the project's VM list after teardown; anything but `left=0` turns a
 passing command into exit 1. pregate-remote.sh reads that line from the file
-named by `UBI_LEFT_FILE`, never from the command's output. No owner-age sweep runs by default (the TTL reaper
-below covers this owner's expired VMs); set
-`UBI_GC_HOURS` to a positive number (or run `gc HOURS`; `gc 0` is a no-op) to
-sweep only this owner's VMs older than that. For other commands, use the runner
+named by `UBI_LEFT_FILE`, never from the command's output. An owner-age sweep defaults to 4 hours (`UBI_GC_HOURS=4`; set `0` to disable
+while keeping the TTL reaper below, or run `gc [HOURS]`; `gc 0` is a no-op),
+destroying only this owner's TTL-less or expired VMs older than that on every
+`up` (sparing VMs still inside their declared `-t<hours>` TTL plus the
+ten-minute grace; skipped when `UBI_REAP=0`). For other commands, use the runner
 directly: `scripts/ubicloud/ubi-runner.sh run --setup <script> -- '<command>'`,
 or its `up` / `ssh` / `sync` / `pull` / `down` steps (`--help` lists them).
 
@@ -1101,6 +1109,32 @@ line grants it (`--pass NAME`, or all of them with `--trust-config`); `--pass`
 never forwards `UBICLOUD_*`. All of this is pinned offline in
 `test/ubicloud-runner*.test.ts` against a fake API and a fake `ssh`, including
 a fixture whose fake API creates, so `run` and `verify` execute end to end.
+
+`sweep [--apply] [--keep-file PATH]` is the one command that destroys other
+owners' VMs, for a host's hourly scheduled job; gstack ships no scheduler. It
+takes every `ubirun-<owner>-<epoch>-<suffix>-t<hours>` name, whatever the owner,
+whose effective TTL ended more than the reaper's ten-minute grace ago — capping
+unkept `-t<hours>` TTLs at `UBI_SWEEP_MAX_TTL_HOURS` (default 24; set `0` to
+disable) so VMs running past 24 hours require a keep-file entry with a future
+`until` — and prints one
+`UBI_SWEEP: candidate <location>/<name> owner=<o> ttl_ended_min=<m>` line each.
+Without `--apply`, or with `UBI_REAP=0`, it destroys nothing. With `--apply` it
+destroys each candidate through `down` in a subshell (`UBI_SWEEP: destroyed` or
+`failed`), so one failure never stops the rest, then prints
+`UBI_SWEEP_SUMMARY: candidates=<n> destroyed=<n> failed=<n> kept=<n>` and exits 1
+when any destroy failed; a rerun finds only what is still listed. A VM with no
+TTL, an untagged `ubirun-<epoch>-*` name and a name outside the prefix are never
+candidates. A keep-file line `<vm name or prefix> [until=<YYYY-MM-DD>]
+[reason=<text>]` (blank and `#` lines skipped) spares matching VMs through the
+end of that UTC day (`UBI_SWEEP: kept`); a past or missing `until` spares
+nothing and is logged. It fails closed before any API call on a keep-file that
+is missing, unreadable or has a line of any other shape, `until=` after
+`reason=` included (`UBI_SWEEP_KEEP_INVALID`), and before any destroy on a VM
+list that fails, has an unreadable line or was cut off mid-transfer
+(`UBI_SWEEP_LIST_FAILED`): `cli` reads a transfer curl did not finish as no
+answer, even after a 200 status line. An owner whose VM was swept settles its
+stale record as gone: `down` exits 0, `attach` says the VM no longer exists,
+and a rerun of the same command starts a fresh VM.
 
 `run` and `verify` start their setup, command and tier phases detached on the
 VM (output, leader pid and exit status in `~/.ubirun-<phase>.*`) and key each
@@ -1146,7 +1180,7 @@ machine swap, in this order:
 
 ## Mutation report
 
-A weekly, report-only trial of mutation testing. It checks whether gstack's tests reject plausible wrong code in the files agents change most. `.github/workflows/mutation-report.yml` runs every Saturday at 06:00 UTC, or on demand through workflow_dispatch, on `ubicloud-standard-16`. It is not a required check, never runs on pull requests, and never blocks a merge; the stable release cut sets its check runs aside too ([releases.md](releases.md#what-a-release-is)). Before the report starts, the workflow restores the tracked files the free-suite setup rebuilt (the committed `lib/diagram-render/dist` bundle differs by machine), because the script refuses a dirty checkout and names the edited files when it does.
+A weekly, report-only trial of mutation testing. It checks whether gstack's tests reject plausible wrong code in the files agents change most. `.github/workflows/mutation-report.yml` runs every Saturday at 06:00 UTC, or on demand through workflow_dispatch, on `ubicloud-standard-16`. It is not a required check, never runs on pull requests, and never blocks a merge; the stable release cut sets its check runs aside too ([crew/docs/release-cut.md](../crew/docs/release-cut.md#what-a-release-is)). Before the report starts, the workflow restores the tracked files the free-suite setup rebuilt (the committed `lib/diagram-render/dist` bundle differs by machine), because the script refuses a dirty checkout and names the edited files when it does.
 
 `scripts/mutation-report.ts` does the work:
 
@@ -1657,14 +1691,13 @@ refresh to a maintainer.
   allowlist file counts as the first allowlist. Fix a failure by splitting the
   file, then rerun `bun run test:ubicloud --record-durations`.
 - `free-durations-record.yml` (Mondays 04:00 UTC, before test-health, and on
-  dispatch) records the Linux seed on `ubicloud-standard-8` with
+  dispatch) records the Linux seed on `ubuntu-24.04` with
   `scripts/ubicloud/setup-free-suite.sh` and the Windows seed through
   `windows-free-tests.yml`'s `record_durations` path, at two workers
   (`GSTACK_FREE_JOBS=2`, 60-minute job): at four, files that pass nightly failed
-  under the load and the recording outran its old 30-minute job. The recorder stays on
-  `ubicloud-standard-8` while the free-suite shards run on `FREE_SUITE_RUNNER`
-  (`ubicloud-standard-8` at k = 4, the same two vCPUs per sub-shard); both are
-  Ubicloud standard runners. When either recording adds
+  under the load and the recording outran its old 30-minute job. The Linux
+  recorder runs on the same `ubuntu-24.04` image as `FREE_SUITE_RUNNER` (with a
+  75-minute timeout on 4 vCPUs). When either recording adds
   or drops a test file, it force-updates the `bot/free-duration-seeds` branch,
   opens or refreshes one seed PR whose body states the ratchet result, and
   dispatches Free Tests, Windows Smoke and Quality gate on it. Those
@@ -2167,6 +2200,10 @@ checks. Logic in `checkLoop` and `checkQuickLook` (`lib/eval-plan-checks.ts`):
 | `## Held-out exposure` has a `grader:` line: how a grader that runs git in the agent's repo treats that repo as hostile, or `none` when no grader runs git there (a plan frozen before 2026-11-23 keeps its rules) | `PREREG_INCOMPLETE` |
 | With `per-arm: yes`, `judge --check` needs an `arm` on every label row, rows naming only arms in `## Arms` and covering every one, and the bar met on each arm's labels (`JUDGE_ARM:` lines) | `EVAL_JUDGE_UNCHECKED` |
 | A quick look (`kind: quick look`; `question:`, `decision:`, `stop:`, `cap:` of $100 or less) publishes no number | `results --check`: `EVAL_QUICK_LOOK_NO_NUMBER` |
+| A quick look names its exits before it starts: `proceed:`, `revise:` and `kill:`, what each verdict does; a `verdict:` line, once written, is `PROCEED`, `REVISE` or `KILL` | `PREREG_INCOMPLETE` |
+| A quick look that iterates on a skill (`loop: yes`) has `tasks-from:`, a Stage-0 result file whose `baseline_pct` is below 75, run inside the quick look's own cap | `PREREG_INCOMPLETE` |
+| `## Stage 0` when `paid:` is $500 or more: `spent:` below $25, `activation:` at least 50% (tasks that used the part under test without being told to), `baseline:` below 75% (the arm without the change), `tasks:`, and `run:`, a JSON file beside the plan (`spent_usd`, `activation_pct`, `baseline_pct`, `tasks`) that `prereg --check` reads and matches against the section | `EVAL_STAGE0_UNPROVEN` |
+| `labels-by: panel <provider/model>, ...` (a code judge only, with the same anchors as a single labeller): every label and anchor row carries `"votes": {"<model>": "<label>"}` from every panel model; each provider family carries 1.0 vote, split evenly among its models (for example, two Google models split 1.0 at 0.5 each), with common provider aliases normalized (such as `mistral/` and `mistralai/`, and `particle-1` mapped to `deepseek`), opaque router-prefixed ids without a recognizable lab (such as `openrouter/auto`) refused, and duplicate routed aliases of the same model (such as `openrouter/gemini-4-neon` beside `google/gemini-4-neon`) refused so they cannot distort weights; only the judge's own family is left out (not the arms under test, unlike a single third-family labeller), and at least three distinct provider families (at least 3.0 total family weight) must remain — seat a fourth independent provider family (such as `xai/grok-4.7`, `deepseek/deepseek-v4-pro`, or `meta/muse-spark-1.3`) at weight 1.0 whenever excluding the judge's family leaves fewer than three families; a row's label is the one with a strict majority of the family weight, else "can't tell"; can't-tell rows leave the kappa pairs, at most 15% of rows (and, with `per-arm: yes`, of each arm's rows) may be can't tell (`JUDGE_PANEL:` prints the dropped fraction), and the usable rows still meet the label count; plans frozen before 2026-12-01 keep the earlier 2-family minimum and 20% cap; panel models face the model-generation check as readers | `EVAL_JUDGE_UNCHECKED`; the results say "judge checked against a model panel (<models>), one vote per provider family, not against people" (`EVAL_REPORT_THIRD_MODEL_UNNAMED`) |
 
 Why: of $28,836 spent on our last 30 evals, 23.7% settled nothing, and most of
 that leaked through arms and judges that broke rather than through too many
@@ -2181,13 +2218,27 @@ enough to matter takes one planned look. One look at half the units under
 O'Brien-Fleming bounds stops for effect at |z| 2.80 or more and passes at the end
 at |z| 1.98 or more.
 
+Stage 0 exists because a counted run cannot move when agents never reach for
+the skill under test or the arm without it already passes nearly every task,
+and a sub-$25 smoke check shows both before a $500+ counted run pays for them.
+A quick look's three exits are written first so its result ends in an action
+instead of a second look. A panel gives each provider family one vote and
+requires at least three families after excluding the judge (seating a fourth
+independent family when needed) so two models from one lab cannot outvote
+another lab and a two-family panel cannot collapse into 1.0-vs-1.0 ties; the
+15% can't-tell cap keeps a judge from passing on easy rows alone.
+
 How we'll know it worked: cost per decision (paid plus meter spend divided by the
 ship-or-kill calls settled) is recounted over evals preregistered under these
 checks on Monday 2026-12-07, against $1,922 per decision and 23.7% settling
 nothing. That count reads each plan's `ledger:` file.
 
 A `frozen: YYYY-MM-DD` line before 2026-11-21 keeps the rules it was frozen
-under: the PREREG line shows `loop_checks=exempt`. Frozen plans also keep the
+under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
+2026-12-01 keeps the prior 2-family panel minimum and 20% can't-tell cap. A
+`frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
+`stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
+line gets the full checks. Frozen plans also keep the
 models they named; new plans name `gpt-6.2-sol`.
 
 ## Frontier models under test

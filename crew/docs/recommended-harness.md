@@ -234,18 +234,18 @@ one place, and run it once by hand before enabling it.
 `.github/workflows/weekly-release.yml` ("Stable release") runs
 `crew/scripts/release-cut.ts --daily` every day at 14:00 UTC: a regular cut on Monday
 and Thursday, an important change's cut after 24 hours and a forced cut when
-`stable` is a week old ([the daily check](../../docs/releases.md#the-daily-check)). It never
+`stable` is a week old ([the daily check](release-cut.md#the-daily-check)). It never
 moves `stable` more than once in 72 hours otherwise, except for a verified
 security or regression fix (`--security` or `--regression`, with `--ref`): it takes the newest green commit on main's first-parent history
 (its required check succeeded, the backstop check succeeded, every check run
 completed and none failed, no active freeze), tags it `v<VERSION>`, publishes a
 GitHub Release whose notes list every change in the CHANGELOG versions since
 the previous release, one line each with the pull request that made it
-([release notes](../../docs/releases.md#release-notes)), and fast-forwards `stable`. New installs and team-mode installs
+([release notes](release-cut.md#release-notes)), and fast-forwards `stable`. New installs and team-mode installs
 follow `stable`; `gstack-config set update_channel main` follows every merge. A
 hotfix is `--ref <sha on main>`, held by the same floor. Details, the floor's
 refusal codes and the "nothing green in the window" failure mode:
-[docs/releases.md](../../docs/releases.md). A repository adopting this
+[crew/docs/release-cut.md](release-cut.md) (update channels live in [docs/releases.md](../../docs/releases.md)). A repository adopting this
 copies the workflow, sets its required check and backstop check names
 (`REQUIRED_CHECK`, `BACKSTOP_CHECK`), and keeps the CHANGELOG headline
 convention ([docs/CHANGELOG_STYLE.md](../../docs/CHANGELOG_STYLE.md)).
@@ -268,7 +268,7 @@ line whose input could not be read says `unavailable (<reason>)` rather than 0.
 gstack-factory-scorecard --repo owner/name --since-days 7 \
   [--crew login,login] [--gate-workflow evals.yml] [--free-workflow free-tests.yml] \
   [--train-prefix train/] [--ready-marker 'READY #\d+|SHIP_RECEIPT:'] [--pass-marker '"passes": (\d+)|passes=(\d+)'] \
-  [--pass-cap 2] [--out-dir .context/factory-scorecard] [--now <iso>]
+  [--pass-cap 2] [--plumbing-paths <glob,glob>] [--out-dir .context/factory-scorecard] [--now <iso>]
 ```
 
 `--repo` defaults to the origin remote's owner/name on github.com (or
@@ -292,6 +292,7 @@ measured later does not count anything that happened after that week.
 | Flaky events | `flake-records-a*` records of the newest gate runs (count, known rerun spend) and `flake-ledger-*` entries of free runs on the default branch; a run whose artifacts cannot be read is counted and named, never scored 0, and a main push that reused its pull request's run (no shard artifacts, `reuse` job green) is left out and named | 0 repeat cases; under 1 flaky case per 10 gates; free retries under 1% of runs |
 | Issues opened / closed | GitHub search, created and closed in the window | closed ≥ opened; nothing severe older than a week |
 | Releases cut | releases published in the window, drafts excluded | at least one tagged release a week, on schedule |
+| Self-plumbing PR share | off by default (`not configured`); with `--plumbing-paths <glob,glob>`, merged PRs whose every changed path (and a rename's old path) matches one of the comma-separated globs (`*` stays inside a folder, `**` crosses folders); any other path counts as product, and turning it on reads each merged PR's changed-file list | a small share that falls over time: most merges change the product, not the tooling that builds it |
 
 The third column is a bar, not a boast: it is what DORA's elite band and the
 best-run open source projects show, and it is in the table so a reader sees
@@ -446,5 +447,5 @@ allowlist; no cost ceiling surfaced at autoplan gates.
 | Ship policy, queue and trains | `docs/ship-policy.md`, `lib/ship-queue*.ts`, `crew/lib/ship-queue-*.ts` (trains and waves), `bin/gstack-ship-queue`, `bin/gstack-restamp` |
 | Pregate and lanes | `docs/pregate.md`, `bin/gstack-pregate` |
 | Flaky reruns and records | `docs/TESTING_INTERNALS.md#flaky-reruns`, `scripts/lib/paid-rerun.ts`, `scripts/lib/ci-history.ts` |
-| Stable release | `docs/releases.md`, `crew/scripts/release-cut.ts`, `.github/workflows/weekly-release.yml` |
+| Stable release | `crew/docs/release-cut.md`, `docs/releases.md`, `crew/scripts/release-cut.ts`, `.github/workflows/weekly-release.yml` |
 | Scorecard | `bin/gstack-factory-scorecard`, `lib/factory-scorecard.ts`, `retro/SKILL.md.tmpl` Step 7.5, `test/factory-scorecard.test.ts` |

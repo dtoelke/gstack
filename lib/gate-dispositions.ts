@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
-import { isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
+import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
 import { openRun, readRunRecord, withGateLock } from './ship-run-record';
 
@@ -145,7 +145,7 @@ export type GateAcceptanceCode = Extract<ResultCodeName, 'QUEUE_GATE_DISPOSITION
  */
 export function gateAcceptance(o: { cwd: string; branch: string; pin: string; body: string; receipt?: ShipReceipt; accepted?: readonly string[]; env?: Env; noted?: readonly ApprovalRow[] }):
   { lines: string[]; applied: GateDisposition[]; noteRows?: ApprovalRow[]; failure?: { code: GateAcceptanceCode; message: string; fix: string } } {
-  const fix = 'the lander reads each GATE_DISPOSITION line and reruns with --accept-gate-disposition <approval id> for each one it accepts; a receipt or body that differs from the store is rewritten by /gstack-ship at the pin (docs/troubleshooting.md#queue-gate-disposition)';
+  const fix = 'the lander reads each GATE_DISPOSITION line and reruns with --accept-gate-disposition <approval id> for each one it accepts; a receipt or body that differs from the store is rewritten by /gstack-ship at the pin (crew/docs/troubleshooting.md#queue-gate-disposition)';
   let got: ReturnType<typeof appliedGateDispositions>;
   try { got = appliedGateDispositions(o.cwd, o); }
   catch (e: any) { return { lines: [], applied: [], failure: { code: 'QUEUE_GATE_DISPOSITION', message: `the gate dispositions for ${o.branch} at the pin cannot be derived (${e.message}); an unreadable store or a git error refuses, never reads as none`, fix } }; }
@@ -217,7 +217,8 @@ export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly R
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;
     return fp && fp !== n.finding && fingerprints.has(fp) ? [{ ...n, finding: fp }] : []; };
-  const mine = notes.flatMap(n => (fingerprints.has(n.finding) ? [n] : moved(n)));
+  const direct = (n: RuledNote) => { const hit = fingerprintAliases(n.finding).find(fp => fingerprints.has(fp)); return hit ? [{ ...n, finding: hit }] : null; };
+  const mine = notes.flatMap(n => direct(n) ?? moved(n));
   const holds = mine.length ? rowRange(cwd, row) : null;
   return holds ? mine.filter(n => holds(n.head)) : [];
 }

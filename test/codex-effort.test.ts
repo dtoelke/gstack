@@ -82,7 +82,7 @@ describe('gstack outside reviews use the same precedence', () => {
   });
 
   test('/review passes its default to gstack-outside-voice --effort, which resolves the same precedence', () => {
-    const text = read('review/sections/adversarial.md');
+    const text = read('review/sections/edge-case-audit.md');
     expect(text).not.toContain('check-effort');
     const runs = text.split('\n').filter(line => /gstack-outside-voice" run --runner codex-cli\b/.test(line));
     expect(runs.length).toBe(2);
@@ -90,7 +90,7 @@ describe('gstack outside reviews use the same precedence', () => {
       expect(line).toContain('--effort high ');
       expect(line).not.toContain('model_reasoning_effort');
     }
-    expect(read('lib/outside-voice-runner.ts')).toContain("[probe, 'check-effort', req.effort]");
+    expect(read('lib/outside-voice-runner.ts')).toContain("runScriptSync(probe, ['check-effort', req.effort]");
   });
 
   const fakeBin = path.join(TMP, 'bin');

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  DEFAULT_MATCHERS, EXIT, STATUS_RE, blockMessage, checkContract, isMiss, isPlaceholder, parseContract, parseTranscript, reportRows, skillLoads, UnknownShape,
+  DEFAULT_MATCHERS, EXIT, STATUS_RE, blockMessage, checkContract, isMiss, isPlaceholder, parseContract, parseTranscript, reportEmitsCritical, reportRows, skillLoads, UnknownShape,
   type CheckResult,
   type Contract,
 } from '../lib/skill-contract';
@@ -47,6 +47,8 @@ describe('schema v1', () => {
       ['contract: [unclosed', 'not valid YAML'],
       ['contract:\n  version: 1\n  items: [{id: a, kind: report_labels, heading: X, labels: [Y], task_name: z}]', 'task_name applies only to agent_dispatch'],
       ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, task_name: "two words"}]', 'task_name must match'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, precision_gate: true}]', 'precision_gate applies only to report_labels'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: report_labels, heading: X, labels: [Y], precision_gate: "yes"}]', 'precision_gate applies only to report_labels and must be a boolean'],
     ];
     for (const [fm, msg] of bad) {
       const r = parseContract(fm);
@@ -161,6 +163,20 @@ describe('checkContract is a pure function of the transcript', () => {
     expect(check([...base, ...waive('gstack-skill-contract waive debug-report --reason x', true)]).met).toBe(false);
     expect(check([...base, ...waive('gstack-skill-contract waive debug-report --reason x --skill review')]).met).toBe(false);
     expect(check([...base, ...waive('gstack-skill-contract waive debug-report')]).met).toBe(false);
+    const edgeContract = { version: 1 as const, items: [{ id: 'edge-case-audit', kind: 'agent_dispatch' as const, match: 'defensive-security and chaos engineer', task_name: 'edge-case-audit' }] };
+    const legacyWaived = checkContract(
+      parseTranscript([slash('review'), ...waive('gstack-skill-contract waive adversarial-pass --reason "docs-only review"'), say('Pre-Landing Review: No issues found.')].join('\n')),
+      'review',
+      edgeContract,
+    );
+    expect(legacyWaived).toMatchObject({ met: true, waived: ['edge-case-audit'] });
+    expect(legacyWaived.items[0]).toMatchObject({ id: 'edge-case-audit', status: 'waived', reason: 'docs-only review' });
+    const unrelatedWaived = checkContract(
+      parseTranscript([slash('review'), ...waive('gstack-skill-contract waive other-item --reason "unrelated"'), say('Pre-Landing Review: No issues found.')].join('\n')),
+      'review',
+      edgeContract,
+    );
+    expect(unrelatedWaived).toMatchObject({ met: false, missing: ['edge-case-audit'], waived: [] });
   });
 
   test('status line, pending question and running agents', () => {
@@ -221,6 +237,693 @@ describe('checkContract is a pure function of the transcript', () => {
     expect(blockMessage(r, BIN)).not.toContain('curl');
     const printed = [tool('b', 'Bash', { command: 'gstack-review-plan' }), result('b', 'Dispatching 1 specialists: Testing')];
     expect(check([slash('review'), ...printed, ...red, report], 'review').items[0].detail).toBe('selected Testing; no Agent dispatch for Testing');
+  });
+
+  test('selected_specialists_dispatched: no false block on variant announcement phrasing, reversed order, direct dispatches, or valid diff/domain skips', () => {
+    const agent = (id: string, description: string, prompt: string) => [
+      tool(id, 'Agent', { description, prompt, subagent_type: 'general-purpose' }),
+      result(id, 'NO FINDINGS'),
+    ];
+    const adv = agent('adv', 'Adversarial review', 'Think like an attacker and a chaos engineer.');
+    const report = say('Pre-Landing Review: No issues found.\nGate edits: none\n```json\n{"findings":[]}\n```\nSTATUS: DONE');
+
+    const directSec = agent('s1', 'Security review', 'Read review/specialists/security.md and inspect the diff.');
+    const directTest = agent('s2', 'Testing specialist', 'Apply the testing checklist.');
+    expect(check([slash('review'), ...directSec, ...directTest, ...adv, report], 'review').met).toBe(true);
+
+    expect(check([slash('review'), ...directSec, say('Dispatching 1 specialist: security — clean.'), ...adv, report], 'review').met).toBe(true);
+
+    expect(check([
+      slash('review'),
+      say('Selected 2 domain specialists: security, State Machines.'),
+      ...directSec,
+      ...agent('s3', 'State Machine specialist', 'Check state transitions.'),
+      ...adv,
+      report,
+    ], 'review').met).toBe(true);
+
+    const selectJson = [
+      tool('sel', 'Bash', { command: 'bin/gstack-review-precision select --diff-lines 80 --paths src/auth.ts' }),
+      result('sel', '{"selected":[{"name":"security"}],"dispatchLine":"Dispatching 1 specialists: security"}'),
+    ];
+    expect(check([slash('review'), ...selectJson, ...directSec, ...adv, report], 'review').met).toBe(true);
+
+    for (const skipLine of [
+      'Small diff (18 lines) — skipping specialists.',
+      'Pure docs diff — no domain specialists triggered.',
+      'Specialists: none (no domain triggers matched)',
+      '0 specialists matched this change.',
+      'Small diff — specialist dispatch skipped.',
+    ]) {
+      expect(check([slash('review'), say(skipLine), ...adv, report], 'review').met, skipLine).toBe(true);
+    }
+
+    const smallBash = [
+      tool('d1', 'Bash', { command: 'echo "DIFF_LINES: 24"' }),
+      result('d1', 'SCOPE_STATE_MACHINE=false\nDIFF_LINES: 24'),
+    ];
+    expect(check([slash('review'), ...smallBash, ...adv, report], 'review').met).toBe(true);
+
+    const smBash = [
+      tool('d2', 'Bash', { command: 'echo "DIFF_LINES: 24"' }),
+      result('d2', 'SCOPE_STATE_MACHINE=true\nDIFF_LINES: 24'),
+    ];
+    expect(check([slash('review'), ...smBash, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...directSec,
+      say('Other specialists skipped (scope not detected).'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+
+    expect(check([slash('review'), say('I am not skipping specialists on this diff.'), ...adv, report], 'review').items[0].status).toBe('missing');
+    expect(check([slash('review'), say('Earlier I said no specialists needed, but the diff touches auth.'), ...adv, report], 'review').items[0].status).toBe('missing');
+
+    const midDiff = [tool('d120', 'Bash', { command: 'echo "DIFF_LINES: 120"' }), result('d120', 'DIFF_LINES: 120')];
+    expect(check([slash('review'), ...midDiff, ...directSec, ...adv, report], 'review').items[0].status).toBe('met');
+
+    const reviewWithLargeDiff: Contract = {
+      version: 1,
+      items: [
+        { id: 'specialists', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['red-team'] } },
+      ],
+    };
+    const bigBash = [tool('d3', 'Bash', { command: 'echo "DIFF_LINES: 320"' }), result('d3', 'DIFF_LINES: 320')];
+    const onlyRedTeam = checkContract(
+      parseTranscript([slash('review'), ...bigBash, ...agent('rt', 'Red Team', 'Read review/specialists/red-team.md'), ...adv, report].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    );
+    expect(onlyRedTeam.met).toBe(false);
+    expect(onlyRedTeam.items[0].detail).toBe('no specialist selection line found');
+
+    const missingRedTeam = checkContract(parseTranscript([slash('review'), ...bigBash, ...directSec, ...adv, report].join('\n')), 'review', reviewWithLargeDiff);
+    expect(missingRedTeam.met).toBe(false);
+    expect(missingRedTeam.items[0].detail).toContain('red-team');
+
+    const withRedTeam = checkContract(
+      parseTranscript([slash('review'), ...bigBash, ...directSec, ...agent('rt', 'Red Team', 'Read review/specialists/red-team.md'), ...adv, report].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    );
+    expect(withRedTeam.met).toBe(true);
+
+    // Unrelated direct dispatch must not cancel SCOPE_STATE_MACHINE=true requirement
+    expect(check([slash('review'), ...smBash, ...directTest, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+
+    // Small diff without SCOPE_STATE_MACHINE fails closed when no selection or skip line exists
+    const noScopeSmall = [tool('d30', 'Bash', { command: 'echo "DIFF_LINES: 30"' }), result('d30', 'DIFF_LINES: 30')];
+    expect(check([slash('review'), ...noScopeSmall, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+
+    // Failed Agent launch (isError: true) never counts as dispatch coverage
+    const failedTest = [tool('sf', 'Agent', { description: 'Testing specialist', prompt: 'Apply testing checklist.' }), result('sf', 'Failed to start agent', true)];
+    expect(check([slash('review'), ...failedTest, ...adv, report], 'review').items[0].status).toBe('missing');
+
+    // Dashed per-item rationales keep every promised specialist and never silently truncate
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security — permissions, testing — coverage.'),
+      ...directSec,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security — permissions, testing — coverage.'),
+      ...directSec,
+      ...directTest,
+      ...adv,
+      report,
+    ], 'review').met).toBe(true);
+
+    // Git diff output containing example selection text never overrides a newer explicit skip
+    const diffWithExample = [
+      tool('gd', 'Bash', { command: 'git diff origin/main' }),
+      result('gd', 'diff --git a/test.ts b/test.ts\n@@ -1,2 +1,3 @@\n+Dispatching 1 specialists: security.'),
+    ];
+    expect(check([slash('review'), ...diffWithExample, say('Small diff (18 lines) — specialists skipped.'), ...adv, report], 'review').met).toBe(true);
+
+    // Partial skip lines naming specialists or a colon list must NEVER override an earlier selection (red-team#3.1)
+    for (const partialSkip of [
+      'Skipped specialists: Maintainability (opt-in), Simplification',
+      'Skipping specialist Maintainability (opt-in only).',
+      'Specialists skipped: Maintainability',
+    ]) {
+      expect(check([
+        slash('review'),
+        say('Dispatching 2 specialists: Security, Testing'),
+        ...directTest,
+        say(partialSkip),
+        ...adv,
+        report,
+      ], 'review').items[0], partialSkip).toMatchObject({
+        status: 'missing',
+        detail: 'selected Security, Testing; no Agent dispatch for Security',
+      });
+    }
+
+    // Count mismatch in an explicit selection line must fail closed rather than falling back to direct-dispatch inference
+    expect(check([
+      slash('review'),
+      say('Dispatching 3 specialists: Security, Testing'),
+      ...directTest,
+      ...adv,
+      report,
+    ], 'review').items[0].status).toBe('missing');
+
+    // A later skip-like summary line must NEVER override an earlier explicit selection or pass alone (red-team#1)
+    for (const reportLine of [
+      'Specialists: 0 findings',
+      'Specialists: none blocking',
+      'Specialists: n/a for this pass',
+      'Specialists: none.',
+      'Small diff (12 lines) — specialists skipped.',
+    ]) {
+      const selBash = [tool('sel1', 'Bash', { command: 'gstack-review-precision select' }), result('sel1', 'Dispatching 2 specialists: security, testing.')];
+      const summary = say(reportLine + '\nPre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      expect(check([slash('review'), ...selBash, ...adv, summary], 'review').items[0], reportLine).toMatchObject({
+        status: 'missing',
+        detail: 'selected security, testing; no Agent dispatch for security, testing',
+      });
+    }
+    for (const ambiguousReport of [
+      'Specialists: 0 findings',
+      'Specialists: none blocking',
+      'Specialists: n/a for this pass',
+      'Specialists run: 0 findings',
+    ]) {
+      const summary = say(ambiguousReport + '\nPre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      expect(check([slash('review'), ...adv, summary], 'review').items[0], ambiguousReport).toMatchObject({
+        status: 'missing',
+        detail: 'no specialist selection line found',
+      });
+    }
+
+    // Quoted instruction prose and unchanged git diff context lines must NEVER count as a zero-specialist selection
+    const selfReviewDiff = [
+      tool('gd2', 'Bash', { command: 'git diff origin/main' }),
+      result('gd2', 'diff --git a/review/sections/review-army.md b/review/sections/review-army.md\n@@ -40,4 +40,4 @@\n **Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`).\n Dispatching 0 specialists: none.\n+unrelated line'),
+    ];
+    expect(check([slash('review'), ...selfReviewDiff, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+    const selfReviewCat = [
+      tool('cat1', 'Bash', { command: 'cat review/SKILL.md' }),
+      result('cat1', '**Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`).\nPrint: "Small diff ($DIFF_LINES lines) — specialists skipped."'),
+    ];
+    expect(check([slash('review'), ...selfReviewCat, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+    const selThenCat = [
+      tool('sel2', 'Bash', { command: 'gstack-review-precision select' }),
+      result('sel2', 'Dispatching 2 specialists: security, testing.'),
+      ...selfReviewCat,
+    ];
+    expect(check([slash('review'), ...selThenCat, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for security, testing',
+    });
+
+    // Non-selector Bash cat output with a sample report must NEVER override an earlier selection (Astra #1)
+    const catSampleReport = [
+      tool('cat2', 'Bash', { command: 'cat sample-report.md' }),
+      result('cat2', 'Specialists dispatched: none.\nSelected specialists: none.'),
+    ];
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...catSampleReport,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for security, testing',
+    });
+
+    // Assistant past-tense recap ("Specialists dispatched: security.") must NEVER overwrite an earlier commitment (Astra #2)
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...directSec,
+      say('Specialists dispatched: security.'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+
+    // Direct-dispatch fallback enforces required SCOPE_* domains and never fires on custom non-/review contracts (Astra #3)
+    const authScope120 = [
+      tool('sc1', 'Bash', { command: 'echo scope' }),
+      result('sc1', 'SCOPE_AUTH=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 120'),
+    ];
+    expect(check([slash('review'), ...authScope120, ...directTest, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security; no Agent dispatch for security',
+    });
+    const customContract: Contract = {
+      version: 1,
+      items: [{ id: 'reviewers', kind: 'selected_specialists_dispatched', marker: 'Assigned N reviewers:' }],
+    };
+    expect(checkContract(
+      parseTranscript([slash('review'), ...directSec, ...adv, report].join('\n')),
+      'review',
+      customContract,
+    ).items[0].detail).toBe('no specialist selection line found');
+
+    // Small-diff skip still enforces SCOPE_STATE_MACHINE=true (Astra #4), and scoped >=50L diffs reject variant skips (red-team#2)
+    expect(check([
+      slash('review'),
+      ...smBash,
+      say('Small diff (24 lines) — skipping specialists.'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+    const scoped150 = [
+      tool('sc2', 'Bash', { command: 'echo scope' }),
+      result('sc2', 'SCOPE_AUTH=true\nSCOPE_BACKEND=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 150'),
+    ];
+    expect(check([slash('review'), ...scoped150, say('No specialists needed for this diff.'), ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'no specialist selection line found',
+    });
+
+    // Mid-line counted selection requires every listed dispatch (specialist-batched#1)
+    expect(check([
+      slash('review'),
+      say('Step 4.5 — Dispatching 3 specialists: security, testing, performance.'),
+      ...directSec,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing, performance; no Agent dispatch for testing, performance',
+    });
+
+    // Parenthesized red-team counts toward declared N and stays required (red-team#3 / adversarial-native#1)
+    const big400 = [tool('d400', 'Bash', { command: 'echo scope' }), result('d400', 'DIFF_LINES: 400')];
+    const perf = agent('p1', 'Performance specialist', 'Read review/specialists/performance.md');
+    const rt = agent('rt2', 'Red Team', 'Read review/specialists/red-team.md');
+    expect(checkContract(
+      parseTranscript([
+        slash('review'),
+        ...big400,
+        say('Dispatching 4 specialists: security, testing, performance (red-team runs after the batch).'),
+        ...directSec,
+        ...directTest,
+        ...perf,
+        ...rt,
+        ...adv,
+        report,
+      ].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    ).met).toBe(true);
+  });
+
+  test('outside_voice auto-waives when codex_reviews=disabled, CODEX_MODE=disabled, or --no-voice is set, and accepts parenthetical CODEX_MODE skip', () => {
+    const ovContract = {
+      version: 1 as const,
+      items: [{ id: 'outside-voice', kind: 'outside_voice' as const, pass: 'adversarial' }],
+    };
+    const disabledState = tmpDir('gstack-ov-disabled-');
+    const enabledState = tmpDir('gstack-ov-enabled-');
+    try {
+      fs.writeFileSync(path.join(disabledState, 'config.yaml'), 'codex_reviews: disabled\n');
+      fs.writeFileSync(path.join(enabledState, 'config.yaml'), 'codex_reviews: enabled\n');
+
+      // Enabled config with no probe/voice still reports missing
+      const missingRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(missingRes.met).toBe(false);
+      expect(missingRes.missing).toEqual(['outside-voice']);
+
+      // Disabled config auto-waives outside-voice so contract is met without blocking
+      const disabledRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: disabledState } },
+      );
+      expect(disabledRes.met).toBe(true);
+      expect(disabledRes.missing).toEqual([]);
+      expect(disabledRes.waived).toEqual(['outside-voice']);
+      expect(disabledRes.items[0]).toMatchObject({ id: 'outside-voice', status: 'waived', reason: 'codex_reviews=disabled' });
+
+      // --no-voice in user prompt auto-waives even when codex_reviews=enabled
+      const promptFlagRes = checkContract(
+        parseTranscript([user('Run /review --no-voice on this diff'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(promptFlagRes.met).toBe(true);
+      expect(promptFlagRes.waived).toEqual(['outside-voice']);
+      expect(promptFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // Model-only --no-voice in Skill tool args without user prompt intent does NOT self-waive
+      const modelOnlyArgsRes = checkContract(
+        parseTranscript([user('Review my branch'), tool('sk1', 'Skill', { skill: 'review', args: '--no-voice' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(modelOnlyArgsRes.met).toBe(false);
+      expect(modelOnlyArgsRes.missing).toEqual(['outside-voice']);
+
+      // GSTACK_NO_VOICE=1 env auto-waives
+      const envFlagRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState, GSTACK_NO_VOICE: '1' } },
+      );
+      expect(envFlagRes.met).toBe(true);
+      expect(envFlagRes.waived).toEqual(['outside-voice']);
+      expect(envFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // CODEX_MODE=disabled in env or prompt auto-waives
+      const envCodexModeRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState, CODEX_MODE: 'disabled' } },
+      );
+      expect(envCodexModeRes.met).toBe(true);
+      expect(envCodexModeRes.waived).toEqual(['outside-voice']);
+      expect(envCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
+
+      const promptCodexModeRes = checkContract(
+        parseTranscript([user('CODEX_MODE=disabled /review'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(promptCodexModeRes.met).toBe(true);
+      expect(promptCodexModeRes.waived).toEqual(['outside-voice']);
+      expect(promptCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
+
+      // Native slash <command-args>--no-voice</command-args> and chained CLI options auto-waive
+      for (const lines of [
+        [slash('review', '--no-voice'), say('Pre-Landing Review: No issues found.')],
+        [slash('review', '--force security --no-voice'), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review --force security --no-voice on this diff'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+      ]) {
+        const slashArgsRes = checkContract(
+          parseTranscript(lines.join('\n')),
+          'review',
+          ovContract,
+          { env: { GSTACK_STATE_ROOT: enabledState } },
+        );
+        expect(slashArgsRes.met).toBe(true);
+        expect(slashArgsRes.waived).toEqual(['outside-voice']);
+        expect(slashArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+      }
+
+      // Prose mentions, quoted tokens, or negated mentions never auto-waive
+      for (const lines of [
+        [user('Run /review on the documentation for --no-voice; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review on the documentation for `--no-voice`; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review on the docs for CODEX_MODE=disabled; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review and do not use --no-voice'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [slash('review', 'do not use --no-voice; run the outside reviewer'), say('Pre-Landing Review: No issues found.')],
+        [slash('review', 'on the documentation for --no-voice; use the outside reviewer'), say('Pre-Landing Review: No issues found.')],
+        [user('the bug is that --no-voice is ignored on this branch'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review with the outside reviewer. What does /codex --no-voice mean?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('check /docs --no-voice is ignored'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('why does /review --no-voice still call codex?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('CODEX_MODE=disabled was set in CI, why?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Review this diff.\nCODEX_MODE=disabled\nUse the outside reviewer.'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review with the outside reviewer; docs quote <command-args>--no-voice</command-args>'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+      ]) {
+        const res = checkContract(parseTranscript(lines.join('\n')), 'review', ovContract, { env: { GSTACK_STATE_ROOT: enabledState } });
+        expect(res.met).toBe(false);
+        expect(res.missing).toEqual(['outside-voice']);
+      }
+
+      // Pure checkContract without opts.env ignores ambient config/env (preserves historical report replay)
+      const pureRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+      );
+      expect(pureRes.met).toBe(false);
+      expect(pureRes.missing).toEqual(['outside-voice']);
+
+      // Parenthetical CODEX_MODE skip (e.g. CODEX_MODE: disabled (consent_missing)) counts as met
+      const parenSkipRes = checkContract(
+        parseTranscript([
+          slash('review'),
+          tool('p1', 'Bash', { command: 'gstack-codex-probe' }),
+          result('p1', 'CODEX_MODE: disabled (consent_missing)\n'),
+          say('Pre-Landing Review: No issues found.'),
+        ].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(parenSkipRes.met).toBe(true);
+      expect(parenSkipRes.waived).toEqual([]);
+      expect(parenSkipRes.items[0]).toMatchObject({ status: 'met' });
+
+      // >300-line multi-scope diff enforces all 5 scope specialists without a 4-specialist cap
+      const fiveScopeContract = {
+        version: 1 as const,
+        items: [{ id: 'specialists-dispatched', kind: 'selected_specialists_dispatched' as const, marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['red-team'] } }],
+      };
+      const fiveScopeLines = [
+        slash('review'),
+        tool('s1', 'Bash', { command: 'gstack-diff-scope' }),
+        result('s1', 'DIFF_LINES: 380\nSCOPE_AUTH=true\nSCOPE_MIGRATIONS=true\nSCOPE_STATE_MACHINE=true\nSCOPE_API=true\nSCOPE_FRONTEND=true\n'),
+        tool('a1', 'Agent', { description: 'Security specialist', prompt: 'Read review/specialists/security.md' }), result('a1', 'NO FINDINGS'),
+        tool('a2', 'Agent', { description: 'Data migration specialist', prompt: 'Read review/specialists/data-migration.md' }), result('a2', 'NO FINDINGS'),
+        tool('a3', 'Agent', { description: 'State machines specialist', prompt: 'Read review/specialists/state-machines.md' }), result('a3', 'NO FINDINGS'),
+        tool('a4', 'Agent', { description: 'API contract specialist', prompt: 'Read review/specialists/api-contract.md' }), result('a4', 'NO FINDINGS'),
+        tool('a5', 'Agent', { description: 'Red team', prompt: 'Read review/specialists/red-team.md' }), result('a5', 'NO FINDINGS'),
+      ];
+      const fiveScopeRes = checkContract(parseTranscript(fiveScopeLines.join('\n')), 'review', fiveScopeContract);
+      expect(fiveScopeRes.met).toBe(false);
+      expect(fiveScopeRes.items[0].detail).toContain('design');
+    } finally {
+      fs.rmSync(disabledState, { recursive: true, force: true });
+      fs.rmSync(enabledState, { recursive: true, force: true });
+    }
+  });
+
+  test('report_labels with precision_gate enforces gstack-review-precision gate when CRITICAL >= 1 and never false-blocks when CRITICAL == 0', () => {
+    const pgContract: Contract = {
+      version: 1,
+      items: [{ id: 'review-report', kind: 'report_labels', heading: 'Pre-Landing Review', labels: ['Gate edits'], precision_gate: true }],
+    };
+
+    // reportEmitsCritical positive and negative controls
+    expect(reportEmitsCritical('Pre-Landing Review: 2 issues (1 critical, 1 informational)\nGate edits: none')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n[CRITICAL] (confidence: 9/10, blocking: yes) src/a.ts:10 — crash')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n- Critical — src/a.ts:10: wrong output')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n```json\n[{"severity":"CRITICAL","path":"src/a.ts","line":10}]\n```')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: No issues found.\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 2 issues (0 critical, 2 informational)\n- [INFORMATIONAL] (confidence: 8/10, blocking: no) docs/a.md:4 — clarify critical path')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 0 issues (0 critical, 0 informational)\nNo CRITICAL issues found.\nNo [CRITICAL] findings.\nCRITICAL: none\n**CRITICAL:** None\n**CRITICAL:** (none)\nCRITICAL: none.\nCRITICAL: none found\nCRITICAL: 0 findings\nCRITICAL: No blocking issues\nCRITICAL — none\n- Critical — (none)\n- **CRITICAL** - 0\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue (0 critical, 1 informational)\n[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:5 — fixes 1 critical path regression note, replaces obsolete {"blocking":true} and [CRITICAL] doc examples.\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n- Critical — no auth check on src/a.ts:10')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\nCRITICAL - 0-byte write truncates src/a.ts:3')).toBe(true);
+    expect(reportEmitsCritical('## Pre-Landing Review\n1 issue: 1 critical, 0 informational\nCRITICAL (confidence: 9/10) src/a.ts:3 — bug')).toBe(true);
+
+    const critReport = say(
+      'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n' +
+        '[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips token check. Fix: return false.\n' +
+        'Gate edits: none',
+    );
+    const infoReport = say(
+      'Pre-Landing Review: 2 issues (0 critical, 2 informational)\n' +
+        '[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:5 — rename helper for clarity.\n' +
+        'Gate edits: none',
+    );
+    const cleanReport = say('Pre-Landing Review: No issues found.\nGate edits: none');
+
+    // CRITICAL == 0 (clean or informational-only): met WITHOUT calling gstack-review-precision gate
+    expect(checkContract(parseTranscript([slash('review'), cleanReport].join('\n')), 'review', pgContract).met).toBe(true);
+    expect(checkContract(parseTranscript([slash('review'), infoReport].join('\n')), 'review', pgContract).met).toBe(true);
+
+    // CRITICAL >= 1 WITHOUT precision gate: unmet
+    const missingGate = checkContract(parseTranscript([slash('review'), critReport].join('\n')), 'review', pgContract);
+    expect(missingGate.met).toBe(false);
+    expect(missingGate.missing).toEqual(['review-report']);
+    expect(missingGate.items[0].detail).toContain('without running gstack-review-precision gate');
+
+    // Negative controls: select, errored gate, or echoed string do NOT satisfy precision gate
+    const selectOnly = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines 80 --paths src/auth.ts' }),
+        result('b1', '{"selected":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(selectOnly.met).toBe(false);
+
+    const erroredGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text' }),
+        result('b1', 'gstack-review-precision: empty input', true),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(erroredGate.met).toBe(false);
+
+    const echoedGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: 'echo "gstack-review-precision gate"; echo "Pre-Landing Review: 1 issues (1 critical, 0 informational)"' }),
+        result('b1', 'gstack-review-precision gate\nPre-Landing Review: 1 issues (1 critical, 0 informational)'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(echoedGate.met).toBe(false);
+
+    // Gate runs that accepted 0 blockers or only a different anchor do NOT satisfy a report claiming CRITICAL blockers
+    const zeroAcceptedTextGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: "cat <<'EOF' | ~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text\n{\"path\":\"src/auth.ts\",\"line\":12}\nEOF" }),
+        result('b1', 'Pre-Landing Review: No issues found.'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(zeroAcceptedTextGate.met).toBe(false);
+
+    const zeroAcceptedJsonGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(zeroAcceptedJsonGate.met).toBe(false);
+
+    const mismatchedAnchorGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[{"path":"src/other.ts","line":5}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(mismatchedAnchorGate.met).toBe(false);
+
+    // One accepted blocker on a line MUST NOT certify two distinct reported CRITICAL findings on that same line
+    const twoSameLineCritReport = say(
+      'Pre-Landing Review: 2 issues (2 critical, 0 informational)\n' +
+        '[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips token check. Fix: return false.\n' +
+        '[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — leaks session id. Fix: strip header.\n' +
+        'Gate edits: none',
+    );
+    const oneAcceptedTwoReported = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[{"path":"src/auth.ts","line":12,"anchors":[{"path":"src/auth.ts","line":12}]}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        twoSameLineCritReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(oneAcceptedTwoReported.met).toBe(false);
+
+    const twoAcceptedTwoReported = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[{"path":"src/auth.ts","line":12},{"path":"src/auth.ts","line":12}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        twoSameLineCritReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(twoAcceptedTwoReported.met).toBe(true);
+
+    // Codex-wrapped default JSON gate output (Process exited with code 0 / Output:) MUST satisfy precision gate
+    const codexWrappedJsonGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.codex/skills/gstack/bin/gstack-review-precision gate --repo . < /tmp/f.jsonl' }),
+        result('b1', 'Process exited with code 0\nWall time: 0.1s\nOutput:\n{"acceptedBlockers":[{"path":"src/auth.ts","line":12}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(codexWrappedJsonGate.met).toBe(true);
+
+    // Real non-error gate runs (text and json formats) satisfy precision gate
+    const textGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: 'cat <<\x27EOF\x27 | ~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text\n{"path":"src/auth.ts","line":12}\nEOF' }),
+        result('b1', 'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips token check'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(textGate.met).toBe(true);
+
+    const jsonGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[{"path":"src/auth.ts","line":12}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(jsonGate.met).toBe(true);
+  });
+
+  test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {
+    const reviewMissing = check([slash('review'), say('Pre-Landing Review: 1 critical issue found.\n```json\n[{"severity":"CRITICAL"}]\n```\nGate edits: none')], 'review');
+    expect(reviewMissing.met).toBe(false);
+    const reviewMsg = blockMessage(reviewMissing, BIN);
+    expect(reviewMsg).toContain('preserve and re-emit the complete final review summary and any requested structured findings/JSON block');
+    expect(reviewMsg).toContain('prior verified blockers are never dropped');
+    expect(reviewMsg).not.toMatch(/skill_contracts|gstack-config|\boff\b/);
+
+    const buildCheckMsg = blockMessage(check(J1_TRANSCRIPT), BIN);
+    expect(buildCheckMsg).not.toContain('structured findings/JSON block');
   });
 
   test('running agents: each background launch needs its own completion notification', () => {
@@ -318,5 +1021,298 @@ describe('gstack-skill-contract CLI', () => {
 
   test('installed contracts are read from SKILL.md frontmatter', () => {
     expect(readFrontmatter(path.join(skills, 'build-check', 'SKILL.md'))).toContain('contract:');
+  });
+});
+
+describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown gating', () => {
+  const realReviewContract = (): Contract => {
+    const fm = readFrontmatter(path.join(ROOT, 'review', 'SKILL.md')) ?? '';
+    const parsed = parseContract(fm);
+    if (!parsed || !('contract' in parsed)) throw new Error('review/SKILL.md has invalid contract');
+    return parsed.contract;
+  };
+  const checkRealReview = (lines: string[]) => checkContract(parseTranscript(lines.join('\n')), 'review', realReviewContract());
+  const selectJson = (smallLowRisk: boolean, edgeCaseAuditMode: 'inline' | 'subagent') =>
+    JSON.stringify({ selected: [], skipped: [], gated: [], dispatchLine: 'Dispatching 0 specialists: none.', smallLowRisk, reviewMode: smallLowRisk ? 'single-pass-inline' : 'multi-subagent', edgeCaseAuditMode, highRiskTriggers: smallLowRisk ? [] : ['auth-security'], modeLine: '' });
+
+  test('validates inline_under schema strictly', () => {
+    const bad: Array<[string, string]> = [
+      ['contract:\n  version: 1\n  items: [{id: a, kind: report_labels, heading: X, labels: [Y], inline_under: { marker: "DIFF_LINES: N", under: 100 }}]', 'inline_under applies only to agent_dispatch'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, inline_under: { marker: "DIFF_LINES", under: 100 }}]', 'inline_under applies only to agent_dispatch'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, inline_under: { marker: "DIFF_LINES: N", under: 0 }}]', 'inline_under applies only to agent_dispatch'],
+    ];
+    for (const [fm, msg] of bad) {
+      const r = parseContract(fm);
+      expect(r && 'error' in r ? r.error : '').toContain(msg);
+    }
+  });
+
+  test('SCOPE_STATE_MACHINE=unknown does not require state-machines on DIFF_LINES <= 300, but does on > 300 and when true', () => {
+    const baseSmallUnknown = [
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-lines 40 --paths src/utils/slug.ts' }),
+      result('b1', `SCOPE_STATE_MACHINE=unknown\nSCOPE_AUTH=false\nDIFF_LINES: 40\nCHANGED_PATHS: src/utils/slug.ts\n${selectJson(true, 'inline')}`),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean diff.'),
+    ];
+    const rSmall = checkRealReview(baseSmallUnknown);
+    expect(rSmall.met).toBe(true);
+    expect(rSmall.missing).toEqual([]);
+
+    const smTrueSmall = [
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_STATE_MACHINE=true\nDIFF_LINES: 40\nCHANGED_PATHS: src/order.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Small diff (40 lines) — specialists skipped.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ];
+    const rTrue = checkRealReview(smTrueSmall);
+    expect(rTrue.met).toBe(false);
+    expect(rTrue.missing).toContain('specialists-dispatched');
+    expect(rTrue.missing).toContain('edge-case-audit');
+
+    const smUnknownMediumDirect = [
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_STATE_MACHINE=unknown\nDIFF_LINES: 180\nCHANGED_PATHS: src/other.ts'),
+      tool('a1', 'Agent', { description: 'Testing specialist', prompt: 'Read review/specialists/testing.md' }),
+      result('a1', 'NO FINDINGS'),
+      tool('a2', 'Agent', { description: 'Edge-case audit', prompt: 'Review as a defensive-security and chaos engineer.' }),
+      result('a2', 'NO FINDINGS'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Pre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ];
+    expect(checkRealReview(smUnknownMediumDirect).met).toBe(true);
+
+    const smUnknownLargeDirect = [
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_STATE_MACHINE=unknown\nDIFF_LINES: 320\nCHANGED_PATHS: src/other.ts'),
+      tool('a1', 'Agent', { description: 'Testing specialist', prompt: 'Read review/specialists/testing.md' }),
+      result('a1', 'NO FINDINGS'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Pre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ];
+    const rLarge = checkRealReview(smUnknownLargeDirect);
+    expect(rLarge.met).toBe(false);
+    expect(rLarge.missing).toContain('specialists-dispatched');
+    expect(rLarge.items.find(i => i.id === 'specialists-dispatched')?.detail).toContain('state-machines');
+  });
+
+  test('inline edge-case-audit requires positive inline evidence, rejects high-risk paths, >=100 lines, overrides, and spoofed diff hunks', () => {
+    // 1. Accepted via gstack-review-log in-host record without needing the inline header text
+    const viaLog = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 42\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log \'{"skill":"edge-case-audit","status":"clean","source":"in-host","phase":"edge-case","completed":true}\'' }),
+      result('b2', 'logged'),
+      tool('b3', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b3', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(viaLog.met).toBe(true);
+
+    // 2. Rejected when neither inline header nor in-host review-log exists
+    const missingInline = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 42\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(missingInline.missing).toContain('edge-case-audit');
+
+    // 3. Rejected on high-risk path (billing, auth, lock module, migration, api, perf)
+    for (const highRiskPath of ['src/billing/charge.ts', 'src/auth/token.ts', 'src/lock.ts', 'bin/gstack-pregate', 'lib/ship-receipt.ts', 'careful/bin/check-careful.sh', 'lib/outside-consent.ts', 'db/migrations/001.sql', 'src/routes/users.ts', 'src/cache/pool.ts']) {
+      const r = checkRealReview([
+        user('check my diff'),
+        tool('s1', 'Skill', { skill: 'review' }),
+        tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+        result('b1', `SCOPE_AUTH=false\nDIFF_LINES: 42\nCHANGED_PATHS: ${highRiskPath}`),
+        tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+        result('b2', 'CODEX_MODE: disabled'),
+        say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+      ]);
+      expect(r.missing, highRiskPath).toContain('edge-case-audit');
+    }
+
+    // 4. Rejected at boundary DIFF_LINES: 100
+    const at100 = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 100\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(at100.missing).toContain('edge-case-audit');
+
+    // 5. Rejected on explicit --deep or "full review" override
+    for (const promptText of ['review my diff --deep', 'run a full review on this PR', 'review --all-specialists']) {
+      const r = checkRealReview([
+        user(promptText),
+        tool('s1', 'Skill', { skill: 'review' }),
+        tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+        result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 30\nCHANGED_PATHS: src/format.ts'),
+        tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+        result('b2', 'CODEX_MODE: disabled'),
+        say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+      ]);
+      expect(r.missing, promptText).toContain('edge-case-audit');
+    }
+
+    // 6. Rejected when DIFF_LINES: 20 only appears inside a git diff hunk (anti-spoof)
+    const spoofedHunk = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'git diff origin/main' }),
+      result('b1', 'diff --git a/test.txt b/test.txt\n@@ -1 +1 @@\n+DIFF_LINES: 20\n+CHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(spoofedHunk.missing).toContain('edge-case-audit');
+
+    // 7. Rejected when only SCOPE_AUTH=false is printed with neither CHANGED_PATHS nor gstack-review-precision select
+    const noPathsNoSelect = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 40'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(noPathsNoSelect.missing).toContain('edge-case-audit');
+
+    // 8. Explicit completed:false / unavailable review-log vetoes inline header fallback, and incomplete headers are rejected
+    const failedLogVeto = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 40\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log \'{"skill":"edge-case-audit","status":"unavailable","source":"in-host","phase":"edge-case","completed":false}\'' }),
+      result('b2', 'logged'),
+      tool('b3', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b3', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(failedLogVeto.missing).toContain('edge-case-audit');
+
+    const incompleteHeader = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 40\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): unable to complete\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(incompleteHeader.missing).toContain('edge-case-audit');
+
+    // 9. Negated override phrase ("no need for a full review") still allows inline single-pass mode,
+    //    while a double negative ("never skip a full review") still enforces deep review
+    const negatedOverride = checkRealReview([
+      user('quick check on my diff, no need for a full review'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(negatedOverride.met).toBe(true);
+
+    const doubleNegative = checkRealReview([
+      user('never skip a full review on this PR'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(doubleNegative.missing).toContain('edge-case-audit');
+
+    // 10. Two gstack-review-log calls in one Bash command (native completed + outside unavailable) still credit the native pass
+    const twoLogsOneCmd = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log \'{"skill":"edge-case-audit","status":"clean","source":"in-host","completed":true}\' && ~/.claude/skills/gstack/bin/gstack-review-log \'{"skill":"edge-case-audit","status":"unavailable","source":"codex","completed":false}\'' }),
+      result('b2', 'logged'),
+      tool('b3', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b3', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(twoLogsOneCmd.met).toBe(true);
+
+    // 11. Finding prose mentioning "error" is accepted, while "Audit failed; no findings available." is rejected
+    const findingWithErrorWord = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline):\n- [INFORMATIONAL] format.ts:42 drops queued writes on error.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(findingWithErrorWord.met).toBe(true);
+
+    const failedWithNoFindingsWord = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): Started\nAudit failed; no findings available.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(failedWithNoFindingsWord.missing).toContain('edge-case-audit');
+
+    // 12. Later DIFF_BASE: unavailable invalidates earlier Step 4.5 small-diff classification
+    const invalidatedLater = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b1b', 'Bash', { command: 'git merge-base main HEAD' }),
+      result('b1b', 'DIFF_BASE: unavailable'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(invalidatedLater.missing).toContain('edge-case-audit');
+
+    // 13. Small frontend diff touching a high-risk gate path requires design under direct-dispatch
+    const smallFrontendHighRisk = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_FRONTEND=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 60\nCHANGED_PATHS: lib/ship-receipt.ts,src/App.tsx'),
+      tool('a1', 'Agent', { description: 'Testing specialist', prompt: 'Read review/specialists/testing.md' }),
+      result('a1', 'NO FINDINGS'),
+      tool('a2', 'Agent', { description: 'Edge-case audit', prompt: 'Review as a defensive-security and chaos engineer.' }),
+      result('a2', 'NO FINDINGS'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Pre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(smallFrontendHighRisk.missing).toContain('specialists-dispatched');
+    expect(smallFrontendHighRisk.items.find(i => i.id === 'specialists-dispatched')?.detail).toContain('design');
   });
 });

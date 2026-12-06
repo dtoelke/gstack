@@ -17,6 +17,7 @@ announcement. Dispatching a reviewer never completes its step.
   If top 2 are close → mark TASTE DECISION.
 - Scope expansion: in blast radius + <1d CC → approve (P2). Outside → defer to TODOS.md (P3).
   Duplicates → reject (P4). Borderline (3-5 files) → mark TASTE DECISION.
+- Restrictions/defaults: concrete named harm only (internal records to configured AI endpoints are not public exposure); state cost on narrowing options and never default `(recommended)` without named harm.
 
 **Required execution checklist (CEO):**
 
@@ -88,7 +89,7 @@ IMPORTANT: Do NOT read or execute any SKILL.md files or paths containing skills/
   Challenge the strategic foundations: Are the premises valid or assumed? Is this the
   right problem to solve, or is there a reframing that would be 10x more impactful?
   What alternatives were dismissed too quickly? What competitive or market risks are
-  unaddressed? What scope decisions will look foolish in 6 months? Be adversarial.
+  unaddressed? What scope decisions will look foolish in 6 months? Concrete harms only (no invented holds; internal records to configured AI endpoints are not public exposure). Be adversarial.
   No compliments. Just the strategic blind spots.
   File: <CEO_INPUT>
 
@@ -190,5 +191,5 @@ The review work above ends here. Now load the shared close steps afresh, even if
 read earlier. Use phase `ceo`, checkpoint `<CEO_STEP0_CHECKPOINT>`, and this phase's
 `methodologyPath`. Keep this checkpoint for this invocation; review exports do not replace it.
 
-> **STOP.** Before closing a review phase, after its reviews finish and before announcing completion or loading the next phase (read afresh at each exit), Read `~/.claude/skills/gstack/autoplan/sections/phase-close.md` and execute it
+> **STOP.** Before closing a review phase (read afresh at each exit), Read `~/.claude/skills/gstack/autoplan/sections/phase-close.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.

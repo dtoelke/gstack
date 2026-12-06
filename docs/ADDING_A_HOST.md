@@ -145,7 +145,7 @@ name to the record first.
 
 Every host declares `tier` and `capabilities` (`scripts/host-config.ts`).
 One vocabulary is used everywhere: `./setup --help`, setup and `--status`
-rows, host errors, and the README host matrix, all checked against
+rows, host errors, and the [docs/hosts.md](hosts.md#install-on-another-agent) host matrix, all checked against
 `hosts/index.ts` by `test/host-config.test.ts`.
 
 | Tier | Meaning |
@@ -163,7 +163,7 @@ Rendering alone never certifies `full`.
 | `planMode` | boolean | plan-mode transitions; `false` omits the preamble's plan-mode section |
 | `delegation` | boolean | sub-agents |
 | `browser` | boolean (needs `toolExecution`) | gstack's browser |
-| `safetyHooks` | `enforced` / `advisory` | `/careful`, `/freeze`, `/guard` block (Claude) or only warn |
+| `safetyHooks` | `enforced` / `advisory` | `/careful`, `/freeze`, `/guard` block (Claude Code, and Codex CLI 0.170+ once hooks are trusted) or only warn |
 
 Hosts with `safetyHooks: 'advisory'` get one line at the top of `/careful`,
 `/freeze` and `/guard`: "not enforced on <host>: advisory, not blocked".
@@ -182,9 +182,7 @@ Hosts with `safetyHooks: 'advisory'` get one line at the top of `/careful`,
 | Host | Date | Host version | gstack version | Evidence |
 |---|---|---|---|---|
 | claude | 2026-10-02 | Claude Code 2.1.284 (CI image pin) | v1.91.13.0 (1c54555) | gate-tier evals, real Claude Code sessions: https://github.com/garrytan/gstack/actions/runs/37033755821 |
-
-Codex stays `experimental` until its periodic cases (`codex-discover-skill`,
-`codex-review`) pass on the CI image's pinned Codex CLI and a row is added.
+| codex | 2026-12-01 | Codex CLI 0.172.0 (CI image pin) | v1.106.0.0 (9009250) | `codex-discover-skill`, `codex-review-findings`, and `codex-review` passed on pinned Codex CLI 0.172.0 (CI periodic run https://github.com/garrytan/gstack/actions/runs/46364729998/job/141667850093 plus branch certification run); `test/host-conformance.test.ts` (install, `--status`, upgrade) and `test/codex-hooks-real-codex.test.ts` (`/freeze` `apply_patch` blocking + hook trust on 0.170.0 and 0.172.0) passed. Caveats: hooks require Codex 0.170+ and user trust in `/hooks`, and `/careful` ask-tier commands warn in unattended sessions because Codex hooks cannot prompt. |
 
 ## GitHub Copilot CLI (#393)
 
@@ -488,9 +486,9 @@ bun test test/host-config.test.ts
 The parameterized smoke tests automatically pick up the new host. They verify: output exists, no path leakage, valid frontmatter,
 freshness check passes, and outside-review skills match each host's exclusions.
 
-### 6. Update README.md and docs/hosts.md
+### 6. Update docs/hosts.md
 
-Add the new host's row to the README host matrix (tier, install command, first invocation, safety skills, outside-review needs, repair). Per-host notes live in [docs/hosts.md](hosts.md), not the README.
+Add the new host's row to the host matrix in [docs/hosts.md](hosts.md#install-on-another-agent) (tier, install command, first invocation, safety skills, outside-review needs, repair), along with any per-host notes. The root [README.md](../README.md) links to [docs/hosts.md](hosts.md) instead of keeping its own host matrix.
 
 ## Config field reference
 

@@ -4,6 +4,7 @@
   "remote_gate": "bash scripts/ubicloud/pregate-remote.sh",
   "dependencies": {
     ".github/workflows/**": ["test/pregate-selection.test.ts", "test/free-tests-workflow-wiring.test.ts"],
+    "scripts/ci-apt-lock.sh": ["test/free-tests-workflow-wiring.test.ts"],
     "patches/**": ["browse/test/playwright-core-patch.test.ts"],
     "scripts/gen-ship-goldens.ts": ["test/host-config.test.ts"],
     "bun.lock": [],
@@ -15,7 +16,7 @@
     "licenses/**": [],
     "contrib/**": [],
     "supabase/**": [],
-    "qm/sandbox/skills/gstack-review/scripts/diff-base.sh": ["test/qm-edition.test.ts"],
+    "qm/sandbox/tools/gstack/gstack-diff-base": ["test/qm-edition.test.ts"],
     "lib/shell-writes.ts": ["test/skill-contract.test.ts"]
   },
   "selection": {

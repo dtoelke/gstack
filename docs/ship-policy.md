@@ -21,7 +21,7 @@ Tools: `gstack-ship-policy init|validate|show-effective|check-history`,
 `gstack-ship-queue` ([shared merge queue](#run-a-shared-merge-queue), [merge trains](#run-a-merge-train)),
 `gstack-evidence bundle|ancestor`. They share the exit table (`0` ok, `1`
 fail, `2` usage, `3` refused or needs a flag) and end every error line with a
-code from [troubleshooting.md](troubleshooting.md#queue-aware-ship-policy-restamp-tree-receipt-ship-receipt).
+code from [troubleshooting.md](../crew/docs/troubleshooting.md#queue-aware-ship-policy-restamp-tree-receipt-ship-receipt).
 
 <a id="schema-v1"></a>
 ## Schema v1
@@ -231,7 +231,7 @@ READY_RECEIPT: <state root>/ship-queue/ready/<repo key>/42-<head>.json (notes pu
 Under `changelog_fragments`, a `READY_RECEIPT:` line follows, written only when
 every check above passed; `land` refuses a pin without one. It says `notes
 pushed` only once origin holds the note; otherwise `ready` refuses with
-[`QUEUE_READY_NOTE_UNPUSHED`](troubleshooting.md#queue-ready-note-unpushed),
+[`QUEUE_READY_NOTE_UNPUSHED`](../crew/docs/troubleshooting.md#queue-ready-note-unpushed),
 as it does under a train, because `land` reads the note on origin.
 
 CI's Version Gate (`scripts/compare-pr-version.ts`) accepts that head as
@@ -297,7 +297,7 @@ suite replaced a red one (a branch-only `free-tests.yml` dispatch beside the red
 `CI_SUPERSEDED: <check> red run <id> replaced by <id> (suite <a> → <b>)` under
 the `ci:` line, one per replaced run, and `land` prints the same under its `CI:`
 line. It is a warning and changes no verdict; a rerun in the same suite prints
-nothing ([what to do](troubleshooting.md#ci-superseded)).
+nothing ([what to do](../crew/docs/troubleshooting.md#ci-superseded)).
 
 It refuses (`QUEUE_NOT_READY`) when the working tree has tracked edits, HEAD
 is not the PR's pushed head, CI at that exact head is not green, or the pregate
@@ -827,7 +827,7 @@ a narrow one. The READY block gains `screen: …`, and the receipt is written
 locally and to the notes ref. `READY_RECEIPT:` says `notes pushed` only after
 `ready` reads origin's notes ref back and finds the note; after three tries
 without it, `ready` refuses with
-[`QUEUE_READY_NOTE_UNPUSHED`](troubleshooting.md#queue-ready-note-unpushed),
+[`QUEUE_READY_NOTE_UNPUSHED`](../crew/docs/troubleshooting.md#queue-ready-note-unpushed),
 because `land` reads the note on origin. `--dry-run` prints the dispatch without sending
 it. Before dispatching, `ready` fetches the merge ref and requires its second
 parent to be the PR head and its first parent the current base: a missing,
@@ -1399,7 +1399,7 @@ unchanged.
 where `scope` names the docs roots the audit covered and `exception` is
 `{ accepted_by, date, via, reason }`, the owner's acceptance of a risk the
 audit could not clear. A `blocked` status with no exception is
-[`DOCS_AUDIT_BLOCKED`](troubleshooting.md#docs-audit-blocked) and nothing is
+[`DOCS_AUDIT_BLOCKED`](../crew/docs/troubleshooting.md#docs-audit-blocked) and nothing is
 written: only the owner accepts a documentation risk, so an unattended run
 stops there. With `--body`, the body's `## Documentation` section must carry
 the exception word for word (`Documentation exception: accepted by <owner>
@@ -1430,7 +1430,7 @@ runtime_lines=<n> class=<c> reasons=<…> inputs=base@<sha>,registry@<sha>,gate_
 a recorded gate scan counts only when its `head` is the full bound commit,
 otherwise the scan is unavailable and the head needs `full`. A receipt below the required
 depth, or one whose writer records `gstack_version` but no `review_depth`, is
-[`QUEUE_RECEIPT_DEPTH_RAISED`](troubleshooting.md#queue-receipt-depth-raised):
+[`QUEUE_RECEIPT_DEPTH_RAISED`](../crew/docs/troubleshooting.md#queue-receipt-depth-raised):
 the receipt is left unchanged and the fix is /gstack-ship on that head. A receipt with
 neither field predates depth receipts and is accepted as legacy. A carry
 recomputes the depth at the new head, rebinds the gate scan, and refuses when
@@ -1438,7 +1438,7 @@ the new head needs a deeper review than the receipt records (a test change that
 skips a test raises the diff to gate class), when `--head` is not the
 checked-out HEAD, when the receipt records `gstack_version` without
 `review_depth`, or when an owner exception no longer stands, each as
-[`RECEIPT_CARRY_REFUSED`](troubleshooting.md#receipt-carry-refused).
+[`RECEIPT_CARRY_REFUSED`](../crew/docs/troubleshooting.md#receipt-carry-refused).
 
 **`no_stop`.** The routine stops the run recorded and went on past, from
 `write --no-stop <json|@file>`: an array of `{ class, reason, evidence }`, with
@@ -1446,7 +1446,7 @@ checked-out HEAD, when the receipt records `gstack_version` without
 `gstack-no-stop` ledger here ([review-policy.md#no-stop](review-policy.md#no-stop)).
 
 **`review_loop_exception`.** Removed in GST-3562 part 4. `write --review-loop-exception`
-refuses with [`REVIEW_LOOP_EXCEPTION_INVALID`](troubleshooting.md#review-loop-exception-invalid)
+refuses with [`REVIEW_LOOP_EXCEPTION_INVALID`](../crew/docs/troubleshooting.md#review-loop-exception-invalid)
 and writes nothing: an open finding at the round cap ships only as a
 [ruled note](#ruled-notes). A receipt written before that still records one no
 longer stands: carry and the queue refuse it, so run /gstack-ship again.
@@ -1581,7 +1581,7 @@ kept files under an applied pattern come back through a second command,
 brief names. That command is bounded by its argument bytes (24,000 across all
 patterns, under Windows' command-line limit): a pattern whose kept files would
 pass the bound stops the plan with
-[`REVIEW_EXCLUDE_KEEP_TOO_LARGE`](troubleshooting.md#review-exclude-keep-too-large),
+[`REVIEW_EXCLUDE_KEEP_TOO_LARGE`](../crew/docs/troubleshooting.md#review-exclude-keep-too-large),
 which names the pattern, the kept count and why they are kept. A pattern is
 never dropped quietly: before GST-3158 it was left out with only a `skipped=`
 note, and the whole folder went to readers. Files that reach readers as
@@ -1730,8 +1730,12 @@ correctly excluded data file are coverage the owner gives up by policy.
 bytes=<b> kept=<k> content=<kind>:<n>,… source=<ref>@<sha12> digest=<sha256>`
 (`content=` counts the excluded files by kind: `binary`, `data`, `docs`, `log`), then up to 20
 `REVIEW_EXCLUDE_KEPT: <reason> <path>` lines (`--json` lists every one). A
-repository with no key anywhere prints none of these lines, and its plan, briefs
-and diff commands are byte for byte what they were.
+repository with no key anywhere prints none of these lines.
+
+In `gstack-review-plan --json`, `paths`, `per_path` and `deleted` omit excluded
+files but retain files kept in review. Use `path_counts` for exact totals,
+including excluded files and deletions, rather than counting the array entries.
+Use `--json-out <file>` to write the same JSON directly to a file instead of stdout.
 
 **The receipt, carry and the queue.** Each rendered brief records the digest it
 names in the review ledger, and `gstack-review-dispatch verify` prints
@@ -1773,10 +1777,10 @@ in up to 8 slices that share no file and together cover it
 ([review slices](review-policy.md#review-ceiling)). One file over the ceiling by
 itself, a diff that needs more than 8 slices, a slice whose paths take more than
 the 24,000 argument bytes one command may carry, or a standalone `render` stops with
-[`REVIEW_DIFF_TOO_LARGE`](troubleshooting.md#review-diff-too-large), exit 3, and a
+[`REVIEW_DIFF_TOO_LARGE`](../crew/docs/troubleshooting.md#review-diff-too-large), exit 3, and a
 fix chosen by where the policy stands; a `git diff` that fails or runs past
 120 seconds stops with
-[`REVIEW_DIFF_UNREADABLE`](troubleshooting.md#review-diff-unreadable), exit 1.
+[`REVIEW_DIFF_UNREADABLE`](../crew/docs/troubleshooting.md#review-diff-unreadable), exit 1.
 There is no override flag: the recovery is a policy PR on the base, or a split.
 
 <a id="readers"></a>
@@ -1912,8 +1916,10 @@ On any stopped review row, the final review and the native reader included,
 `gstack-review-read` names the findings that still need one: its UNVERIFIED reason
 ends `N finding(s) still need an owner ruling at this head: <fingerprint>
 (<severity>, <action>); …`, ten names at most. A `noted` or `deferred` CRITICAL is on
-that list, because neither action closes a CRITICAL, and a gate finding is listed
-with the `gate_id` its gate disposition needs, since a ruling never closes one
+that list, because neither action closes a CRITICAL—except a `deferred` CRITICAL
+placed outside the diff on an untouched base file (`locus: "outside"`, not a gate
+finding, verified against the git diff by `gstack-review-read`)—and a gate finding
+is listed with the `gate_id` its gate disposition needs, since a ruling never closes one
 (harness-evals#498, GST-3267). Nothing ruled is hidden:
 `gstack-approvals rulings` prints one `Ruled note: …` line per ruling for the
 Pre-Landing Review and the PR body, `gstack-ship-receipt write` records them as
@@ -2033,8 +2039,8 @@ skips the reader and `gstack-ship-receipt write` accepts that record, printing
 **Security findings stay private (GST-3076).** A PR body keeps every earlier
 version in its edit history, and a ruled, dispositioned, deferred or noted
 security finding is often a live exposure outside the PR's change. So every line
-gstack renders for a finding whose category is `security`, `auth`, `secret` or
-`red-team` (by its category, its reviewer or its `path:line:category`
+gstack renders for a finding whose category is `security`, `auth`, `secret`,
+`red-team` or `cross-cutting` (by its category, its reviewer or its `path:line:category`
 fingerprint) names no location and no reason: a ruling prints
 `Ruled note: redacted at <head12> ruled by <who> at <time>: security finding,
 details recorded privately (approval <id>)`, a gate disposition drops its owner
@@ -2049,9 +2055,9 @@ visibility lookup that can fail or change, and a private repository can go
 public with its PR history. As a backstop, `gstack-ship-receipt write` refuses a
 `--body` and `gstack-post` refuses any text that names a raw security
 fingerprint such as `src/x.ts:12:security`. Other findings print as before.
-The red-team reviewer tags every finding `red-team`, a statistics or scoring
+The cross-cutting (red-team) reviewer tags findings `red-team` or `cross-cutting`, a statistics or scoring
 fix included, so the owner can rule one not security class with `gstack-approvals
-rule --not-security` (only on a `path:line:red-team` fingerprint; a `security`,
+rule --not-security` (only on a `path:line:red-team` or `path:line:cross-cutting` fingerprint; a `security`,
 `auth` or `secret` finding stays security class, and the flag is refused while a
 /gstack-ship run is open on the checkout, so a run never lifts its own finding's redaction).
 That ruling's lines show its reason and its location as `<path>:<line> (red-team, ruled not security class)`.
@@ -2111,7 +2117,7 @@ range holds it; `gstack-approvals dispositions` prints one `Gate disposition: �
 line each for the PR body; `gstack-ship-receipt write` records them as
 `gate_dispositions` and refuses a `--body` that does not carry each line word for
 word; and the READY block prints each as `GATE_DISPOSITION:`
-([troubleshooting](troubleshooting.md#gate-finding-open-unattended)).
+([troubleshooting](../crew/docs/troubleshooting.md#gate-finding-open-unattended)).
 
 <a id="gate-disposition-acceptance"></a>
 **Who authorizes a disposition.** A lane is a same-user agent, so it can still forge
@@ -2139,7 +2145,7 @@ refuses, and so does a shallow clone that can't prove a row's ancestry: deepen i
 with `git fetch --unshallow` and rerun. It never trusts the receipt or the PR body for this, because the lane
 writes both. It prints each one as a `GATE_DISPOSITION:` line, then
 `GATE_DISPOSITIONS: applied=<ids> accepted=<ids> store=<file>`. It refuses with
-[`QUEUE_GATE_DISPOSITION`](troubleshooting.md#queue-gate-disposition), and merges
+[`QUEUE_GATE_DISPOSITION`](../crew/docs/troubleshooting.md#queue-gate-disposition), and merges
 nothing, when an applied disposition isn't accepted, an accepted id isn't applied,
 the receipt's `gate_dispositions` leave one out, change one or add one, or the PR
 body lacks its `Gate disposition:` line. The review rows stay on the lane's
@@ -2218,9 +2224,9 @@ instead of `defer`, and the loop stops at Step 9.4's third fixing cycle
 every finding is `scope: fix` on every pass, reviewers read the whole diff each
 time, and only the three-cycle fix cap stops the loop. `show-effective` prints the choice as a `ship: review_scope …`
 line, and the codes a refusal ends with are
-[`REVIEW_SCOPE_INPUT`](troubleshooting.md#review-scope-input),
-[`REVIEW_SCOPE_RANGE`](troubleshooting.md#review-scope-range) and
-[`REVIEW_SCOPE_LEDGER`](troubleshooting.md#review-scope-ledger).
+[`REVIEW_SCOPE_INPUT`](../crew/docs/troubleshooting.md#review-scope-input),
+[`REVIEW_SCOPE_RANGE`](../crew/docs/troubleshooting.md#review-scope-range) and
+[`REVIEW_SCOPE_LEDGER`](../crew/docs/troubleshooting.md#review-scope-ledger).
 
 <a id="base-red"></a>
 ## `base_red`: pausing /gstack-ship on a red base
@@ -2313,7 +2319,7 @@ Each proven path prints `MECHANICAL: <path> (<what>)` and counts as
 the docs audit carries it like a base path. A declared path that fails its
 proof keeps its route from before, and `finish` prints
 `ROUTE_MECHANICAL_REFUSED: <path> <reason>`
-([troubleshooting](troubleshooting.md#route-mechanical-refused)). That covers
+([troubleshooting](../crew/docs/troubleshooting.md#route-mechanical-refused)). That covers
 any other edit in the constant's file, a fixture value that doesn't match, a
 golden that doesn't regenerate, a constant the reviewed branch never took, a
 gate path and a landed stack parent. A fixture or golden whose constant isn't a
@@ -2391,7 +2397,7 @@ reader, when all of these hold:
 Each proven sidecar prints `UID_SIDECAR: <path> (beside <sibling>)`. Any other
 `.uid` keeps its old route, usually behavior, and `finish` prints
 `ROUTE_SIDECAR_REFUSED: <path> <reason>`
-([troubleshooting](troubleshooting.md#route-sidecar-refused)). A `.import` file
+([troubleshooting](../crew/docs/troubleshooting.md#route-sidecar-refused)). A `.import` file
 is never a candidate: its `[remap]` and `[params]` sections vary by importer,
 so nothing pins its content as tightly. A `.uid` a landed stack parent ships
 isn't a candidate either. `finish` records the proven sidecars with the
@@ -2502,7 +2508,7 @@ ancestor of HEAD and `git patch-id --verbatim` of the product diff against the
 base is the same at both heads (verbatim: whitespace counts, hunk line numbers
 do not). `--verbatim` needs git 2.39 or later: the carry probes `git --version`
 first and refuses an older git by name
-([`RECEIPT_GIT_TOO_OLD`](troubleshooting.md#receipt-git-too-old)) instead of
+([`RECEIPT_GIT_TOO_OLD`](../crew/docs/troubleshooting.md#receipt-git-too-old)) instead of
 falling back to the whitespace-stripping default, and a `git diff` or
 `patch-id` failure is reported with git's own first stderr line. When the
 patch-ids differ, the refusal names up to `CARRY_NAMED_PATHS` (20) product
@@ -2558,19 +2564,19 @@ carry's other checks would refuse, `--dry-run` refuses
 `--dry-run` writes it.
 
 A changed product path, or a product patch-id that differs, is
-[`RECEIPT_CARRY_PRODUCT_CHANGED`](troubleshooting.md#receipt-carry-product-changed)
+[`RECEIPT_CARRY_PRODUCT_CHANGED`](../crew/docs/troubleshooting.md#receipt-carry-product-changed)
 (exit 3; the refusal names the paths), except when the only difference is
 base context next to the branch's unchanged hunks, which carries with no
 reader (GST-3562), or a hunk the base merge spliced, which is
-[`RECEIPT_CARRY_SCOPED_REVIEW`](troubleshooting.md#receipt-carry-scoped-review)
+[`RECEIPT_CARRY_SCOPED_REVIEW`](../crew/docs/troubleshooting.md#receipt-carry-scoped-review)
 until one scoped reader clears the packet; a working tree with uncommitted
-changes is [`RECEIPT_CARRY_REFUSED`](troubleshooting.md#receipt-carry-refused).
+changes is [`RECEIPT_CARRY_REFUSED`](../crew/docs/troubleshooting.md#receipt-carry-refused).
 A `RECEIPT_CARRY_PRODUCT_CHANGED` on linear history against the reviewed base
 whose range-diff, plus the diff of the changed product paths, is at most 400
 lines and 64 KB, with no binary path and a receipt that
 records its review depth, also prints `RECHECK: advisory … packet=<file>`: one reader may read
 that packet for advice, but it never rebinds the receipt, so the head runs /gstack-ship and its plan
-reviews HEAD in full ([scoped re-check](troubleshooting.md#receipt-carry-recheck), J1; advice
+reviews HEAD in full ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck), J1; advice
 only since GST-2673, [rounds per pull request](review-policy.md#rounds-per-pull-request)).
 
 **Changed and context paths together (GST-1561).** When the base also moved
@@ -2617,7 +2623,7 @@ history, so a fresh clone carries too. The tree alone is not enough: a stacked
 branch rebased onto main after its base closed unmerged keeps its tree while
 its diff grows by the base's code, and that is `RECEIPT_CARRY_PRODUCT_CHANGED`.
 Any other tree is
-[`RECEIPT_CARRY_TREE_MISMATCH`](troubleshooting.md#receipt-carry-tree-mismatch),
+[`RECEIPT_CARRY_TREE_MISMATCH`](../crew/docs/troubleshooting.md#receipt-carry-tree-mismatch),
 which names HEAD's tree and the covered trees. A receipt from before
 `head_tree` existed, whose head is not in this clone, is
 `RECEIPT_CARRY_REFUSED`: run `/gstack-ship` on the new head. A refusal never
@@ -2648,7 +2654,7 @@ review loop or Step 14.5's docs audit for a carried receipt:
 
 A receipt that records a pregate never rebinds without a current one:
 `carry` without `--pregate` (or with a stale one) is
-[`RECEIPT_CARRY_PREGATE_STALE`](troubleshooting.md#receipt-carry-pregate-stale)
+[`RECEIPT_CARRY_PREGATE_STALE`](../crew/docs/troubleshooting.md#receipt-carry-pregate-stale)
 and leaves the body unchanged. A crew that reran the whole `/gstack-ship` after every
 base merge should run this sequence instead.
 
@@ -2690,7 +2696,7 @@ Stages, each journaled in `.gstack/tmp/restamp-journal.json`:
 
 0. **restamp_command** (only when the policy sets it): the repo's own restamp, see [restamp_command](#restamp-command).
 1. **version**: `gstack-version-bump write --version <X>` in the staging worktree (VERSION, the manifest, npm lockfiles); skipped when `restamp_command` owns the version. The manifest gets the npm-valid three-part form, except when the policy lists it in `stamp_paths` or `stamp_files` and its copy at the base holds four parts (gbrain's convention): then it keeps the full version (`--manifest-form full`) and the stage detail says so.
-2. **release_tool**: the policy command, under the contract below.
+2. **release_tool**: the policy command, under the contract below. It keeps this place in the journal but runs once, after the changelog and stamp_paths stages, so it sees their output. A product file the earlier stages left changed outside the allowed set must keep its bytes (`RESTAMP_OUTPUT_OUTSIDE_ALLOWED`), and when the tool changes the CHANGELOG it is checked again: removing the file, dropping folded fragment entries or failing the heading checks refuses the restamp.
 3. **changelog**: the PR's `[Unreleased]` or old-version section moves to the top under `<X>`, above its predecessor's entry. A duplicate heading the PR introduces (`CHANGELOG_DUPLICATE_HEADING`: the headings are counted against the base's CHANGELOG at `origin/<base>` and at the fork point, so a version the base already heads twice passes as long as the PR adds no further copy) and a top entry that is not `<X>` (`CHANGELOG_TOP_MISMATCH`) are errors; the section being re-headed itself may exist only once.
 4. **stamp_paths**: exact `(was X)`, `since: X` and `vX` rewrites, plus every `stamp_patterns` template, within `stamp_paths` and `stamp_files`. A quote around X in the first two forms is part of the form and is kept as written: `since: 'X'`, `since: "X"`, `(was 'X')` and `(was "X")` move like the bare ones (the shape of a quoted source row such as gbrain's `{ since: '0.60.468.0', … }`), an opened quote must close right after X (`since: '1.2.3-beta'` and `since: '1.2.3"` are not the form, in the writer and in the tree receipt alike), and `vX` already accepts a quote before the `v`. Which X moves is decided by provenance. The branch's own tentative stamp (its VERSION when it moved past base) and `--was <X>`, when given, are each rewritten on every line of every stamp file. Beyond that, only lines the branch itself added are read, by their position in the file (`git diff --unified=0` from the fork point), so a base line with the same text, or a CRLF checkout whose diff is LF-normalized, is told apart: a stamp-form mention there of a version newer than the version at the branch's fork point is a tentative stamp and moves (this is what finds a quoted row after a lost slot and a merge of the base, since the base's release is newer than the fork point), with one limit on the built-in forms: a version newer than the one being stamped moves only when the branch itself recorded it (its version source at the fork point or at any commit in `<base>..HEAD`, every parent walked, so a train or land merge of the pin still reads the pin's own claims), because no queue handed the branch a version above the one it gets now, so a third party's `QM v0.1.15` on a line the branch added to a README in `stamp_files` stays exactly as written (GST-1245). A `stamp_patterns` slot keeps the plain fork-point bound (#3512), and a version only a slot vouches for moves inside that slot alone, never in a built-in form beside it. A third-party version between the fork point and the version being stamped is still read as a tentative stamp: keep such references out of stamp files, or out of a stamp form. So does one of the fork-point version itself (a row the branch wrote at the version it forked from instead of a next version is its own stale stamp; a branch-added mention older than the fork point stays), and when the branch has no stamp of its own because its VERSION equals the base's and its fork point is the base itself (a branch rebased onto the base after it reached X, or one never stamped) a mention of the base version on a line it added is its stale stamp and moves too, while the same version on a line the base already carries is the base's release and stays. The stage detail names both counts per file (`VERSION equals base X, so X moved only on lines this branch added and stayed on the base's own lines (<file>: N moved, M kept)`), so the stamp commit shows which lines moved and why. A line the base added since the fork point is the base's even when that diff shows it (a merge of the base on the branch, committed or still staged, brings every line the base added since the fork into the diff from the fork point, main's own release keys included): it is left out, the detail says `N line(s) the base added since the fork point are the base's, not this branch's, and stay (<file>: N)`, and a base diff git cannot run refuses the stage (`POLICY_SOURCE_UNAVAILABLE`, `cannot diff <since>..<base> for the stamp_paths stage`) rather than reading as an empty set that would move the base's lines again. The rule reads line ownership, not meaning: a branch-added line inside `stamp_paths` that means the base's own release in a stamp form (`Requires vX or later` written on a branch forked at X) moves with it, which the `--dry-run` diff and the per-file counts show before anything is written; write such a reference outside a stamp form, or keep that file out of `stamp_paths`. `--was X` is the opposite tool: it rewrites X everywhere, the base's own lines included, and re-heads the CHANGELOG section `## [X]`. Only the repo's own version width counts, so a 3-digit dependency pin in a 4-digit repo is never a candidate. The checks that accept a stamp commit read the same bound as the writer (`stampOnlyLine` with the branch's side in `lib/stamp-only.ts`): the tree receipt behind `stamp`, `verify` and the gate-ahead replay, the merge train's stamp and verify checks (each reading the slot's predecessor, the gated commit's first parent, as the base), the /gstack-ship receipt carry, and finish's route each take a moved version on a line the branch added at or above the fork-point version, and on any other line at or above the gated head's VERSION; in a built-in form a moved version above the new one must also be one the writer moves there (the gated head's VERSION on any line, a version the branch recorded on its own lines), so a rewritten third-party version reads as product (GST-1245). A branch line is named by its position in the gated file, so a base line whose text duplicates a line the branch added keeps the gated head's bound (GST-979). When the stamp keeps the VERSION (a slot that keeps its claim), only the branch's own lines may move, so a base line moved by hand is refused. The carry follows a stamp on the branch's own rows in a stamp file the branch also changed as product when every changed line of that file sits at a branch-added position, the file keeps its mode, the base did not touch it and the rest of the product diff is unchanged (`a stamp on the branch's own rows` in the carry reason, GST-980).
 5. **mirror**: tier 2; declared and validated, reported as not run.
@@ -2783,7 +2789,7 @@ The front matter may also mark the change important for the stable release:
 `important: security|regression|data-loss|blocker` (one value, beside any
 `bump:`; any other key or value is `CHANGELOG_FRAGMENT_INVALID`). A gated change
 with that field reaches `stable` through [the daily
-check](releases.md#the-daily-check) once `stable` is 24 hours old, instead of
+check](../crew/docs/release-cut.md#the-daily-check) once `stable` is 24 hours old, instead of
 waiting for Monday or Thursday. Mark only what the table there allows; the
 reviewer checks the claim with the diff. A READY whose fragment carries the
 field says `rides the daily cut` and names the value, and the Captain stamps a
@@ -3062,7 +3068,7 @@ body plain: they become main's history.
   `tree.json` without `rerun_files`, or with an empty list, prints exactly as
   before. A `rerun_files` that is not a list of paths, or `attempts` that is not
   a list of attempt numbers, refuses that run
-  ([`CI_CARRY_RERUN_MALFORMED`](troubleshooting.md#ci-carry-rerun-malformed)).
+  ([`CI_CARRY_RERUN_MALFORMED`](../crew/docs/troubleshooting.md#ci-carry-rerun-malformed)).
 
 <a id="land-direct-contract"></a>
 #### Every check land makes
@@ -3084,18 +3090,18 @@ release-file rows):
 |---|---|
 | the base policy sets `merge: direct` | `QUEUE_NOT_READY` |
 | the PR is open, on the base, from this repository | `QUEUE_NOT_READY`, `QUEUE_TRAIN_UNTRUSTED` |
-| the PR head is the pin | [`QUEUE_LAND_PIN_MOVED`](troubleshooting.md#queue-land-pin-moved) |
+| the PR head is the pin | [`QUEUE_LAND_PIN_MOVED`](../crew/docs/troubleshooting.md#queue-land-pin-moved) |
 | the PR body's /gstack-ship receipt is bound to the pin | `QUEUE_RECEIPT_MISSING`, `QUEUE_RECEIPT_STALE` |
-| the receipt's `base` is the queue's base | [`QUEUE_RECEIPT_BASE_MISMATCH`](troubleshooting.md#queue-receipt-base-mismatch) |
-| every owner gate disposition the approval store applies at the pin is accepted with `--accept-gate-disposition <id>`, every accepted id is applied, and the receipt and PR body list exactly those ([gate dispositions](#gate-disposition-acceptance)) | [`QUEUE_GATE_DISPOSITION`](troubleshooting.md#queue-gate-disposition) |
+| the receipt's `base` is the queue's base | [`QUEUE_RECEIPT_BASE_MISMATCH`](../crew/docs/troubleshooting.md#queue-receipt-base-mismatch) |
+| every owner gate disposition the approval store applies at the pin is accepted with `--accept-gate-disposition <id>`, every accepted id is applied, and the receipt and PR body list exactly those ([gate dispositions](#gate-disposition-acceptance)) | [`QUEUE_GATE_DISPOSITION`](../crew/docs/troubleshooting.md#queue-gate-disposition) |
 | a READY note from `ready` exists at the pin | `QUEUE_NOT_READY` |
-| no freeze is active (with `--repair`: one is, and its repair slot is free or already this pin; a backstop freeze left from before `release_gate` only warns; see [direct freeze](#direct-freeze)) and no land lock is held | [`QUEUE_TRAIN_FROZEN`](troubleshooting.md#queue-train-frozen), `QUEUE_NOT_READY`, `QUEUE_LAND_LOCKED` |
-| VERSION, the `package.json` version, the CHANGELOG and `.gstack/version-path` are unchanged since the merge base | [`QUEUE_LAND_STAMPED`](troubleshooting.md#queue-land-stamped) |
-| every check at the pin is green with none pending, and each `changelog_fragments.required_checks` entry passed there | [`QUEUE_LAND_CHECKS`](troubleshooting.md#queue-land-checks) |
-| GitHub reports the PR `MERGEABLE` and `CLEAN` | [`QUEUE_LAND_NOT_CLEAN`](troubleshooting.md#queue-land-not-clean) |
+| no freeze is active (with `--repair`: one is, and its repair slot is free or already this pin; a backstop freeze left from before `release_gate` only warns; see [direct freeze](#direct-freeze)) and no land lock is held | [`QUEUE_TRAIN_FROZEN`](../crew/docs/troubleshooting.md#queue-train-frozen), `QUEUE_NOT_READY`, `QUEUE_LAND_LOCKED` |
+| VERSION, the `package.json` version, the CHANGELOG and `.gstack/version-path` are unchanged since the merge base | [`QUEUE_LAND_STAMPED`](../crew/docs/troubleshooting.md#queue-land-stamped) |
+| every check at the pin is green with none pending, and each `changelog_fragments.required_checks` entry passed there | [`QUEUE_LAND_CHECKS`](../crew/docs/troubleshooting.md#queue-land-checks) |
+| GitHub reports the PR `MERGEABLE` and `CLEAN` | [`QUEUE_LAND_NOT_CLEAN`](../crew/docs/troubleshooting.md#queue-land-not-clean) |
 | land takes the land lock (`land-pin:<pin>` journal, phase `merging`) and re-fetches `origin/main`; it takes over a lock an earlier `land --pin` run of the same PR left, and another lander's lock whose land exited or expired ([the land lock can't go stale](#land-lock)); `--break-lock` breaks a stale lock of unknown state under the usual rules, never a running land's | `QUEUE_LAND_LOCKED`, `QUEUE_NOT_READY` |
-| when the base moved past the pin's merge base and the base policy lists `land.merged_checks`: `--allow-repo-commands` was passed, the pin merges onto the tip without a conflict, and every command passes on that merged tree | [`REPO_COMMANDS_NOT_ALLOWED`](troubleshooting.md#repo-commands-not-allowed), [`QUEUE_LAND_NOT_CLEAN`](troubleshooting.md#queue-land-not-clean), [`QUEUE_LAND_MERGED_CHECKS`](troubleshooting.md#queue-land-merged-checks) |
-| when the base moved past the pin's merge base and the base policy sets `land.merged_ci`: the workflow's run on the merged commit is green, and `lib/run-evidence.ts` accepts it under the named run profile with the merged tree as its tested tree | [`QUEUE_LAND_MERGED_CHECKS`](troubleshooting.md#queue-land-merged-checks) (a red run), `QUEUE_NOT_READY` |
+| when the base moved past the pin's merge base and the base policy lists `land.merged_checks`: `--allow-repo-commands` was passed, the pin merges onto the tip without a conflict, and every command passes on that merged tree | [`REPO_COMMANDS_NOT_ALLOWED`](../crew/docs/troubleshooting.md#repo-commands-not-allowed), [`QUEUE_LAND_NOT_CLEAN`](../crew/docs/troubleshooting.md#queue-land-not-clean), [`QUEUE_LAND_MERGED_CHECKS`](../crew/docs/troubleshooting.md#queue-land-merged-checks) |
+| when the base moved past the pin's merge base and the base policy sets `land.merged_ci`: the workflow's run on the merged commit is green, and `lib/run-evidence.ts` accepts it under the named run profile with the merged tree as its tested tree | [`QUEUE_LAND_MERGED_CHECKS`](../crew/docs/troubleshooting.md#queue-land-merged-checks) (a red run), `QUEUE_NOT_READY` |
 
 Release outputs (the agents digest) are checked by the Version Gate, which must
 be green at the pin: it accepts an output only when it equals what the release
@@ -3208,7 +3214,7 @@ from the re-fetch to the merge, but a merge outside gstack can still land in
 between. When that parent is neither the base land checked nor
 one the pin contains, main moved between the check and the merge: land runs
 `land.merged_checks` again on the landed tree, and reports
-[`QUEUE_LAND_UNVERIFIED`](troubleshooting.md#queue-land-unverified) when they
+[`QUEUE_LAND_UNVERIFIED`](../crew/docs/troubleshooting.md#queue-land-unverified) when they
 fail or the key is absent. Last, it writes a `land` note on `refs/notes/gstack-trains`
 and releases the lock. Land refreshes the lock right before the merge and
 refuses if another lander broke it meanwhile. A rerun after GitHub merged goes
@@ -3314,10 +3320,10 @@ until a green release gate sits on a commit that contains its main
    the gate. It writes `cleared_at`
    and `cleared_by: "repair #<n>; backstop <run> green on <sha>"` and prints
    `BACKSTOP: freeze cleared (…)`. A green gate without that evidence prints
-   [`BACKSTOP: green, but the freeze stands: <why>`](troubleshooting.md#backstop-freeze-stands).
+   [`BACKSTOP: green, but the freeze stands: <why>`](../crew/docs/troubleshooting.md#backstop-freeze-stands).
    No green gate, no clear.
 4. A red gate keeps the freeze and rewrites its reason with the new run
-   ([`BACKSTOP: red, and the queue is already frozen`](troubleshooting.md#backstop-red-frozen)).
+   ([`BACKSTOP: red, and the queue is already frozen`](../crew/docs/troubleshooting.md#backstop-red-frozen)).
    When that main contains the admitted repair's merge and the gate concluded
    `failure`, the repair is spent: the slot is freed for the next `--repair`. A
    gate that never judged it (no run, cancelled, past the deadline) keeps the
@@ -3341,7 +3347,7 @@ Under `merge: direct`, VERSION, the `package.json` version, CHANGELOG.md, the
 release outputs and the `stamp_paths` constants move only in a release PR.
 Before each regular stable cut (Monday and Thursday), and in the same turn it
 lands a PR whose fragment carries `important:` ([the daily
-check](releases.md#the-daily-check)), the Captain runs:
+check](../crew/docs/release-cut.md#the-daily-check)), the Captain runs:
 
 ```bash
 gstack-release-stamp open            # --dry-run prints the stamp and creates nothing
@@ -3358,7 +3364,7 @@ bump any fragment declares (the policy `bump` when none does). It reruns the
 release tool, and it moves a tentative `stamp_paths` mention (a `*_KEY_VERSION`
 a PR wrote ahead of its release) on lines added since the last version change.
 With no fragment on main it refuses with
-[`RELEASE_STAMP_EMPTY`](troubleshooting.md#release-stamp-empty). The release
+[`RELEASE_STAMP_EMPTY`](../crew/docs/troubleshooting.md#release-stamp-empty). The release
 PR's body lists one line per change, never a subsection heading.
 To correct a fragment already on main, land a small PR before the stamp that deletes it and adds the corrected text under a new file name (an edit in place is `CHANGELOG_FRAGMENT_INVALID`): `--release` refuses any head but a clean `origin/main`, so the release itself never carries the fix.
 
@@ -3372,7 +3378,7 @@ none added, the version equal to the base's plus their bump, every
 other change a stamp by the [tree receipt](#tree-receipt)'s rules, and a
 changed release output equal to what the release tool generates at the new
 version. A release may not delete a release output. Anything more is
-[`RELEASE_STAMP_INVALID`](troubleshooting.md#release-stamp-invalid), and
+[`RELEASE_STAMP_INVALID`](../crew/docs/troubleshooting.md#release-stamp-invalid), and
 nothing merges. A rerun after GitHub merged the release fetches the pin first,
 then reads the pin's parent, the main commit it was stamped on, and checks that
 the release merged onto it; a parent it can't read is `QUEUE_NOT_READY`, never
@@ -3662,6 +3668,5 @@ Approved by <owner> <YYYY-MM-DD> via <plan sha|comment or review URL|ref> [for <
 The citation must be authored by a ship-policy maintainer and bound to the
 current `<class>@<digest12>` token (or the class name plus every affected path),
 so approvals for earlier revisions or unrelated work do not carry over.
-See [troubleshooting.md](troubleshooting.md#approval-classes-invalid) for
+See [troubleshooting.md](../crew/docs/troubleshooting.md#approval-classes-invalid) for
 error codes and remediation.
-

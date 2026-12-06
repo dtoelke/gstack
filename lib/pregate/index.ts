@@ -178,13 +178,42 @@ export function pregateMirrorPath(tree: string, env: NodeJS.ProcessEnv = process
 }
 
 /**
+ * Why a by-tree pregate mirror cannot stand in for a checkout's own record,
+ * or null. The mirror is keyed by tree alone, so any pregate run anywhere mints
+ * one; the mirror must hold every tests-stage check (a `--only timing` or
+ * preflight-only run is not evidence), be recorded against the same base, and
+ * not come from `--policy-from head`.
+ */
+export function mirrorGap(file: PregateFile, base: string): string | null {
+  const baseBranch = base.replace(/^origin\//, '');
+  if (!(file.base ?? '').startsWith(`origin/${baseBranch}@`)) return `recorded against ${file.base ?? 'no base'}, not origin/${baseBranch}`;
+  if (file.policy?.startsWith('head ')) return 'recorded under the unreviewed head policy';
+  const missing = CHECKS.filter(c => c.stage === 'tests' && !file.checks.some(k => k.id === c.id)).map(c => c.id);
+  return missing.length ? `a run without the tests stage (${missing.join(', ')})` : null;
+}
+
+/** Best-effort atomic publish of a pregate JSON payload to the shared by-tree mirror; returns true when published. */
+export function mirrorPregateFile(tree: string, json: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!/^[0-9a-f]{12,128}$/.test(tree)) return false;
+  try {
+    const mirror = pregateMirrorPath(tree, env);
+    fs.mkdirSync(path.dirname(mirror), { recursive: true });
+    fs.writeFileSync(`${mirror}.${process.pid}.tmp`, json);
+    fs.renameSync(`${mirror}.${process.pid}.tmp`, mirror);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Write the record, then mirror the same bytes under the state root by tree
  * (pregateMirrorPath), so a checkout that did not run the pregate (a lane
  * whose `--remote` run had to happen in a separate clone) can still find the
  * verdict for its tree through `gstack-ship-queue ready`. The mirror is best
  * effort: a failure to write it never fails the record.
  */
-export function writePregateFile(repoRoot: string, rel: string, file: PregateFile): string {
+export function writePregateFile(repoRoot: string, rel: string, file: PregateFile, opts?: { mirror?: boolean }): string {
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const errors: ValidationError[] = [];
@@ -193,24 +222,26 @@ export function writePregateFile(repoRoot: string, rel: string, file: PregateFil
   if (errors.length) throw new Error(`pregate.json does not validate: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   const json = JSON.stringify(plain, null, 2) + '\n';
   fs.writeFileSync(abs, json);
-  if (/^[0-9a-f]{12,128}$/.test(file.tree)) {
-    try {
-      const mirror = pregateMirrorPath(file.tree);
-      fs.mkdirSync(path.dirname(mirror), { recursive: true });
-      fs.writeFileSync(`${mirror}.${process.pid}.tmp`, json);
-      fs.renameSync(`${mirror}.${process.pid}.tmp`, mirror);
-    } catch {}
+  if (opts?.mirror !== false) {
+    mirrorPregateFile(file.tree, json);
   }
   return abs;
 }
 
-export function readPregateFile(file: string): { file: PregateFile | null; errors: ValidationError[] } {
+export function parsePregateJson(raw: string, source: string): { file: PregateFile | null; errors: ValidationError[] } {
   const errors: ValidationError[] = [];
   let parsed: unknown;
-  try { parsed = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (e: any) { return { file: null, errors: [{ code: 'ARTIFACT_INVALID_JSON', path: file, message: e.message }] }; }
-  checkSchema(parsed, ARTIFACT_SCHEMAS.pregate, '', errors, file);
+  try { parsed = JSON.parse(raw); }
+  catch (e: any) { return { file: null, errors: [{ code: 'ARTIFACT_INVALID_JSON', path: source, message: e.message }] }; }
+  checkSchema(parsed, ARTIFACT_SCHEMAS.pregate, '', errors, source);
   return { file: errors.length ? null : (parsed as PregateFile), errors };
+}
+
+export function readPregateFile(file: string): { file: PregateFile | null; errors: ValidationError[] } {
+  let raw: string;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (e: any) { return { file: null, errors: [{ code: 'ARTIFACT_INVALID_JSON', path: file, message: e.message }] }; }
+  return parsePregateJson(raw, file);
 }
 
 export interface Verification { ok: boolean; code?: 'PREGATE_STALE' | 'PREGATE_REMOTE_UNCLEARED' | 'PREGATE_INCOMPLETE' | 'PREGATE_ENVIRONMENT' | 'PREGATE_LANE_FAILED'; message: string; current: boolean; uncleared: PregateRemote[] }
@@ -283,7 +314,7 @@ function userPolicyChange(file: PregateFile): string | null {
   return `${absent} now holds a user-owned policy, and pregate.json was recorded under the defaults; rerun gstack-pregate`;
 }
 
-export interface ClearInput { runUrl?: string; bundleLane?: string; receiptPath?: string; runs?: string[]; evidence?: RunCheck; flaky?: FlakyInput; allowRepoCommands?: boolean; /** The branch whose run profiles `evidence` holds (gstack-pregate clear: the record's own); absent, origin/HEAD's. */ base?: string }
+export interface ClearInput { runUrl?: string; runUrls?: string[]; bundleLane?: string; receiptPath?: string; runs?: string[]; evidence?: RunCheck; flaky?: FlakyInput; allowRepoCommands?: boolean; /** The branch whose run profiles `evidence` holds (gstack-pregate clear: the record's own); absent, origin/HEAD's. */ base?: string }
 /** What a run clear needs: the base branch's run profiles, the verifier's dependencies, the clock, and the remote gate's inventory. */
 export interface RunCheck { repo: string; deps: RunDeps; profiles: Record<string, RunProfile>; gateRuns: RemoteGateRuns | null; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: (p: RunProfile) => boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove; inventory: (command: string, tree: string, selected?: string[]) => string[] | { error: string }; failures?: FailureDeps }
 export type ClearDecision = { receipt: string; attested: boolean; substitution?: PregateReceiptSubstitution; exception?: PregateException } | { refused: 'usage' | 'PREGATE_RECEIPT_INVALID'; message: string; fix?: string };
@@ -311,20 +342,35 @@ export type ClearDecision = { receipt: string; attested: boolean; substitution?:
  * base declares remote_gate_runs. `flaky` (`--flaky-exception`) takes runs with failures the same way under an owner's
  * grant (lib/pregate/flaky-exception.ts).
  */
+const expandRunRefs = (refs: readonly string[]): string[] => refs.flatMap(r => {
+  const t = r.trim();
+  const parts = t.split(/,(?=\s*(?:https?:\/\/|\d+(?:\s*,|\s*$)))/i).map(s => s.trim());
+  return parts.length > 1 && (parts[0]!.search(/[?#]/) < 0 || /^https?:\/\//i.test(parts[1]!)) ? parts : [t];
+});
+
+/** Public-safe receipt reference for pregate.json: repo-relative inside repoRoot, basename outside (never a home directory path). */
+function receiptRef(receiptPath: string, repoRoot: string): string {
+  const abs = path.resolve(receiptPath);
+  const rel = path.relative(path.resolve(repoRoot), abs);
+  const safe = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : path.basename(abs);
+  return (safe || 'receipt').replace(/\s+/g, '_');
+}
+
 export function clearDecision(file: PregateFile, lane: string, input: ClearInput, repoRoot: string): ClearDecision {
   const list = file.requires_remote ?? [];
   const target = list.find(r => r.lane === lane);
   if (!target) return { refused: 'usage', message: `no requires-remote obligation named ${lane}; obligations: ${list.map(r => r.lane).join(', ') || '(none)'}` };
+  const rawRunUrls = [...(input.runUrls ?? []), ...(input.runUrl !== undefined ? [input.runUrl] : [])];
   if (input.flaky) {
     const cases = parseCases(input.flaky.cases);
     if (!Array.isArray(cases)) return cases;
-    const refs = [...(input.runs ?? []), ...(input.runUrl ? [input.runUrl] : [])];
+    const refs = expandRunRefs([...(input.runs ?? []), ...rawRunUrls]);
     if (!refs.length) return { refused: 'usage', message: '--flaky-exception needs --run <id|url>: an exception reads GitHub Actions runs' };
     if (!input.flaky.pr) return { refused: 'usage', message: '--flaky-exception needs --pr <n>, the pull request the grant binds' };
     return clearByRuns(file, lane, refs, input.evidence, repoRoot, { ...input.flaky, cases }, input.allowRepoCommands, input.base);
   }
   const profiled = input.evidence && (lane === REMOTE_GATE_LANE ? input.evidence.gateRuns : input.evidence.profiles[lane]);
-  if (input.runs?.length || (input.runUrl && profiled)) return clearByRuns(file, lane, [...(input.runs ?? []), ...(input.runUrl ? [input.runUrl] : [])], input.evidence, repoRoot, undefined, input.allowRepoCommands, input.base);
+  if (input.runs?.length || (rawRunUrls.length && profiled)) return clearByRuns(file, lane, expandRunRefs([...(input.runs ?? []), ...rawRunUrls]), input.evidence, repoRoot, undefined, input.allowRepoCommands, input.base);
   if (input.bundleLane && profiled && lane !== REMOTE_GATE_LANE) return { refused: 'usage', message: `${lane} has a run profile on the base branch; clear it with --run <id|url>, which verifies the run` };
   if (target.lane === REMOTE_GATE_LANE) {
     if (!input.receiptPath) return { refused: 'usage', message: `${lane} clears only with --receipt <file> holding the remote gate's PREGATE_REMOTE: tree=… tests=… failed=… line (a run URL is not checkable); or rerun gstack-pregate --remote` };
@@ -343,18 +389,21 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     const problem = remoteReportProblem(report, substitution ? report.tree : file.tree);
     if (problem) return { refused: 'PREGATE_RECEIPT_INVALID', message: `${problem}; ${lane} stays uncleared` };
     const accepted = substitution ? ` accepted-for=${file.tree.slice(0, 12)} stamp-only=${substitution.files.length}` : '';
-    return { receipt: `remote-gate tree=${report.tree.slice(0, 12)} tests=${report.tests}${accepted} receipt=${path.resolve(input.receiptPath)} sha256=${createHash('sha256').update(text).digest('hex').slice(0, 12)}`, attested: false, substitution };
+    return { receipt: `remote-gate tree=${report.tree.slice(0, 12)} tests=${report.tests}${accepted} receipt=${receiptRef(input.receiptPath, repoRoot)} sha256=${createHash('sha256').update(text).digest('hex').slice(0, 12)}`, attested: false, substitution };
   }
   if (input.receiptPath) return { refused: 'usage', message: `--receipt applies only to ${REMOTE_GATE_LANE}; clear ${lane} with --run-url <url>${target.workflow === 'test_backend' ? '' : ' or --bundle-lane <label>'}` };
+  const expandedRunUrls = expandRunRefs(rawRunUrls);
+  if (expandedRunUrls.length > 1) return { refused: 'usage', message: `${lane} accepts one --run-url; got ${expandedRunUrls.length}` };
+  const singleRunUrl = expandedRunUrls[0];
   if (target.workflow === 'test_backend') {
-    if (!input.runUrl) return { refused: 'usage', message: `${lane} clears with --run-url <url>` };
-    return { receipt: `attested:${input.runUrl}`, attested: true };
+    if (!singleRunUrl) return { refused: 'usage', message: `${lane} clears with --run-url <url>` };
+    return { receipt: `attested:${singleRunUrl}`, attested: true };
   }
-  if (input.runUrl && input.evidence) {
+  if (singleRunUrl && input.evidence) {
     const repo = input.evidence.repo;
     const invalid = (why: string, fix: string): ClearDecision => ({ refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=${why}; ${lane} stays uncleared`, fix });
-    const id = parseRunRef(input.runUrl.replace(/[?#].*$/, ''), repo);
-    if (id === null) return invalid(`run_ref_invalid — ${JSON.stringify(input.runUrl)} is not a run id or a run URL on ${repo}`, `pass the run's numeric id or https://github.com/${repo}/actions/runs/<id>`);
+    const id = parseRunRef(singleRunUrl.replace(/[?#].*$/, ''), repo);
+    if (id === null) return invalid(`run_ref_invalid — ${JSON.stringify(singleRunUrl)} is not a run id or a run URL on ${repo}`, `pass the run's numeric id or https://github.com/${repo}/actions/runs/<id>`);
     let run: ApiRun | null;
     try { run = input.evidence.deps.run(id); }
     catch (e: any) { return invalid(`api_error — reading run ${id} failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
@@ -405,7 +454,7 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     if (moved) return invalid(`run_changed — ${moved}`, `wait for run ${id} to finish green, ${green}`);
     return { receipt: `https://github.com/${repo}/actions/runs/${id}/attempts/${run.run_attempt}`, attested: false };
   }
-  const receipt = input.runUrl ?? (input.bundleLane ? `bundle-lane:${input.bundleLane}` : undefined);
+  const receipt = singleRunUrl ?? (input.bundleLane ? `bundle-lane:${input.bundleLane}` : undefined);
   if (!receipt) return { refused: 'usage', message: `${lane} clears with --run-url <url> or --bundle-lane <label>` };
   return { receipt, attested: false };
 }

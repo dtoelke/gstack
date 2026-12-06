@@ -13,7 +13,7 @@ import { approvalSummary } from './approval-citations';
 import { FRAGMENT_README } from './changelog-fragments';
 import { renderIssueLines } from './issue-links';
 import { matchesAny } from './ship-policy';
-import { INTERNAL_ID, ruledNoteText } from './ruled-notes';
+import { fingerprintAliases, INTERNAL_ID, ruledNoteText } from './ruled-notes';
 import { gateDispositionText } from './gate-dispositions';
 import { laneExceptionBodyLines } from './test-lane-exception';
 import { rerunMarker } from './run-evidence';
@@ -32,6 +32,11 @@ export const runId = (run: string) => run.replace(/[\\/]+$/, '').split(/[\\/]/).
 export const sameRun = (a: unknown, b: unknown) => typeof a === 'string' && typeof b === 'string' && runId(a) === runId(b);
 /** A home directory at the start of a path or after a separator: `/home/<u>/`, `/Users/<u>/`, `/root/` or `C:\\Users\\`. */
 const HOME_PATH = /(?<![\w.~-])(?:\/(?:home|Users)\/[^\s/\\"']+\/|\/root\/|[A-Za-z]:[\\/]Users[\\/])/i;
+/** Replace any home-directory path in a pregate `receipt=<path>` token with its basename so public receipts never leak host paths. */
+export const sanitizePregateReceipt = (receipt: string) => receipt.replace(
+  /(^|\s)receipt=(.+?)(?=\s+(?:sha256|tree|tests|runs|profiles|heads|verified|accepted-for|stamp-only|gate_skipped)=|$)/gi,
+  (m, pre, val) => (HOME_PATH.test(val) || /^\/(?:home|Users)\//i.test(val.trim()) ? `${pre}receipt=${runId(val.trim()).replace(/\s+/g, '_')}` : m),
+);
 /**
  * The receipt fields whose value or key holds a home path or a Capy thread or message id (INTERNAL_ID), by field path and never by
  * value (a leaking key shows as `<key n>`). write and carry refuse a receipt that names any on a repository gh does not report private (GST-1955).
@@ -257,6 +262,52 @@ export function receiptSummaryLine(r: ShipReceipt): string {
   }
   if (r.base_red && typeof r.base_red.base === 'string') parts.push(`base_red=${r.base_red.base.slice(0, 12)}`);
   return `SHIP_RECEIPT: ${oneLine(parts.join(' '))}`;
+}
+
+const PLAIN_RECEIPT_LINE_RE = /^( {0,3}(?:[-*][ \t]+)?)(`?)SHIP_RECEIPT:[ \t]+(.*?)\2([ \t]*)$/;
+const PLAIN_FENCE_OPEN_RE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})/;
+
+function closesFenceLine(fence: string, line: string): boolean {
+  const ch = fence[0] === '`' ? '`' : '~';
+  return new RegExp(`^[ \t]*(?:>[ \t]*)*${ch}{${fence.length},}\\s*$`).test(line);
+}
+
+/**
+ * Sync any plain-text `SHIP_RECEIPT: ... head=<old> ...` line outside fenced or 4-space indented code blocks
+ * with the carried receipt's canonical `receiptSummaryLine(receipt)` (keeping tree, version, base, depth,
+ * and carried_from in lockstep with the fenced receipt), leaving unrelated receipt lines untouched.
+ */
+export function syncPlainShipReceiptLine(body: string, receipt: ShipReceipt, priorHeads: readonly string[]): string {
+  const heads = priorHeads.map(h => h.toLowerCase()).filter(h => /^[0-9a-f]{7,64}$/.test(h));
+  if (!heads.length) return body;
+  const summary = receiptSummaryLine(receipt);
+  const rawLines = body.split(/(?<=\r\n|\n|\r)/);
+  let fence: string | null = null;
+  let changed = false;
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i]!;
+    const lm = /^([\s\S]*?)(\r\n|\n|\r)?$/.exec(raw)!;
+    const line = lm[1]!;
+    const eol = lm[2] ?? '';
+    if (fence !== null) {
+      if (closesFenceLine(fence, line)) fence = null;
+      continue;
+    }
+    const open = PLAIN_FENCE_OPEN_RE.exec(line);
+    if (open && !(open[1]![0] === '`' && line.slice(open[0].length).includes('`'))) { fence = open[1]!; continue; }
+    const m = PLAIN_RECEIPT_LINE_RE.exec(line);
+    if (!m) continue;
+    const [, prefix, tick, rest, suffix] = m;
+    const prMatch = /(?:^|[ \t])pr=([^\s]+)/.exec(rest!);
+    if (prMatch && receipt.pr !== undefined && prMatch[1] !== '-' && prMatch[1] !== String(receipt.pr)) continue;
+    const headMatch = /(?:^|[ \t])head=([0-9a-f]{7,64})(?=[ \t]|$)/i.exec(rest!);
+    if (!headMatch) continue;
+    const oldHead = headMatch[1]!.toLowerCase();
+    if (!heads.some(h => h === oldHead || h.startsWith(oldHead) || oldHead.startsWith(h))) continue;
+    const nextLine = `${prefix}${tick}${summary}${tick}${suffix}${eol}`;
+    if (nextLine !== raw) { rawLines[i] = nextLine; changed = true; }
+  }
+  return changed ? rawLines.join('') : body;
 }
 
 /** A risk-class PR (R51): the receipt's review depth has class gate or a risk class. */
@@ -546,7 +597,7 @@ export function unruledOpenBlockers(loop: Record<string, unknown> | undefined, r
   const open = (Array.isArray(loop?.open) ? loop.open : []).flatMap((o: unknown) => typeof o === 'string' ? [{ id: o, names: [o] }]
     : o && typeof o === 'object' && typeof (o as any).id === 'string' ? [{ id: (o as any).id as string, names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   const live = ruled.filter(n => !onHead || (typeof n.head === 'string' && onHead(n.head)));
-  return open.filter(o => !live.some(n => o.names.includes(n.finding))).map(o => o.id);
+  return open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias)))).map(o => o.id);
 }
 
 /** The loop counters the factory scorecard reads (passes, blocking_found, deferred), as `write --review-loop` records them. */

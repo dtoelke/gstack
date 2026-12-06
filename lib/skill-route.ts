@@ -44,7 +44,7 @@ export const SWITCH_ENV: Record<SwitchName, string> = {
 
 /** Each switch's one default. setup, gstack-config and gstack-skill-route read it through `gstack-skill-route --default <switch>`; the hooks read it here. */
 export const SWITCH_DEFAULT: Record<SwitchName, 'on' | 'off'> = {
-  skill_routing: 'on',
+  skill_routing: 'off',
   skill_contracts: 'on',
   destructive_guard: 'on',
   ceo_review_gate: 'off',
@@ -249,8 +249,8 @@ export function stem(word: string): string {
   return w;
 }
 
-/** Words, with paths and identifiers (site-packages, src/review.ts, max_retries) kept whole so their parts never match a trigger. */
-const words = (text: string) => text.toLowerCase().match(/[a-z0-9]+(?:[-_./\\][a-z0-9]+)*(?:'[a-z]+)?/g) ?? [];
+/** Words, with paths and identifiers (site-packages, src/review.ts, max_retries) kept whole so their parts never match a trigger; "pull request(s)" normalizes to "pr". */
+const words = (text: string) => text.toLowerCase().replace(/\bpull[- ]requests?\b/g, 'pr').match(/[a-z0-9]+(?:[-_./\\][a-z0-9]+)*(?:'[a-z]+)?/g) ?? [];
 
 /**
  * Words a bug report uses for the defect itself, scored as "bug": a report says "raises TypeError" or "fails"
@@ -320,6 +320,365 @@ export function splitCode(prompt: string, keep?: RegExp): { prose: string; code:
   return { prose: text, code: code.join('\n') };
 }
 
+const PASTED_TAG_NAME = 'pr[-_](?:title|body|description|diff|summary)|pull[-_]request|commit[-_]message|commits?|blockquote|quoted?|diff|patch|pr';
+const PASTED_TAG_TOKEN = new RegExp(`<(\\/?)(${PASTED_TAG_NAME})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
+const SYSTEM_WRAPPER_TAG = 'system[-_](?:instruction|reminder)|side[-_]sessions[-_]event';
+const SYSTEM_WRAPPER_TOKEN = new RegExp(`<(?:(\\/)(${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?|(${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200}|\\/)?)>`, 'gi');
+const SYSTEM_WRAPPER_CLOSER = new RegExp(`(?:</(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>|<(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?/>)`, 'i');
+const BLOCKQUOTE_LINE = /^ {0,3}>/;
+const HR_LINE = /^ {0,3}(?:---+|===+|\*\*\*+)\s*$/;
+const DIFF_START = /^(?:diff --git |@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/;
+const DIFF_BODY = /^(?:diff --git |index [0-9a-f]+\.\.[0-9a-f]+|old mode |new mode |deleted file |new file |similarity index |rename (?:from|to) |Binary files |--- |\+\+\+ |@@ -\d|[+\- \\])/;
+const DIFF_RESUME = /^(?:diff --git |Index: \S|index [0-9a-f]+\.\.[0-9a-f]+|old mode |new mode |deleted file |new file |similarity index |rename (?:from|to) |Binary files |--- |\+\+\+ |@@ -\d|[+\\]|-(?! ))/;
+const GIT_COMMIT_START = /^commit [0-9a-f]{7,40}\b/;
+const GIT_ONELINE = /^[0-9a-f]{7,40}\s+\S/;
+const CONVENTIONAL_COMMIT = /^(?:fix|feat|chore|refactor|perf|test|docs|ci|build|style|revert|bugfix|hotfix)(?:\([^)\n]{1,80}\))?!?:\s+\S/i;
+const EXPLICIT_PR_LABEL = /^(?:(?:pr|pull\s+request)\s*(?:#\d+\s*[:\u2014\u2013-]|\b(?:title|subject|body|description|summary|diff|changes|context|metadata|details|info)\b\s*:)|commit\s+(?:title|subject|message|diff)\s*:)/i;
+const EXPLICIT_PR_HEADING = /^(?:(?:pr|pull\s+request)(?:\s+#\d+|\s+(?:title|subject|body|description|summary|diff|changes|context|metadata|details|info))?|commit\s+(?:title|subject|message)|diff)\s*:?$/i;
+const PR_HEADER_LABEL = /^(?:title|subject|pr|pull\s+request|commit)\s*:/i;
+const REVIEW_PASTE_LABEL = /^(?:title|subject|description|body|summary|changes|diff|patch|author|branch|base(?:\s+branch)?|head(?:\s+branch)?|repo(?:sitory)?|files?(?:\s+changed)?|changed\s+files|commits?|pr|pull\s+request|test\s+plan|testing|motivation|background|context)\s*:/i;
+const REVIEW_PASTE_HEADING = /^(?:title|subject|description|body|summary|changes|what\s+changed|diff|patch|test\s+plan|testing|motivation|background|context|files?\s+changed|changed\s+files|commits?|checklist|problem|root\s+cause|bug|fix(?:es)?|solution|steps?\s+to\s+reproduce|reproduction|before\s+merging|how\s+(?:i\s+fixed\s+it|to\s+test|to\s+verify)|verification|screenshots?|related\s+issues?)\s*:?$/i;
+const THIRD_PERSON_PR = /^(?:this\s+(?:pr|pull\s+request|change|patch|commit|branch|diff)\b|(?:fixes|closes|resolves)\s+#\d+)/i;
+const THIRD_PERSON_PR_ANY = /\b(?:this|the)\s+(?:pr|pull\s+request|change|patch|commit|branch|diff)\s+(?:adds|fixes|updates|removes|changes|introduces|implements|refactors|resolves|prevents|replaces|handles)\b|\b(?:fixes|closes|resolves)\s+#\d+/i;
+const READ_ONLY_REVIEW = /\b(?:do\s+not|don'?t)\s+(?:edit|modify|change|fix)\b|\bread[- ]only\b/i;
+const USER_DIRECTIVE_START = /^(?:please|also|then|and|can\s+you|could\s+you|would\s+you|will\s+you|let'?s|make\s+sure|make\s+the\s+tests|run\s+the\s+checks|focus|check|don'?t|do\s+not|note\s*:|after|once|next|finally|instead)\b/i;
+const USER_DIRECTIVE_INLINE = /\b(?:please|can\s+you|could\s+you|would\s+you|let'?s|fix\s+(?:it|this|that)|make\s+the\s+tests\s+pass|run\s+the\s+checks)\b/i;
+const LABEL_FOLLOW_UP = /^(?:(?:then|after\s+(?:that|the\s+review|reviewing)|once\s+(?:done|you)|next|finally),?\s+(?:please\s+)?(?:fix|make|run|check|review|test)\b|also,?\s+(?:please|fix|make|run|check|review|test|the\s+build)\b)/i;
+const FOLLOW_UP_DIRECTIVE = /^(?:(?:please|can\s+you|could\s+you|would\s+you|let'?s)\b|(?:then|after\s+(?:that|the\s+review|reviewing)|once\s+(?:done|you)|next|finally),?\s+(?:please\s+)?(?:fix|make|run|check|review|test)\b|also,?\s+(?:please|fix|make|run|check|review|test|the\s+build)\b|(?:make\s+the\s+tests\s+pass|run\s+the\s+checks)\b)/i;
+const REVIEW_CONTEXT = /\b(?:code\s+review|pre-landing\s+review|(?:review(?:ing)?|look(?:ing)?\s+over|check(?:ing)?|audit(?:ing)?|inspect(?:ing)?)\b[^.!?\n]{0,80}\b(?:pr|pull[- ]requests?|diff|patch|changes?|commits?|branch|code))\b/i;
+const IMPERATIVE_REVIEW_LINE = /^(?:(?:(?:your\s+)?task|instructions?|request)\s*:\s*)?(?:(?:please|now|can\s+you|could\s+you|would\s+you|let'?s)\s+)?(?:(?:do|run|perform|give(?:\s+me)?)\s+(?:a\s+)?)?(?:code\s+review|pre-landing\s+review|review\s+(?:this|the|my)\s+(?:pr|pull[- ]request|changes?|diff)|review\s+pr\b|look\s+over\s+(?:this|the|my)\s+diff|check\s+(?:this|the|my)\s+diff)\b/i;
+const DESCRIPTIVE_FIX = /\b(?:(?:this|the)\s+(?:pr|pull[- ]request|change|patch|commit|diff)|it|that|which)\s+fixes\b|\bbug\s+fix(?:es)?\b/gi;
+const stripMdPrefix = (line: string) =>
+  line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '').replace(/^(?:\*\*|__)([^\n]{1,200}?)(?:\*\*|__)/, '$1').trim();
+
+const closesFence = (fm: RegExpExecArray | null, open: string) => !!fm && fm[1][0] === open[0] && fm[1].length >= open.length && !fm[2].trim();
+const opensFence = (fm: RegExpExecArray | null) => !!fm && !(fm[1][0] === '`' && fm[2].includes('`'));
+
+/** Character ranges of matched inline backtick code spans within one line in strict linear time. */
+function inlineCodeRanges(line: string): Array<[number, number]> {
+  if (!line.includes('`')) return [];
+  const runs = [...line.matchAll(/`+/g)];
+  if (runs.length < 2) return [];
+  const nextOfLength = new Map<number, number>();
+  const closer: (number | undefined)[] = [];
+  for (let i = runs.length - 1; i >= 0; i--) {
+    closer[i] = nextOfLength.get(runs[i][0].length);
+    nextOfLength.set(runs[i][0].length, i);
+  }
+  const ranges: Array<[number, number]> = [];
+  for (let i = 0; i < runs.length; i++) {
+    const close = closer[i];
+    if (close === undefined) continue;
+    ranges.push([runs[i].index!, runs[close].index! + runs[close][0].length]);
+    i = close;
+  }
+  return ranges;
+}
+
+/** Stateful O(1)-amortized check for ascending token positions against ascending disjoint ranges. */
+function rangeCursor(ranges: Array<[number, number]>): (pos: number) => boolean {
+  let idx = 0;
+  return (pos: number) => {
+    while (idx < ranges.length && ranges[idx]![1] <= pos) idx++;
+    return idx < ranges.length && pos >= ranges[idx]![0];
+  };
+}
+
+/** Advance nested tag state across one line in strict linear time without trimming per token. */
+function consumeTagLine(
+  line: string,
+  pastedTag: string,
+  pastedDepth: number,
+  remainingCloses: Map<string, number>,
+): { line: string; pastedTag: string; pastedDepth: number } {
+  if (!line.includes('<')) return { line: pastedTag ? '' : line, pastedTag, pastedDepth };
+  const toks = [...line.matchAll(PASTED_TAG_TOKEN)];
+  if (!toks.length) return { line: pastedTag ? '' : line, pastedTag, pastedDepth };
+  let rebuilt = '';
+  let pos = pastedTag ? line.length : 0;
+  for (const tok of toks) {
+    const isClose = !!tok[1];
+    const tag = tok[2].toLowerCase();
+    if (isClose) {
+      const rem = remainingCloses.get(tag) ?? 0;
+      if (rem > 0) remainingCloses.set(tag, rem - 1);
+      if (pastedTag === tag) {
+        pastedDepth--;
+        if (pastedDepth === 0) {
+          pastedTag = '';
+          pos = tok.index! + tok[0].length;
+        }
+      }
+    } else if (tok[0].endsWith('/>')) {
+      if (!pastedTag) {
+        rebuilt += line.slice(pos, tok.index!) + ' ';
+        pos = tok.index! + tok[0].length;
+      }
+    } else if (!pastedTag) {
+      if ((remainingCloses.get(tag) ?? 0) > 0) {
+        rebuilt += line.slice(pos, tok.index!) + ' ';
+        pastedTag = tag;
+        pastedDepth = 1;
+        pos = line.length;
+      }
+    } else if (tag === pastedTag && (remainingCloses.get(tag) ?? 0) > pastedDepth) {
+      pastedDepth++;
+    }
+  }
+  return { line: pastedTag ? rebuilt : rebuilt + line.slice(pos), pastedTag, pastedDepth };
+}
+
+/**
+ * Strip pasted PR titles, descriptions, diffs, commit logs, blockquotes, and explicit pasted-content tags so user-intent
+ * checks (trigger scoring, FIX_WORD, and defect detection for /review) read the user's own request rather than pasted material.
+ * Runs in strict linear time while staying CommonMark code-fence aware.
+ */
+function stripPastedContent(prompt: string): string {
+  const lines = prompt.split('\n');
+  const remainingCloses = new Map<string, number>();
+  const nextNonBlank = new Array<number>(lines.length).fill(-1);
+  for (let i = lines.length - 1, nextNb = -1; i >= 0; i--) {
+    nextNonBlank[i] = nextNb;
+    if (lines[i].trim()) nextNb = i;
+    if (lines[i].includes('</')) {
+      for (const m of lines[i].matchAll(PASTED_TAG_TOKEN)) {
+        if (m[1]) {
+          const tag = m[2].toLowerCase();
+          remainingCloses.set(tag, (remainingCloses.get(tag) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  const hasAnyClose = remainingCloses.size > 0;
+  const drainCloses = (line: string) => {
+    if (!hasAnyClose || !line.includes('</')) return;
+    for (const m of line.matchAll(PASTED_TAG_TOKEN)) {
+      if (m[1]) {
+        const tag = m[2].toLowerCase();
+        const rem = remainingCloses.get(tag) ?? 0;
+        if (rem > 0) remainingCloses.set(tag, rem - 1);
+      }
+    }
+  };
+  const out: string[] = [];
+  let userFence = '', pastedFence = '', firstKept = '', prevKept = '';
+  let pastedTag = '', pastedDepth = 0;
+  let pastedMode: '' | 'leading' | 'rule' | 'label' = '';
+  let inDiff = false, inCommit = false, inReview = false, inReadOnlyReview = false, prevBlank = true, prevColon = false;
+
+  const keepLine = (line: string) => {
+    out.push(line);
+    if (!line.trim()) { prevBlank = true; return; }
+    if (!firstKept) firstKept = line;
+    if (!inReview && REVIEW_CONTEXT.test(prevKept ? `${prevKept.slice(-120)} ${line}` : line)) inReview = true;
+    if (!inReadOnlyReview && READ_ONLY_REVIEW.test(line)) inReadOnlyReview = true;
+    prevKept = line;
+    prevBlank = false;
+    prevColon = line.trimEnd().endsWith(':');
+  };
+  const isPastedTitle = (idx: number) => {
+    const raw = lines[idx].trim();
+    if (!raw || raw.length > 160 || /[.?!]$/.test(raw) || USER_DIRECTIVE_START.test(raw) || USER_DIRECTIVE_INLINE.test(raw)) return false;
+    const nb = lines[idx + 1] !== undefined && !lines[idx + 1].trim() ? nextNonBlank[idx + 1] : -1;
+    if (nb < 0) return prevColon && inReadOnlyReview;
+    const nextTrim = lines[nb].trim();
+    if (IMPERATIVE_REVIEW_LINE.test(nextTrim) || USER_DIRECTIVE_START.test(nextTrim)) return false;
+    const nextPlain = stripMdPrefix(nextTrim);
+    if (THIRD_PERSON_PR_ANY.test(nextTrim) || EXPLICIT_PR_LABEL.test(nextPlain) || REVIEW_PASTE_LABEL.test(nextPlain)
+      || DIFF_START.test(nextTrim) || GIT_COMMIT_START.test(nextTrim)) return true;
+    return inReadOnlyReview;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    const fm = pastedTag ? null : FENCE.exec(line);
+    if (userFence) { if (closesFence(fm, userFence)) userFence = ''; drainCloses(line); out.push(line); continue; }
+    if (pastedFence) { if (closesFence(fm, pastedFence)) pastedFence = ''; drainCloses(line); continue; }
+    if (hasAnyClose && (pastedTag || line.includes('<'))) {
+      const res = consumeTagLine(line, pastedTag, pastedDepth, remainingCloses);
+      pastedTag = res.pastedTag;
+      pastedDepth = res.pastedDepth;
+      if (pastedTag) {
+        if (!pastedMode && res.line.trim()) keepLine(res.line);
+        prevBlank = true;
+        continue;
+      }
+      line = res.line;
+      if (!line.trim() && lines[i].trim()) { prevBlank = true; continue; }
+    }
+    const fmLine = line === lines[i] ? fm : FENCE.exec(line);
+    if (pastedMode) {
+      if (opensFence(fmLine)) { pastedFence = fmLine![1]; continue; }
+      if (HR_LINE.test(line)) {
+        const afterHr = nextNonBlank[i] >= 0 ? lines[nextNonBlank[i]].trim() : '';
+        if (pastedMode !== 'label' || FOLLOW_UP_DIRECTIVE.test(afterHr) || IMPERATIVE_REVIEW_LINE.test(afterHr)) {
+          pastedMode = ''; prevBlank = true; prevColon = false; continue;
+        }
+        prevBlank = true; continue;
+      }
+      if (!line.trim()) { prevBlank = true; continue; }
+      const trimmed = line.trim();
+      const exitsMode = pastedMode === 'leading'
+        ? IMPERATIVE_REVIEW_LINE.test(trimmed)
+        : pastedMode === 'label'
+          ? (LABEL_FOLLOW_UP.test(trimmed) || (!inReview && IMPERATIVE_REVIEW_LINE.test(trimmed)))
+          : (FOLLOW_UP_DIRECTIVE.test(trimmed) || (!inReview && IMPERATIVE_REVIEW_LINE.test(trimmed)));
+      if (prevBlank && exitsMode) pastedMode = '';
+      else { prevBlank = false; continue; }
+    }
+    if (opensFence(fmLine)) { userFence = fmLine![1]; out.push(line); prevBlank = false; prevColon = false; continue; }
+    if (BLOCKQUOTE_LINE.test(line)) { prevBlank = true; continue; }
+    if (inDiff) {
+      if (!line.trim()) {
+        if (nextNonBlank[i] >= 0 && DIFF_RESUME.test(lines[nextNonBlank[i]])) continue;
+        inDiff = false; prevBlank = true; continue;
+      }
+      if (DIFF_BODY.test(line)) continue;
+      inDiff = false;
+    }
+    if (DIFF_START.test(line)
+      || (/^Index: \S/.test(line) && /^={3,}/.test(lines[i + 1] ?? ''))
+      || (/^--- (?:\S+\/|\S+\.\w+|\/dev\/null)/.test(line) && /^\+\+\+ /.test(lines[i + 1] ?? ''))) {
+      inDiff = true; prevBlank = true; continue;
+    }
+    if (inCommit) {
+      if (!line.trim() || /^(?:Author|Date|Merge):\s/.test(line) || /^(?: {4}|\t)/.test(line)) continue;
+      inCommit = false;
+    }
+    if (GIT_COMMIT_START.test(line) && lines.slice(i + 1, i + 4).some(l => /^Author:\s/.test(l))) {
+      inCommit = true; prevBlank = true; continue;
+    }
+    const plain = stripMdPrefix(line);
+    const isHeading = /^ {0,3}#{1,6}\s+\S/.test(line);
+    const isH1 = /^ {0,3}#\s+\S/.test(line);
+    const isExplicitPr = EXPLICIT_PR_LABEL.test(plain) || (isHeading && EXPLICIT_PR_HEADING.test(plain));
+    const isReviewHeading = isHeading && (isH1 || REVIEW_PASTE_HEADING.test(plain) || CONVENTIONAL_COMMIT.test(plain));
+    if (HR_LINE.test(line)) {
+      if (firstKept && (inReview || prevColon)) { pastedMode = 'rule'; prevBlank = true; continue; }
+      const firstPlain = stripMdPrefix(firstKept);
+      const afterHr = nextNonBlank[i] >= 0 ? lines[nextNonBlank[i]].trim() : '';
+      if (firstKept && afterHr && (EXPLICIT_PR_LABEL.test(firstPlain) || PR_HEADER_LABEL.test(firstPlain) || CONVENTIONAL_COMMIT.test(firstPlain))
+        && (IMPERATIVE_REVIEW_LINE.test(afterHr) || REVIEW_CONTEXT.test(afterHr))) {
+        out.length = 0; firstKept = ''; prevKept = ''; inReview = false; inReadOnlyReview = false; prevBlank = true; prevColon = false; continue;
+      }
+      keepLine(line); continue;
+    }
+    if (isExplicitPr) { pastedMode = firstKept ? 'label' : 'leading'; prevBlank = false; continue; }
+    if (firstKept && inReview && (REVIEW_PASTE_LABEL.test(plain) || isReviewHeading
+      || ((prevBlank || prevColon) && (CONVENTIONAL_COMMIT.test(plain) || THIRD_PERSON_PR.test(plain) || GIT_ONELINE.test(plain) || isPastedTitle(i))))) {
+      pastedMode = 'label'; prevBlank = false; continue;
+    }
+    keepLine(line);
+  }
+  return out.join('\n');
+}
+
+/** Strip inline quoted titles and colon-introduced PR titles from prose already stripped of Markdown code. */
+function stripInlineQuoted(prose: string): string {
+  return prose.split('\n').map(line => {
+    const unquoted = line.replace(/"[^"\n]+"|\u201c[^\u201d\n]+\u201d/g, ' ');
+    const colon = unquoted.indexOf(':');
+    if (colon <= 0) return unquoted;
+    const before = unquoted.slice(0, colon);
+    const after = unquoted.slice(colon + 1).trim();
+    if (!after || !REVIEW_CONTEXT.test(before) || words(before).some(w => FIX_WORD.test(w))) return unquoted;
+    const isDirective = USER_DIRECTIVE_START.test(after) || USER_DIRECTIVE_INLINE.test(after);
+    const numberedPr = /\b(?:pr|pull[- ]request)\s*#\d+\s*$/i.test(before) && !isDirective;
+    const titleLike = /^[A-Z]/.test(after) && !isDirective;
+    return CONVENTIONAL_COMMIT.test(after) || numberedPr || titleLike ? before : unquoted;
+  }).join('\n');
+}
+
+/**
+ * Strip host-injected system wrapper blocks (<system_instruction>, <system-instruction>, <system-reminder>,
+ * <system_reminder>, <side-sessions-event>, <side_sessions_event>) in strict linear time via stack-based tag
+ * pairing while respecting CommonMark code fences and inline code spans, leaving unclosed tags intact and
+ * preserving all user text outside the blocks (#4971, #4990).
+ */
+export function stripSystemWrappers(prompt: string): string {
+  if (!prompt.includes('<') || !SYSTEM_WRAPPER_CLOSER.test(prompt)) return prompt;
+  type TagTok = { tag: string; kind: 'open' | 'close' | 'self'; start: number; end: number; lineStart: boolean };
+  const toks: TagTok[] = [];
+  const remainingCloses = new Map<string, number>();
+  let userFence = '';
+  let lineStartOffset = 0;
+  let hasSelf = false;
+  for (const line of prompt.split('\n')) {
+    if (userFence) {
+      if (closesFence(FENCE.exec(line), userFence)) userFence = '';
+    } else {
+      const fm = FENCE.exec(line);
+      if (opensFence(fm)) {
+        userFence = fm![1];
+      } else if (line.includes('<')) {
+        const inCode = rangeCursor(inlineCodeRanges(line));
+        let prevEnd = 0;
+        let prevWasClose = false;
+        for (const m of line.matchAll(SYSTEM_WRAPPER_TOKEN)) {
+          const idx = m.index!;
+          if (inCode(idx)) continue;
+          const tag = (m[2] ?? m[3]).toLowerCase();
+          const kind = m[1] ? 'close' : m[0].endsWith('/>') ? 'self' : 'open';
+          const lineStart = (prevEnd === 0 || prevWasClose) && !line.slice(prevEnd, idx).trim();
+          prevEnd = idx + m[0].length;
+          prevWasClose = kind === 'close';
+          toks.push({ tag, kind, start: lineStartOffset + idx, end: lineStartOffset + prevEnd, lineStart });
+          if (kind === 'close') remainingCloses.set(tag, (remainingCloses.get(tag) ?? 0) + 1);
+          else if (kind === 'self') hasSelf = true;
+        }
+      }
+    }
+    lineStartOffset += line.length + 1;
+  }
+  if (!remainingCloses.size && !hasSelf) return prompt;
+  const stacks = new Map<string, { items: Array<{ start: number; lineStart: boolean }>; lineStarts: number }>();
+  const spans: Array<[number, number]> = [];
+  for (const tok of toks) {
+    if (tok.kind === 'self') {
+      spans.push([tok.start, tok.end]);
+    } else if (tok.kind === 'open') {
+      if ((remainingCloses.get(tok.tag) ?? 0) <= 0) continue;
+      let st = stacks.get(tok.tag);
+      if (!st) { st = { items: [], lineStarts: 0 }; stacks.set(tok.tag, st); }
+      st.items.push({ start: tok.start, lineStart: tok.lineStart });
+      if (tok.lineStart) st.lineStarts++;
+    } else {
+      const rem = remainingCloses.get(tok.tag) ?? 0;
+      if (rem > 0) remainingCloses.set(tok.tag, rem - 1);
+      const st = stacks.get(tok.tag);
+      if (!st || !st.items.length) continue;
+      if (st.items.length > rem && st.lineStarts > 0 && !st.items[st.items.length - 1]!.lineStart) {
+        while (st.items.length > rem && !st.items[st.items.length - 1]!.lineStart) st.items.pop();
+      }
+      const open = st.items.pop()!;
+      if (open.lineStart) st.lineStarts--;
+      spans.push([open.start, tok.end]);
+    }
+  }
+  if (!spans.length) return prompt;
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of spans) {
+    const prev = merged[merged.length - 1];
+    if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+    else merged.push([s, e]);
+  }
+  let rebuilt = '';
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    const sep = s > 0 && e < prompt.length && !/\s/.test(prompt[s - 1]!) && !/\s/.test(prompt[e]!) ? ' ' : '';
+    rebuilt += prompt.slice(cursor, s) + sep;
+    cursor = e;
+  }
+  return rebuilt + prompt.slice(cursor);
+}
+
+/** The user's own request text, prose, and code, excluding system wrappers, pasted PR/diff/quoted blocks and inline PR titles. */
+function requestParts(prompt: string): { request: string; prose: string; code: string } {
+  const request = stripPastedContent(stripSystemWrappers(prompt));
+  const { prose, code } = splitCode(request);
+  return { request, prose: stripInlineQuoted(prose), code };
+}
+
 /** The text a prompt is scored on: all of it, or its head and tail windows when it is longer than both. */
 export function promptWindow(prompt: string): string {
   if (prompt.length <= PROMPT_HEAD_CHARS + PROMPT_TAIL_CHARS) return prompt;
@@ -355,32 +714,69 @@ function holdsWords(text: string, phrase: string): boolean {
   });
 }
 
-/** True when every word in want appears within some run of span consecutive words of seq. */
-function within(seq: string[], want: string[], span: number): boolean {
-  const need = new Set(want);
-  for (let i = 0; i < seq.length; i++) {
-    if (!need.has(seq[i])) continue;
-    if (new Set(seq.slice(i, i + span).filter(w => need.has(w))).size === need.size) return true;
+const SENTENCE_BREAK = /[.!?;]+(?:\s|$)|\n+/;
+const CLAUSE_BREAK = /[.!?;]+(?:\s|$)|\n+|,\s+(?:(?:and\s+)?then|but|while|where|when|because|since|although|though)\b/i;
+
+/**
+ * Largest subset of content words appearing within span consecutive tokens of a single clause, and whether
+ * some best-size window holds those words in the trigger's own order.
+ */
+function bestWindowMatch(clauses: string[][], content: string[], span: number): { shared: string[]; ordered: boolean } {
+  const index = new Map(content.map((w, idx) => [w, idx]));
+  let bestShared: string[] = [];
+  let bestValid = false;
+  let bestOrdered = false;
+  for (const seq of clauses) {
+    for (let i = 0; i < seq.length; i++) {
+      if (!index.has(seq[i])) continue;
+      const seen = new Set<string>();
+      const end = Math.min(seq.length, i + span);
+      for (let j = i; j < end; j++) if (index.has(seq[j])) seen.add(seq[j]);
+      const shared = content.filter(w => seen.has(w));
+      const valid = shared.length === content.length || shared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w));
+      const scoreLen = valid ? shared.length : 0;
+      const bestScoreLen = bestValid ? bestShared.length : 0;
+      if (scoreLen < bestScoreLen) continue;
+      let k = 0;
+      for (let j = i; j < end && k < shared.length; j++) if (seq[j] === shared[k]) k++;
+      const ordered = k === shared.length;
+      const better = scoreLen > bestScoreLen
+        || (scoreLen === bestScoreLen && shared.length > bestShared.length)
+        || (scoreLen === bestScoreLen && shared.length === bestShared.length && valid && !bestValid)
+        || (scoreLen === bestScoreLen && shared.length === bestShared.length && valid === bestValid && ordered && !bestOrdered);
+      if (better) {
+        bestShared = shared;
+        bestValid = valid;
+        bestOrdered = ordered;
+        if (bestShared.length === content.length && bestOrdered) return { shared: bestShared, ordered: true };
+      }
+    }
   }
-  return false;
+  return { shared: bestShared, ordered: bestOrdered };
 }
 
 /**
  * Every skill whose best trigger shares a content word with the window (promptWindow) of the prompt's prose (splitCode), best first
- * (score, matched words, name). A trigger's score is 1 when its whole phrase appears in the prompt, else the
- * share of its content words (stopwords dropped, lightly stemmed, defect words read as "bug") that the prompt
- * contains. A trigger with one content word scores only on its whole phrase unless that word is specific
- * (SPECIFIC_WORD). A bug report is full of everyday words (find, test, run, site) and defect words, so two
- * rules keep them from adding up to a request: a trigger only partly present needs a specific word other than
- * "bug" among the words it shares, and a trigger of everyday words only, with no "bug", needs its words within
- * EVERYDAY_SPAN words of each other.
+ * (score, matched words, name). A trigger's score is 1 when its whole phrase appears within one sentence of the prompt, else the
+ * share of its content words (stopwords dropped, lightly stemmed, defect words read as "bug") that appear together within
+ * EVERYDAY_SPAN words of a single clause (or across the window for a defect trigger on a bug report). A trigger whose content
+ * words collapse to one word ("make it green", "is it green") scores only on its whole phrase (#4971), and a partial match
+ * still needs a specific word other than "bug" among the words it shares.
  */
-export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCandidate[] {
-  const scored = promptWindow(splitCode(prompt).prose);
-  const seq = tokens(scored);
-  const promptSeq = ` ${seq.join(' ')} `;
+/** Read-only review/inspection skills win score ties over edit-making skills such as /build-check. */
+const READ_ONLY_SKILLS = new Set([
+  'review', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review',
+  'plan-devex-review', 'design-review', 'devex-review', 'qa-only',
+]);
+const isReadOnlySkill = (c: RouteCandidate) => c.gstack && READ_ONLY_SKILLS.has(baseName(c.skill));
+
+function scoreRequest(parts: { request: string; prose: string }, skills: InstalledSkill[]): RouteCandidate[] {
+  const scored = promptWindow(parts.prose);
+  const sentenceTokens = scored.split(SENTENCE_BREAK).map(tokens).filter(s => s.length > 0);
+  const clauseTokens = scored.split(CLAUSE_BREAK).map(tokens).filter(s => s.length > 0);
+  const promptSeq = ` ${sentenceTokens.map(s => s.join(' ')).join(' \0 ')} `;
   const promptSet = new Set(contentTokens(scored));
-  const reported = bugReport(prompt);
+  const reported = bugReport(parts.request);
   const out: RouteCandidate[] = [];
   for (const skill of skills) {
     let best: RouteCandidate | null = null;
@@ -388,14 +784,16 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
     for (const trigger of skill.triggers) {
       const content = contentTokens(trigger);
       if (!content.length) continue;
-      const shared = content.filter(w => promptSet.has(w));
-      const matched = shared.length;
       const phrase = promptSeq.includes(` ${tokens(trigger).join(' ')} `);
-      const weakSingle = content.length === 1 && !SPECIFIC_WORD.test(content[0]);
+      const singleContent = content.length === 1;
+      const bugMatch = reported && content.includes('bug') && promptSet.has('bug');
+      const shared = phrase ? content
+        : bugMatch ? content.filter(w => promptSet.has(w))
+        : singleContent ? []
+        : bestWindowMatch(clauseTokens, content, EVERYDAY_SPAN).shared;
+      const matched = shared.length;
       const thinPartial = matched < content.length && !shared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w));
-      const everyday = !content.some(w => (w === 'bug' && reported) || SPECIFIC_WORD.test(w));
-      const scattered = matched === content.length && everyday && !within(seq, content, EVERYDAY_SPAN);
-      const score = phrase ? 1 : weakSingle || thinPartial || scattered ? 0 : Math.round((matched / content.length) * 100) / 100;
+      const score = phrase ? 1 : singleContent || thinPartial || matched === 0 ? 0 : Math.round((matched / content.length) * 100) / 100;
       const tie = !!best && score === best.score && (matched > best.matched || (matched === best.matched && phrase && !bestPhrase));
       if (score > 0 && (!best || score > best.score || tie)) {
         best = { skill: skill.name, score, matched, trigger, file: skill.file, gstack: isGstackSkill(skill) };
@@ -404,7 +802,15 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
     }
     if (best) out.push(best);
   }
-  return out.sort((a, b) => b.score - a.score || Number(b.gstack) - Number(a.gstack) || b.matched - a.matched || a.skill.localeCompare(b.skill));
+  return out.sort((a, b) => b.score - a.score
+    || Number(b.gstack) - Number(a.gstack)
+    || Number(isReadOnlySkill(b)) - Number(isReadOnlySkill(a))
+    || b.matched - a.matched
+    || a.skill.localeCompare(b.skill));
+}
+
+export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCandidate[] {
+  return scoreRequest(requestParts(prompt), skills);
 }
 
 /**
@@ -413,7 +819,7 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
  * installed skill that lists triggers routes too (GST-3123): no host but gstack reads `triggers:`, so a skill
  * that writes them is asking gstack to route it.
  */
-export const ROUTED_SKILLS = ['review', 'qa', 'build-check'];
+export const ROUTED_SKILLS = ['review', 'qa', 'build-check', 'digital-twin'];
 const isRouted = (s: InstalledSkill) => !isGstackSkill(s) || ROUTED_SKILLS.includes(baseName(s.name));
 
 /**
@@ -508,8 +914,8 @@ const EXCEPTION_NAME = /\b[A-Z][A-Za-z0-9]*(?:Error|Exception)\b/;
  * for an exception name, since a pasted traceback or a quoted `KeyError` reports one; a flag such as `--fix` or the word
  * broken in a log does not.
  */
-function reportSigns(prompt: string): { defect: boolean; fix: boolean } {
-  const { prose, code } = splitCode(prompt);
+function reportSigns(prompt: string, preSplit?: { prose: string; code: string }): { defect: boolean; fix: boolean } {
+  const { prose, code } = preSplit ?? splitCode(prompt);
   const text = promptWindow(prose).toLowerCase().replace(/[\u2019`]/g, "'").replace(/\s+/g, ' ');
   const fix = words(text).some(w => FIX_WORD.test(w));
   if (!fix && featureTitled(promptWindow(splitCode(prompt, EXCEPTION_NAME).prose))) return { defect: false, fix: false };
@@ -521,7 +927,7 @@ function reportSigns(prompt: string): { defect: boolean; fix: boolean } {
 
 /** True when the prompt reads as a bug report: it reports a defect or asks for a fix (reportSigns). */
 export function bugReport(prompt: string): boolean {
-  const { defect, fix } = reportSigns(prompt);
+  const { defect, fix } = reportSigns(stripSystemWrappers(prompt));
   return defect || fix;
 }
 
@@ -542,43 +948,304 @@ export type PromptKind = 'typed' | 'agent-message' | 'cross-session-message' | '
 
 /** Who sent the prompt, read from its wrapper at the start: a person (typed) or an agent (the wrapper's tag). The hook logs it as kind=. */
 export function promptKind(prompt: string): PromptKind {
-  const trimmed = prompt.trim();
+  const trimmed = stripSystemWrappers(prompt).trim();
   const rest = trimmed.startsWith(AGENT_HEADER) ? trimmed.slice(AGENT_HEADER.length).trimStart() : trimmed;
   const tag = AGENT_TAG.exec(rest)?.[1] as PromptKind | undefined;
   return tag ?? (rest === trimmed ? 'typed' : 'agent-message');
 }
 
 /**
- * A request for the work, not a mention of it (#4802). A trigger that is only a noun phrase (every word a content word: "code
- * review", "pre-landing review"), or a trigger's words side by side in another order ("pr review" for "review this pr"), names the
- * work without asking for it: "even mentioning code review triggers it" holds the phrase. Such a match routes only when a sentence
- * that holds it asks (ASK_CUE: please, can you, let's, I need, or a request verb first, as in "do a code review"), opens with the
- * trigger as a command does ("fix lint errors in src": the phrase, then nothing or an object word), or says nothing else ("code
- * review", "pr review?").
+ * A request for the work, not a mention or past-tense report of it (#4802, #4971, #4990). A trigger that is only a noun
+ * phrase ("code review", "pre-landing review"), a trigger whose words appear only out of order ("pr review", "the checks
+ * already run"), a non-bug trigger whose leading imperative word is a stopword ("make the tests pass") without a live
+ * literal phrase, a non-bug match whose action verb only appears in past-tense or inflected form ("load test (65 of 65)
+ * passed", "I reviewed my changes", "CI runs a check"), or any non-bug match in a prompt longer than PROMPT_HEAD_CHARS
+ * names or reports the work without necessarily asking for it. Such a match routes only when a clause holding a live
+ * (non-past-tense) match asks for the work (ASK_CUE in the same segment, opening with the trigger as a command, or a bare
+ * noun-phrase shorthand like "code review" or "pr review?").
  */
 const nounPhrase = (trigger: string) => words(trigger).every(w => !STOPWORDS.has(w));
-function reordered(seq: string[], content: string[]): boolean {
-  const want = new Set(content);
-  return content.length > 1 && seq.some((_, i) => {
-    const run = seq.slice(i, i + content.length);
-    return run.length === content.length && new Set(run).size === want.size && run.every(w => want.has(w)) && run.some((w, k) => w !== content[k]);
-  });
-}
-const ASK_CUE = new RegExp(String.raw`\bplease\b|\b(?:can|could|would|will) (?:you|we)\b|\blet'?s\b|\b(?:i|we) (?:really )?(?:need|want|would like)\b`
-  + String.raw`|\b(?:i|we)'d like\b|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`);
+const leadingStopword = (trigger: string) => {
+  const first = words(trigger)[0];
+  return !!first && STOPWORDS.has(first);
+};
+const isPastEd = (w: string, base: string) => w.length > 4 && w.endsWith('ed') && !base.endsWith('ed');
+const isInflectedVerb = (w: string, base: string) => w !== base && (/(?:ing|ed)$/.test(w) || (w.endsWith('s') && !w.endsWith('ss')));
+const ASK_CUE = new RegExp(String.raw`\bplease\b(?!\s+(?:do\s+not|don'?t|never)\b)|\b(?:can|could|would|will) (?:you|we)\b|\blet'?s\b|\b(?:i|we) (?:really )?(?:need|want|would like)\b`
+  + String.raw`|\b(?:i|we)'d like\b|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|help (?:me|us)),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`
+  + String.raw`|^(?:can|could|would)\s+(?:(?!not\b|never\b)\S+\s+){1,5}be\s+[a-z]{3,}ed\b`);
+const LEAD_IN = /^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|finally|after\s+that|once\s+done|help\s+(?:me|us)),?\s+)+/i;
 const THANKS = new Set(['thanks', 'thank', 'thx', 'pls', 'plz']);
 const OBJECT_WORDS = new Set(['in', 'on', 'for', 'of', 'at', 'to', 'from', 'with', 'across', 'this', 'that', 'these', 'those', 'the', 'a', 'an',
-  'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after']);
-function asksForWork(window: string, trigger: string): boolean {
-  const want = new Set(contentTokens(trigger));
+  'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after', 'yet']);
+const STOPWORD_PAST: Record<string, string> = { make: 'made', get: 'got', do: 'did', is: 'was', are: 'were' };
+const PAST_OR_STATE_AUX = new Set(['was', 'were', 'been', 'has', 'had', 'got', 'is', 'are', "haven't", "hasn't", "hadn't", "isn't", "aren't", "wasn't", "weren't", 'already', 'never', 'just', 'previously', 'recently', 'earlier']);
+const PASSIVE_SCAN_STOP = new Set(['why', 'how', 'whether', 'because', 'since', 'although', 'though', 'if', 'which', 'what', 'that', 'who', 'when', 'where', 'was', 'were', 'has', 'had', 'been', 'is', 'are', 'got', 'did', 'made', 'and', 'or', 'to', "haven't", "hasn't", "hadn't", "isn't", "aren't", "wasn't", "weren't"]);
+const PASSIVE_SUBJECT_PRONOUNS = new Set(['i', 'we', 'he', 'she', 'they']);
+const PASSIVE_OBJ_PRONOUNS = new Set(['it', 'this', 'that', 'them', 'these', 'those']);
+const PASSIVE_DET = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'its', 'their', 'his', 'her', 'all', 'every', 'each']);
+const PASSIVE_PREP = new Set(['before', 'after', 'to', 'for', 'on', 'in', 'at', 'by', 'with', 'from', 'into', 'onto', 'out', 'off', 'up', 'down']);
+const PASSIVE_ADVERBS = new Set(['also', 'already', 'just', 'never', 'really', 'definitely', 'still', 'actually', 'probably', 'quickly', 'soon', 'now', 'only', 'even', 'always', 'often']);
+const PASSIVE_CAUSATIVE_GOV = new Set(['get', 'have', 'need', 'want']);
+const PASSIVE_TO_BE_GOV = new Set(['need', 'want']);
+const MODAL_BE_GOV = new Set(['can', 'could', 'would', 'should']);
+const COORD_ASK_CUE = new RegExp(
+  String.raw`\b(?:please|pls|plz|let's|lets|can you|could you|would you|will you|can we|could we|should we|help (?:me|us)|go ahead|time to)\b`
+  + String.raw`|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|help (?:me|us)),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`
+  + String.raw`|^(?:can|could|would)\s+(?:(?!not\b|never\b)\S+\s+){1,5}be\s+[a-z]{3,}ed\b`);
+const NEGATION_BEFORE_PHRASE = new Set(["don't", "didn't", 'never', 'not', 'cannot', "can't", "won't", "wouldn't", "shouldn't"]);
+const PAST_INF_BEFORE_PHRASE = new Set(['had', 'used', 'needed', 'wanted', 'tried', 'managed', 'decided']);
+const DECLARATIVE_BEFORE_LEAD = new Set(['i', 'we', 'they', 'he', 'she', 'it', 'this', 'that', 'these', 'those', 'which', 'who', 'will', 'would', 'should', 'could', 'might', 'may', 'must']);
+const SUBORDINATE_BREAK = /[\s:,]+(?:why|how|whether|because|since|although|though|now\s+that)\b|\b(?:explain(?:ing|ed)?|not(?:e|ed|ing)|remember(?:ed|ing)?|mention(?:ed|ing)?|summariz(?:e|ed|ing)|understand(?:ing)?|know(?:ing)?|knew|hear(?:d|ing)?|notic(?:e|ed|ing)|saw|found|say(?:s|ing)?|said|stat(?:e|ed|ing)|report(?:s|ed|ing)?)\s+that\b/i;
+const ADJACENT_PLEASE = /^(?:please|pls|plz)[.!?]*$/i;
+const PAST_NARRATIVE_FRAME = /\b(?:had|used|needed|wanted|tried|managed|decided)\s+to\b/i;
+
+/** Like holdsWords, anchored at index 0 of said; returns the token index right after the match, or -1. */
+function holdsWordsAtStart(said: string[], phrase: string): number {
+  const pw = words(phrase);
+  const firstPhrase = pw[0];
+  const firstSaid = said[0];
+  if (!firstPhrase || !firstSaid) return -1;
+  let start = 0;
+  if (STOPWORDS.has(firstPhrase)) {
+    if (concept(stem(firstSaid)) !== concept(stem(firstPhrase))) return -1;
+    start = 1;
+    while (start < said.length && STOPWORDS.has(said[start])) start++;
+  }
+  const want = pw.flatMap((w, i) => STOPWORDS.has(w) ? [] : [{ token: concept(stem(w)), gap: i > 0 && STOPWORDS.has(pw[i - 1]) && pw.slice(0, i).some(p => !STOPWORDS.has(p)) }]);
+  if (!want.length || start >= said.length || STOPWORDS.has(said[start]) || concept(stem(said[start])) !== want[0].token) return -1;
+  let j = start + 1;
+  for (const { token, gap } of want.slice(1)) {
+    const from = j;
+    while (j < said.length && STOPWORDS.has(said[j])) j++;
+    if (j >= said.length || concept(stem(said[j])) !== token || (gap && j === from)) return -1;
+    j++;
+  }
+  return j;
+}
+
+/** True when an -ed verb at verbIdx is a live passive causative request ("get my code reviewed", "can it be deployed"), not past tense. */
+function isPassiveCausative(rawWords: string[], toks: string[], verbIdx: number, verbStem: string, wantSet: Set<string>): boolean {
+  if (verbIdx === 0) return false;
+  const prev = rawWords[verbIdx - 1];
+  if (PAST_OR_STATE_AUX.has(prev)) return false;
+  const needToBe = prev === 'be' && verbIdx >= 2 && rawWords[verbIdx - 2] === 'to';
+  const needModalBe = prev === 'be' && !needToBe;
+  const isGetPassive = prev === 'get' || prev === 'gets';
+  const objEnd = needToBe ? verbIdx - 2 : (needModalBe || isGetPassive) ? verbIdx - 1 : verbIdx;
+  if (objEnd < 2) return false;
+  if ((needModalBe || needToBe) && (rawWords[objEnd - 1] === 'not' || rawWords[objEnd - 1] === 'never')) return false;
+  for (let k = objEnd - 1; k >= 0; k--) {
+    const w = rawWords[k];
+    if (PASSIVE_SCAN_STOP.has(w)) return false;
+    const isWouldLike = (!needModalBe && !isGetPassive)
+      && w === 'like' && k > 0 && (rawWords[k - 1] === 'would' || rawWords[k - 1].endsWith("'d"));
+    const isMakeSure = isGetPassive && ((w === 'sure' && k > 0 && rawWords[k - 1] === 'make') || w === 'ensure');
+    const isGov = isGetPassive ? isMakeSure
+      : needToBe ? (PASSIVE_TO_BE_GOV.has(w) || isWouldLike)
+      : needModalBe ? MODAL_BE_GOV.has(w)
+      : (PASSIVE_CAUSATIVE_GOV.has(w) || isWouldLike);
+    if (!isGov) continue;
+    const spanLen = objEnd - k - 1;
+    if (spanLen < 1 || spanLen > 5) return false;
+    let hasWantObj = false;
+    let hasPronObj = false;
+    let hasDetNounObj = false;
+    const startsWithDet = PASSIVE_DET.has(rawWords[k + 1]);
+    for (let m = k + 1; m < objEnd; m++) {
+      const mw = rawWords[m];
+      if (PASSIVE_SUBJECT_PRONOUNS.has(mw)) return false;
+      if (toks[m] !== verbStem && wantSet.has(toks[m])) hasWantObj = true;
+      else if (PASSIVE_OBJ_PRONOUNS.has(mw)) hasPronObj = true;
+      else if (startsWithDet && m > k + 1 && !STOPWORDS.has(mw) && !PASSIVE_DET.has(mw) && !mw.endsWith('ly') && !PASSIVE_ADVERBS.has(mw)) hasDetNounObj = true;
+    }
+    if (!hasWantObj && !hasPronObj && !hasDetNounObj) return false;
+    if (!hasWantObj && verbIdx + 1 < rawWords.length
+      && toks[verbIdx + 1] !== verbStem && wantSet.has(toks[verbIdx + 1])
+      && !PASSIVE_PREP.has(rawWords[verbIdx + 1])) return false;
+    const negCheckIdx = (isWouldLike || (isMakeSure && w === 'sure')) ? k - 1 : k;
+    if (negCheckIdx > 0 && NEGATION_BEFORE_PHRASE.has(rawWords[negCheckIdx - 1])) return false;
+    for (let m = k + 1; m < verbIdx; m++) {
+      if (NEGATION_BEFORE_PHRASE.has(rawWords[m])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** True when a single clause or segment holds a trigger match that does not rely on past-tense verb forms (#4990). */
+function holdsLiveTriggerMatch(text: string, trigger: string, want: string[], lead: string[], threshold: number): boolean {
+  const rawWords = words(text);
+  if (!rawWords.length) return false;
+  const toks = rawWords.map(w => concept(stem(w)));
+  const tw = words(trigger);
+  const firstTrigger = tw[0] ?? '';
+  const stopwordLed = STOPWORDS.has(firstTrigger);
+  if (want.length <= 1) {
+    for (let p = 0; p <= toks.length - lead.length; p++) {
+      if (lead.every((w, k) => toks[p + k] === w)
+        && tw.every((w, k) => !isPastEd(rawWords[p + k], w))
+        && (!stopwordLed || rawWords[p] === firstTrigger)) return true;
+    }
+    return false;
+  }
+  const wantSet = new Set(want);
+  const isNoun = nounPhrase(trigger);
+  const leadVerbStem = !stopwordLed && !isNoun && firstTrigger ? concept(stem(firstTrigger)) : '';
+  const baseForToken = new Map<string, string>();
+  for (const w of tw) {
+    if (!STOPWORDS.has(w)) baseForToken.set(concept(stem(w)), w);
+  }
+  const pastOfLead = stopwordLed ? STOPWORD_PAST[firstTrigger] : undefined;
+  for (let i = 0; i < toks.length; i++) {
+    if (!wantSet.has(toks[i])) continue;
+    if (stopwordLed) {
+      let governedByPast = false;
+      for (let k = Math.max(0, i - 3); k < i; k++) {
+        const w = rawWords[k];
+        if (w === firstTrigger || (firstTrigger === 'make' && w === 'get')) { governedByPast = false; continue; }
+        if (w === pastOfLead || (firstTrigger === 'make' && w === 'got')) governedByPast = true;
+      }
+      if (governedByPast) continue;
+    }
+    const end = Math.min(toks.length, i + EVERYDAY_SPAN);
+    const liveShared: string[] = [];
+    for (const tok of want) {
+      const base = baseForToken.get(tok) ?? tok;
+      let hasLive = false;
+      for (let j = i; j < end; j++) {
+        if (toks[j] !== tok) continue;
+        if (!isPastEd(rawWords[j], base)
+          || (!stopwordLed && (isNoun || tok === leadVerbStem) && isPassiveCausative(rawWords, toks, j, tok, wantSet))) {
+          hasLive = true;
+          break;
+        }
+      }
+      if (hasLive) liveShared.push(tok);
+    }
+    if (!liveShared.length) continue;
+    if (liveShared.length < want.length && !liveShared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w))) continue;
+    if (Math.round((liveShared.length / want.length) * 100) / 100 >= threshold) return true;
+  }
+  return false;
+}
+
+/** True when a clause holds a trigger's literal base-form phrase outside negation, past narrative, or declarative subject framing. */
+function hasLiteralBasePhrase(window: string, trigger: string): boolean {
+  const tw = words(trigger);
   const lead = tokens(trigger);
-  return window.split(/[.!?;]+(?:\s|$)|\n+/).some(raw => {
-    const sentence = lowered(raw).trim();
-    const content = contentTokens(sentence);
-    const said = words(sentence);
-    const command = lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
-      && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
-    return content.some(w => want.has(w)) && (command || ASK_CUE.test(sentence) || content.every(w => want.has(w) || THANKS.has(w)));
+  if (!tw.length) return false;
+  return window.split(CLAUSE_BREAK).some(raw => {
+    const clause = lowered(raw).trim();
+    if (!clause) return false;
+    return clause.split(/,\s+/).some(seg => {
+      const main = seg.split(SUBORDINATE_BREAK)[0]?.trim() ?? '';
+      if (!main) return false;
+      const rawWords = words(main);
+      const toks = rawWords.map(w => concept(stem(w)));
+      for (let p = 0; p <= toks.length - lead.length; p++) {
+        if (!lead.every((w, k) => toks[p + k] === w)) continue;
+        if (rawWords[p] !== tw[0] || !tw.every((w, k) => !isPastEd(rawWords[p + k], w))) continue;
+        if (p > 0 && (NEGATION_BEFORE_PHRASE.has(rawWords[p - 1]) || DECLARATIVE_BEFORE_LEAD.has(rawWords[p - 1]))) continue;
+        if (p >= 2 && rawWords[p - 1] === 'to' && PAST_INF_BEFORE_PHRASE.has(rawWords[p - 2])) continue;
+        return true;
+      }
+      return false;
+    });
+  });
+}
+
+function holdsTriggerMatch(text: string, want: string[], lead: string[], threshold: number): boolean {
+  const sentSeq = ` ${tokens(text).join(' ')} `;
+  if (sentSeq.includes(` ${lead.join(' ')} `)) return true;
+  if (want.length <= 1) return false;
+  const clauses = text.split(CLAUSE_BREAK).map(tokens).filter(s => s.length > 0);
+  const { shared } = bestWindowMatch(clauses, want, EVERYDAY_SPAN);
+  if (shared.length < want.length && !shared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w))) return false;
+  return Math.round((shared.length / want.length) * 100) / 100 >= threshold;
+}
+
+function startsWithCommand(clause: string, trigger: string, lead: string[]): boolean {
+  const trimmed = clause.trim().replace(LEAD_IN, '');
+  const said = words(trimmed);
+  const head = said[0];
+  if (!head) return false;
+  if (!nounPhrase(trigger)) {
+    const firstTrigger = words(trigger)[0];
+    const assigned = /^(?:you're|you\s+are)\s+(?:(?:now|currently)\s+)?([a-z]+ing)\b/i.exec(trimmed);
+    if (assigned && firstTrigger && !STOPWORDS.has(firstTrigger)
+      && concept(stem(assigned[1])) === concept(stem(firstTrigger))) return true;
+    if (head !== firstTrigger && /(?:ing|ed|s)$/.test(head) && !/ss$/.test(head)) return false;
+    if (lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)) return true;
+    if (holdsWordsAtStart(said, trigger) > 0) return true;
+    if (head === firstTrigger && STOPWORDS.has(firstTrigger)) {
+      const firstContent = contentTokens(trigger)[0];
+      if (!firstContent) return false;
+      let idx = 1;
+      while (idx < said.length && STOPWORDS.has(said[idx])) idx++;
+      for (let mods = 0; idx < said.length && mods <= 2; idx++, mods++) {
+        if (STOPWORDS.has(said[idx])) break;
+        if (concept(stem(said[idx])) === firstContent) return true;
+      }
+    }
+    return false;
+  }
+  return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
+    && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
+}
+
+function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOLD): boolean {
+  const want = contentTokens(trigger);
+  const wantSet = new Set(want);
+  const lead = tokens(trigger);
+  const stopwordLed = leadingStopword(trigger);
+  const isBareShorthand = (seg: string) => {
+    if (stopwordLed) return false;
+    const rw = words(seg);
+    return rw.length > 0 && rw.every(w => wantSet.has(concept(stem(w))) || THANKS.has(w));
+  };
+  const isNounTrigger = nounPhrase(trigger);
+  const checkCoordinated = (text: string, inSubordinate: boolean): boolean => {
+    if (PAST_NARRATIVE_FRAME.test(text)) return false;
+    return text.split(/\s+and\s+/).slice(1).some(part =>
+      holdsLiveTriggerMatch(part, trigger, want, lead, threshold)
+      && (inSubordinate
+        ? (COORD_ASK_CUE.test(part) || (!isNounTrigger && startsWithCommand(part, trigger, lead)))
+        : (ASK_CUE.test(part) || startsWithCommand(part, trigger, lead))));
+  };
+  const asksInSegment = (seg: string, adjacentPlease: boolean): boolean => {
+    const subParts = seg.split(SUBORDINATE_BREAK).map(s => s.trim());
+    if (subParts.length > 1) {
+      const mainPart = subParts[0];
+      if (mainPart && holdsLiveTriggerMatch(mainPart, trigger, want, lead, threshold)) {
+        if (isBareShorthand(mainPart)) return true;
+        if (ASK_CUE.test(mainPart) || adjacentPlease) return true;
+        if (startsWithCommand(mainPart, trigger, lead)) return true;
+        return checkCoordinated(mainPart, false);
+      }
+      return subParts.slice(1).some(p => !!p && checkCoordinated(p, true));
+    }
+    if (isBareShorthand(seg)) return true;
+    if (ASK_CUE.test(seg) || adjacentPlease) return true;
+    if (startsWithCommand(seg, trigger, lead)) return true;
+    return checkCoordinated(seg, false);
+  };
+  return window.split(CLAUSE_BREAK).some(raw => {
+    const clause = lowered(raw).trim();
+    if (!clause || !holdsLiveTriggerMatch(clause, trigger, want, lead, threshold)) return false;
+    const segs = clause.split(/,\s+/).map(s => s.trim()).filter(Boolean);
+    if (segs.length > 1) {
+      let anySegMatched = false;
+      for (let i = 0; i < segs.length; i++) {
+        if (!holdsLiveTriggerMatch(segs[i], trigger, want, lead, threshold)) continue;
+        anySegMatched = true;
+        const adjPlease = (i > 0 && ADJACENT_PLEASE.test(segs[i - 1]))
+          || (i + 1 < segs.length && ADJACENT_PLEASE.test(segs[i + 1]));
+        if (asksInSegment(segs[i], adjPlease)) return true;
+      }
+      if (anySegMatched) return false;
+    }
+    return asksInSegment(clause, false);
   });
 }
 
@@ -592,24 +1259,64 @@ function asksForWork(window: string, trigger: string): boolean {
  * code (splitCode), except that an exception name in code reports a bug.
  */
 export function routePrompt(prompt: string, skills: InstalledSkill[], threshold = ROUTE_THRESHOLD, host: HookHost = 'claude'): RouteDecision {
-  const trimmed = prompt.trim();
+  const unwrapped = stripSystemWrappers(prompt);
+  const trimmed = unwrapped.trim();
   if (!trimmed) return { route: null, reason: 'empty', candidates: [] };
   if (trimmed.startsWith('/')) return { route: null, reason: 'slash-command', candidates: [] };
   if (host === 'codex' && trimmed.startsWith('$')) return { route: null, reason: 'skill-mention', candidates: [] };
   if (promptKind(trimmed) !== 'typed') return { route: null, reason: 'agent-message', candidates: [] };
   const routed = skills.filter(isRouted).map(s => isGstackSkill(s) ? s : { ...s, triggers: s.triggers.filter(t => !claimsBugReports(t)) });
-  const candidates = scorePrompt(prompt, routed);
-  const window = promptWindow(splitCode(prompt).prose);
-  const asks = () => !words(window).some(w => FIX_WORD.test(w))
+  const parts = requestParts(unwrapped);
+  const candidates = scoreRequest(parts, routed);
+  const window = promptWindow(parts.prose);
+  const userAsksFix = words(window.replace(DESCRIPTIVE_FIX, ' ')).some(w => FIX_WORD.test(w));
+  const asks = () => !userAsksFix
     && routed.some(s => isGstackSkill(s) && ['review', 'qa'].includes(baseName(s.name)) && s.triggers.some(t => holdsWords(window, t)));
-  const defect = reportSigns(prompt).defect;
+  const defect = reportSigns(parts.request, parts).defect || (userAsksFix && reportSigns(unwrapped).defect);
   const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
-  const seq = tokens(window);
-  const mentionOnly = (trigger: string) => (nounPhrase(trigger) || reordered(seq, contentTokens(trigger))) && !asksForWork(window, trigger);
-  const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && mentionOnly(c.trigger));
+  const reported = bugReport(parts.request);
+  const longPrompt = parts.prose.length > PROMPT_HEAD_CHARS;
+  const rawClauses = window.split(CLAUSE_BREAK).map(raw => lowered(raw).trim()).filter(Boolean);
+  const clauses = rawClauses.map(tokens).filter(s => s.length > 0);
+  const sentenceSeq = ` ${window.split(SENTENCE_BREAK).map(tokens).filter(s => s.length > 0).map(s => s.join(' ')).join(' \0 ')} `;
+  const promptSet = new Set(contentTokens(window));
+  const isBugMatch = (trigger: string) => reported && contentTokens(trigger).includes('bug') && promptSet.has('bug');
+  const outOfOrder = (trigger: string) => {
+    const content = contentTokens(trigger);
+    if (content.length < 2 || isBugMatch(trigger)) return false;
+    if (sentenceSeq.includes(` ${tokens(trigger).join(' ')} `)) return false;
+    return !bestWindowMatch(clauses, content, EVERYDAY_SPAN).ordered;
+  };
+  const missingLeadingStopword = (trigger: string) =>
+    !isBugMatch(trigger) && leadingStopword(trigger) && !hasLiteralBasePhrase(window, trigger);
+  const hasPastTenseOnlyMatch = (trigger: string) => {
+    if (isBugMatch(trigger)) return false;
+    const want = contentTokens(trigger);
+    const lead = tokens(trigger);
+    return !rawClauses.some(c => holdsLiveTriggerMatch(c, trigger, want, lead, threshold));
+  };
+  const hasInflectedOnlyVerb = (trigger: string) => {
+    if (nounPhrase(trigger) || isBugMatch(trigger) || leadingStopword(trigger)) return false;
+    const first = words(trigger)[0];
+    if (!first) return false;
+    const verbStem = concept(stem(first));
+    const want = contentTokens(trigger);
+    if (!want.includes(verbStem)) return false;
+    const lead = tokens(trigger);
+    const matching = rawClauses.filter(c => holdsTriggerMatch(c, want, lead, threshold));
+    if (!matching.length) return false;
+    return matching.every(c => !words(c).some(w => concept(stem(w)) === verbStem && !isInflectedVerb(w, first)));
+  };
+  const mentionOnly = (trigger: string) =>
+    (nounPhrase(trigger) || outOfOrder(trigger) || (longPrompt && !isBugMatch(trigger))
+      || missingLeadingStopword(trigger) || hasPastTenseOnlyMatch(trigger) || hasInflectedOnlyVerb(trigger))
+    && !asksForWork(window, trigger, threshold);
+  const nonTestTwin = (c: RouteCandidate) =>
+    c.gstack && baseName(c.skill) === 'digital-twin' && !/\b(?:tests?|testing|e2e|end[- ]to[- ]end|twins?|fakes?|verify|verifying)\b/i.test(window);
+  const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && !nonTestTwin(c) && mentionOnly(c.trigger));
   const rescored = (s: InstalledSkill) => mentioned.some(c => c.skill === s.name && c.file === s.file) ? { ...s, triggers: s.triggers.filter(t => !mentionOnly(t)) } : s;
-  const asked = mentioned.length ? scorePrompt(prompt, routed.map(rescored)) : candidates;
-  const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && asked.findIndex(o => o.skill === c.skill) === i)
+  const asked = mentioned.length ? scoreRequest(parts, routed.map(rescored)) : candidates;
+  const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && !nonTestTwin(c) && asked.findIndex(o => o.skill === c.skill) === i)
     .slice(0, MAX_ROUTES);
   if (routes.length) return { route: routes[0], routes, candidates };
   return { route: null, reason: mentioned.length ? 'mention' : 'below-threshold', candidates };

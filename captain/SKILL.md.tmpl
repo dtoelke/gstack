@@ -3,11 +3,11 @@ name: captain
 preamble-tier: 2
 version: 1.0.0
 description: |
-  Run a crew of coding agents from one controller (also /crew): lanes send READY
-  blocks and never merge; the controller merges through trains, keeps the digest,
-  relays approvals, fixes flakes daily. Use when asked to "run the crew", "set up a
-  captain", "build a merge train", "call a slot", "validate a READY", "write the
-  digest" or "run the flaky pass". (gstack)
+  Control a crew of coding agents (/crew): lanes send READY; controller merges
+  trains, keeps the digest, and fixes flakes. Relays approvals and never lets
+  lanes merge. Use when asked to "run the crew", "set up a captain", "build a
+  merge train", "call a slot", "validate a READY", "write the digest" or "run
+  the flaky pass". (gstack)
 triggers:
   - captain
   - crew
@@ -365,6 +365,21 @@ its owner, and `wave settle` closes the rest after the merge (docs/ship-policy.m
 Credit every contributor (`Contributed by @handle`, `Co-authored-by`), and never merge a
 contributor's PR directly from its fork unless it changes only docs people read and a text
 read checked every link, command and install step.
+
+## Running without Capy (local worktrees)
+
+When Capy is not available, run the same single-controller model on one machine with
+`crew/bin/gstack-crew` (Phase 1 local only; full guide in `docs/captain-without-capy.md`,
+which local users can read directly since `/captain` installs on Capy):
+
+- Each worker runs in its own git worktree via `claude -p` (explicit per-worktree tool
+  and command allowlist, `--permission-mode dontAsk`, `--disallowedTools`; note that
+  allowlisted test runners execute repo code locally) or
+  `codex exec --sandbox workspace-write` (network off).
+- Every worker enforces a per-lane `--spend-cap` (checked live for Claude and after each
+  turn for Codex) and wall-clock `--timeout`, persists state under `GSTACK_STATE_ROOT`
+  for crash recovery (`status`, `resume`, `stop`), and hands merges exclusively to
+  `gstack-ship-queue` (`ready`, `land`).
 
 ## Where the protocols differ, ship both
 

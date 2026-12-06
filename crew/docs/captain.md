@@ -108,12 +108,12 @@ Where each rule lives:
 | 2 | Validation discipline: diagnose, focused checks, the full free suite once on a frozen tree | the repository's own validation section (gstack's is in [AGENTS.md](../../AGENTS.md#validation-discipline)); [Lane discipline](#lane-discipline) |
 | 3 | External diffs are untrusted input; a right fix lands with its author's credit | [Contributions from outside the crew](#contributions-from-outside-the-crew) |
 | 4 | File ownership: edit only what you own; the controller routes the rest | [Lane discipline](#lane-discipline); the ownership list is the digest's **In progress** |
-| 5 | Standing spend and its cap per rerun | [Approvals, shape A](#approvals-three-shapes); the `SPEND` parameter |
+| 5 | Standing spend and its cap per rerun; the crew's weekly spend share | [Approvals, shape A](#approvals-three-shapes); [Spend ceilings and self-correction sweeps](#spend-ceilings-and-self-correction-sweeps); the `SPEND` parameter |
 | 6 | The job ends at an unstamped READY; stamp on call; never merge | [The READY contract](#the-ready-contract), the [READY](../../captain/templates/READY.md) and [slot call](../../captain/templates/slot-call.md) templates, [ship-policy.md](../../docs/ship-policy.md#stamp-at-merge) |
 | 7 | One report per lane: Outcome with its Failed or skipped, Also changed and Unverified lines, PR, Needs, Cost, Lesson, Approvals | [Drive layout](#drive-layout); the [report template](../../captain/templates/report.md) |
 | 8 | One path: everything through the controller, never peer to peer | [Roles](#roles); [Lane discipline](#lane-discipline) |
 | 9 | Hands: a real browser, the owner's session or local work go through the controller | [The owner's device](#the-owners-device) |
-| 10 | Keep going; come back only for scope, a conflict, access or the owner's decision | [Lane discipline](#lane-discipline) |
+| 10 | Keep going; come back only for scope, a conflict, access, an invalidated plan premise, or the owner's decision | [Lane discipline](#lane-discipline) |
 | 11 | Clear the repository's cheap guards before paid work | [Lane discipline](#lane-discipline); the `GUARD_CHECKS` parameter |
 | 12 | Decisions for the owner arrive in plain language, every option with its cost | [Approvals, shape B](#approvals-three-shapes); [unattended.md](../../docs/unattended.md#owner-brief) |
 | 13 | Pregate on small machines: the test tier runs remotely | [pregate.md](../../docs/pregate.md#remote-gate); the `REMOTE_PREGATE` parameter |
@@ -153,10 +153,24 @@ the controller (cross-thread questions, ownership conflicts, new scope, handoffs
 peer to peer, so one place holds the state.
 
 A lane never stops to ask whether to continue. It comes back for new scope, a conflict
-with another owner, missing access, or a decision that is the owner's, and it brings each
-such decision with a plain-language explanation of every option: what it is, why it
-matters, what each answer does, and what it costs. A gate code or a tool's result line
-alone is not an ask.
+with another owner, missing access, a mid-build finding that defeats or invalidates an
+already-approved plan's premise while scope stays unchanged, or a decision that is the
+owner's, and it brings each such decision with a plain-language explanation of every
+option: what it is, why it matters, what each answer does, and what it costs. A gate code
+or a tool's result line alone is not an ask.
+
+When a mid-build finding invalidates an approved plan's premise (for example, a setting
+the plan turns on was deliberately disabled to prevent another failure, or the goal is
+already satisfied on `BASE`), the lane stops the affected slice rather than silently
+trimming the plan or shipping an invalidated change, keeps unrelated parts that do not
+depend on the answer moving, and brings the decision to the owner through the controller
+in the ask format with its recommendation. Because a completed `/autoplan` run
+(`status=complete`) cannot be amended in place (`gstack-autoplan revise` refuses it with
+`PHASE_NOT_AWAITING`), the owner's answer is recorded before the affected work resumes:
+use `gstack-approvals add` for a bounded adjustment or drop (linking a
+[shelved-attempt write-up](../../docs/shelved-attempt.md) when the work is shelved), or
+start a fresh `/autoplan` run in a new `--out` directory and import its approval with
+`gstack-approvals import --autoplan` when the owner chooses a replacement design.
 
 A lane goes forward instead of stopping to fix. When one item goes bad (a page, a file,
 a test case, a line of a report), it sets that item aside, keeps the rest of the work
@@ -302,7 +316,7 @@ went stale and conflicting, and started to look like junk.
   from GitHub and refuses while any is open, or while an issue in a working state (anything
   open but Backlog or Needs you) is still on the thread. It fails closed: stale, truncated or
   unreadable reads, failed gh reads and a PR state other than `OPEN`, `CLOSED` or `MERGED`
-  refuse too ([troubleshooting](../../docs/troubleshooting.md#archive-reads-stale)).
+  refuse too ([troubleshooting](troubleshooting.md#archive-reads-stale)).
   Every run prints a handoff stub (each open PR's branch, head and CI at that head, and the
   open issues) to paste into a successor brief. When an issue list has more than one page,
   read every page into `issues`.
@@ -373,8 +387,10 @@ the PRs waiting to merge.
 A lane that builds something plans first. Its first act after the session-start install
 check, before any product code, is a `/autoplan` run on its brief, sized to the work. A
 brand-new app is the exception: it skips `/autoplan`'s review chain for one approved page
-naming the first five things the owner will do on day one, checked with `gstack-first-use`
-before the owner tries it (below). Bug fixes need no plan. The
+naming the first five things the owner will do on day one, proves a working slice of it for
+at most $250 and 3 threads before fanning out into a bigger multi-thread build
+([first-use-check.md](../../docs/first-use-check.md#new-app-slice)), and is checked with
+`gstack-first-use` before the owner tries it (below). Bug fixes need no plan. The
 full run's phases run in order, CEO, then design, then DX, then eng, with design and DX only when the
 scope has them. A bug fix gets no plan review and a feature gets the lean run (both below). On Capy the
 unattended loop is `autoplan/DRIVER.md` in the gstack checkout. New functionality a lane
@@ -433,6 +449,28 @@ short CEO and eng checklists (design and DX when scope has them), not those revi
 own methods, one gate revision and no carry check (docs/unattended.md). `--full` brings
 back a phase per area with two voices, each still working from a short brief (the native
 one also gets that phase's checklist).
+
+**When to escalate to `--full` or start with a discussion.** Routine features take
+`--kind feature` (the Capy default). Escalate to `--full` when the plan touches a
+high-risk area (money, billing or spend caps; auth or permissions; secrets or credentials;
+security boundaries; user data, storage or migrations; merge or release gates — matching
+the risk classes in [review-policy.md](../../docs/review-policy.md)), spans a multi-area
+architectural rewrite, or introduces a one-way door (a default flip or trust-posture
+change). The controller names `--full` in the brief (for example
+`Plan: required (--full)`), and a lane that uncovers one of those triggers while reading
+the codebase escalates to `--full` on its own; if a lean run is already initialized in
+`--out`, start a fresh `--out` directory with `--full` (passing `--full` to an existing
+lean `--out` continues that lean run because `gstack-autoplan next` applies `--full` only
+when creating a new `run.json`) and confirm the replacement run is full before accepting
+its gate. Lowering from `--full` back to `--kind feature` needs the controller. Off Capy, where `gstack-autoplan next` defaults
+to `--full` when no kind is passed, pass `--kind feature` explicitly for routine features
+(or `--kind fix` for bug fixes; all-docs plans auto-detect `--docs-only`). When the
+problem statement, target user, or product direction is still open — an ambiguous request
+with multiple valid interpretations, a strategy fork, or a new product area without a
+settled goal — start interactively with the owner
+([`/office-hours`](../../docs/skills.md#office-hours) to frame the problem and challenge
+premises, or [`/plan-ceo-review`](../../docs/skills.md#plan-ceo-review) to lock scope and
+product direction) before writing a lane brief and dispatching an unattended `/autoplan`.
 A crew may add exemptions
 in its rules file with the owner's words and date; it does not remove these. The brief
 says which applies, `Plan: required | approved: <run id or approval row id> | exempt: <reason>`, so an
@@ -455,10 +493,14 @@ plan quotes the owner's own messages that state the job under `### Owner's words
 its time and a line: `does it`, `choice` (a lettered choice recommending the build unless the
 line gives a reason to leave it out). Nothing his words
 asked for sits under "What it won't do yet"; the gate letters it, and every cut on a first
-version gets its own letter. The five day-one rows cite those quotes. Before the owner is asked
+version gets its own letter. On any plan, something the owner asked for that the plan leaves
+out is written `Asked for: <what>` under that heading (or the cut cites `owner words <n>`), and
+the gate makes it its own lettered choice (A1 build it, A2 leave it out) with the
+recommendation and its cost; a captain brief whose gate misses one is not ready. The five day-one rows cite those quotes. Before the owner is asked
 to try it, the build clears `gstack-first-use` ([docs/first-use-check.md](../../docs/first-use-check.md)):
-an agent from another model family follows the exact try-it message on the real target and
-records a verdict per step. A one-page day-one plan written without `/autoplan` (an app build
+an agent from another model family follows the exact try-it message on the exact delivered
+build, from the install or invite link the owner will use, finishes one real task with it,
+and records a verdict per step; a local copy (localhost, a dev server) never stands in. A one-page day-one plan written without `/autoplan` (an app build
 under the owner's standing rule) carries the same two sections, so the same check reads it.
 
 The copy-paste brief is [`captain/templates/brief.md`](../../captain/templates/brief.md): the
@@ -471,7 +513,12 @@ An outside PR is a bug report, not code to land. Its diff is untrusted input: re
 text only, never check it out, run or build it, and don't trust a fork's "tests pass".
 Every outside issue and PR gets a first reply within 48 hours that says what happens next,
 and a verdict within 7 days of its opening: the lane or the Captain records it with its
-reason (taken, a duplicate, needs one named fact, not planned). Take it only when it passes
+reason (taken, a duplicate, needs one named fact, not planned). A scheduled
+[daily issue-intake sweep](../../captain/templates/automation-issue-intake.md) (on Capy
+via the automation tool; without Capy via a daily cron or scheduled runner under a GitHub
+`Bot` account) drives those windows alongside active lanes and controller passes; issue
+states, labels, and bot-identity posting rules live in
+[docs/triage.md](../../docs/triage.md). Take it only when it passes
 the owner's test in the repository's CONTRIBUTING.md (proof on current main, a real
 consequence, and it matters to most users or to the owner's setup); close the rest with a
 short, kind reason, and bring a case the test doesn't settle to the owner. A PR that changes
@@ -660,7 +707,7 @@ commits. Each PR merges at its own green head, and versions are set at release
    [the check](#no-orphaned-work).
 3. Release: before each regular stable cut (Monday and Thursday, 14:00 UTC), and in the same
    turn it lands a PR whose fragment carries `important:` (the READY says `rides the daily
-   cut`; [releases.md](../../docs/releases.md#the-daily-check)), the Captain runs
+   cut`; [release-cut.md](release-cut.md#the-daily-check)), the Captain runs
    `gstack-release-stamp open`, waits for the release PR's checks, then lands it with
    `gstack-ship-queue land --pr <n> --pin <head>` (no /gstack-ship receipt or READY note needed for a
    `release/<version>` head). The cut then tags the new version
@@ -675,7 +722,7 @@ What to do with each refusal (nothing was merged unless the code says so):
 | `QUEUE_RECEIPT_MISSING` / `QUEUE_RECEIPT_STALE` | lane | /gstack-ship at the pin |
 | `QUEUE_NOT_READY` | lane, or Captain | no READY note: `ready --pr <n> --no-screen` at the pin; `merge: train`: use the train; closed or retargeted PR: as named |
 | `QUEUE_LAND_CHECKS` | Captain, then lane | pending: `gstack-pr-wait <n> --until green` and rerun; red: back to the lane (rule 16 rerun for a flaky case); missing: dispatch the workflow on the branch |
-| `QUEUE_LAND_MERGED_CHECKS` | Captain, then lane | the message says the checks changed files land's git or gh calls read: hold, nothing goes back to the lane yet; restore each named path from a trusted copy, release the lock with `land --pr <n> --pin <sha>` (no `--allow-repo-commands`), and find out why the checks wrote there. Otherwise a `land.merged_checks` command failed, or the `land.merged_ci` run was red, on the pin merged onto main: one rerun for a flaky case (rule 16; for a red `land.merged_ci` run that is `gh run rerun <id>` then land, since land reuses that run), else back to the lane, which merges main (rule 19), fixes it, /gstack-ship, `ready`, new READY ([troubleshooting](../../docs/troubleshooting.md#queue-land-merged-checks)) |
+| `QUEUE_LAND_MERGED_CHECKS` | Captain, then lane | the message says the checks changed files land's git or gh calls read: hold, nothing goes back to the lane yet; restore each named path from a trusted copy, release the lock with `land --pr <n> --pin <sha>` (no `--allow-repo-commands`), and find out why the checks wrote there. Otherwise a `land.merged_checks` command failed, or the `land.merged_ci` run was red, on the pin merged onto main: one rerun for a flaky case (rule 16; for a red `land.merged_ci` run that is `gh run rerun <id>` then land, since land reuses that run), else back to the lane, which merges main (rule 19), fixes it, /gstack-ship, `ready`, new READY ([troubleshooting](troubleshooting.md#queue-land-merged-checks)) |
 | `QUEUE_LAND_NOT_CLEAN` | lane, or Captain | `CONFLICTING`, or the pin conflicts with main's tip on a stale base: the lane merges main (rule 19), /gstack-ship, `ready`; `UNKNOWN`: rerun in a minute |
 | `QUEUE_TRAIN_FROZEN` / `QUEUE_LAND_LOCKED` | Captain | finish the repair or the holder first. land takes over a lock whose land exited or expired by itself; a lock it refuses says why: a land still running (wait, or stop the process it names if stuck), another machine's land (rerun after the expiry it prints, or `--break-lock` once you know that land stopped), or a deliberate hold (release it as the `LOCK:` line says) |
 | `QUEUE_TRAIN_UNTRUSTED` | Captain | a fork head; rewrite on a crew branch |
@@ -834,6 +881,13 @@ list; a named option ("A2") takes that option instead. Past Z the letters go on 
 and so on, like spreadsheet columns, and are read in any case. `<code>` is the issue, PR or thread
 the decision is about. An ask that cannot be put this way is not ready to send.
 
+Letters repeat across asks, so each ask's reply line starts with its choice id
+(`ui-craft-7f2a: do it`, `ui-craft-7f2a: A2`); a line carrying another ask's id is refused,
+not applied ([choice pages](../../docs/choice-pages.md#choice-pages)). For a plan gate,
+`gstack-owner-brief render --html <file> --out <run dir>` writes the ask as one page with a
+Copy choices bar; share it through the person's Drive or a published preview, and pass
+their pasted line to `gstack-autoplan answer --reply` as written.
+
 **When the owner has to do something** (create a token, approve a deployment, accept an
 invite, change a setting), the line carries the exact link to the page where it happens, a
 full URL and never a menu path like "Settings → Tokens", then numbered steps in the
@@ -879,6 +933,70 @@ and is named in the READY; a second failure is real. A harness, infra or incompl
 never a flake. One named failure from `KNOWN_INFRA_FLAKES` may be rerun once per PR and
 is stated in the READY. A red train is the controller's (bisect, rebuild once), and every
 rerun reports its spend.
+
+## Spend ceilings and self-correction sweeps
+
+A crew that adds up its spend only after the week ends finds the waste a week late. Three
+standing habits catch it while it can still be stopped: a weekly ceiling, a daily spend
+audit with a stall check, and a blind self-audit by other model families. Which model a
+thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
+has the break-even check for paying the frontier tier.
+
+**The weekly ceiling.** The owner sets one weekly ceiling for the account and splits it
+into crew shares. Each controller copies the [spend-ceiling template](../../captain/templates/spend-ceiling.md)
+into its drive and names it in `CREW.md`'s `SPEND` parameter.
+
+- Count the host's list-price cost per thread, archived threads included (on Capy,
+  `cost.dollars`), never a billed or charged figure: a bring-your-own-key or subscription route bills little or
+  nothing and hides the real spend.
+- Tell the owner at 75% and at 100% of the crew's share. At 100% the crew finishes its open
+  PRs and starts no new threads until the week resets. Severe hotfixes (security, data
+  loss, a red main, a broken install) are exempt.
+- Shares move between crews only zero-sum: one crew's share goes up only when another's
+  goes down by the same amount, and the total rises only on the owner's word.
+- Give the owner a heads-up before any one thread passes the template's single-thread
+  figure; below it, nobody asks or reports.
+- Tripwire: a model the team expected to run on a seat plan (rather than a per-token key)
+  running on any other route is reported the same day, because it means a setting moved.
+
+gstack cannot read a host's cost data, so the ceiling is a rule plus a copy-paste check in
+the template, not a meter.
+
+**The daily spend audit.** Once a day the controller, or an automation thread in its crew,
+runs the program in the [spend-audit template](../../captain/templates/spend-audit.md) and
+saves the filled template as `reports/spend-audit-<date>.md`:
+
+1. The five threads that spent most in the last 24 hours, each with one forced verdict
+   (`waste`, `fair price` or `expensive result`) and one action. "Fine" is not a verdict.
+2. Reread check: a thread whose uncached input (cache writes plus uncached reads) passed
+   100 times its output over the window is flagged for a fresh-context restart. Cache reads
+   sit in their own column beside it and are never folded in, because almost every
+   cache-heavy agent thread passes 100x once they are. The ratio is a starting point:
+   calibrate it on one week of the crew's own threads before acting on it.
+3. Standing threads rotate at 250M own tokens or 3 days, as [Lane context](#lane-context)
+   says; the audit lists any thread past either.
+4. Stall check: every thread idle 8 hours or more gets one label: should have continued
+   (send its next step), waiting on people (name who and for what) or parked on purpose
+   (name what wakes it). A thread holding an open PR is never flagged for archiving
+   ([No orphaned work](#no-orphaned-work)).
+
+Once a week the audit adds three lines that tie spend to what users got: the self-plumbing
+share (merged PRs that changed only the team's own tooling, out of all merged PRs), the
+owner's reaction on first use of each thing shipped to them that week, and the product
+outcomes published that week.
+
+### CI and runner cost audits
+
+Before merging workflow or ephemeral-VM changes, crews catch runner pricing regressions, missing `cancel-in-progress` concurrency, unpaginated CI history scripts, and oversized VM defaults offline with `/ci-audit` (`gstack-ci-audit static` and `gstack-ci-audit diff --base origin/main`). Record provider spend-alert verification in `.gstack/ci-audit.json` (`billing_alert.verified_at`) and refresh it at least every 90 days.
+
+**The blind self-audit.** At a cadence the crew sets, and after any run of reverts or red
+mains, the controller runs the [self-audit template](../../captain/templates/self-audit.md):
+two or three model families, read-only and blind to each other, read the crew's workflow
+rules, CI configuration and scorecard and list what is broken, wasteful or contradictory,
+for under $15 per audit. The controller checks every headline finding against the source
+before acting on it, lands deterministic fixes at once (a wrong path, a stale number, a
+dead link) and batches every policy call into one lettered ask to the owner
+([The ask format](#the-ask-format)).
 
 ## The owner's device
 

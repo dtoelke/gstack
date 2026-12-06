@@ -205,7 +205,7 @@ describe('SKILL.md command validation', () => {
     // verbatim; without this skip-list entry it ingests their scope gate — a
     // hard-STOP AskUserQuestion that contradicts autoplan's auto-decide
     // contract. Nothing else pins the skip-list contents.
-    const md = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md'), 'utf-8');
+    const md = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8');
     expect(md).toContain('- Scope gate (the plan under review is already the target)');
   });
 });
@@ -419,8 +419,8 @@ describe('Cross-skill path consistency', () => {
   });
 
   test('every review-bot history write goes through the one writer (project and global rows: test/review-bots.test.ts)', () => {
-    // ship's bot handling moved into sections/greptile.md (T9 carve).
-    for (const content of [fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8'), readShipUnion()]) {
+    // ship's bot handling moved into sections/greptile.md (T9 carve) and review's into sections/full-workflow.md.
+    for (const content of [readSkillUnion('review'), readShipUnion()]) {
       expect(content).toContain('History File Writes');
       expect(content).not.toContain('greptile-history (type:');
     }
@@ -671,22 +671,25 @@ describe('v0.4.1 preamble features', () => {
 
   const skillsWithPreamble = [...tier1Skills, ...tier2PlusSkills];
 
+  test('references/preamble-full.md contains full AskUserQuestion Pros/Cons format', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(content).toContain('AskUserQuestion');
+    expect(content).toContain('Pros / cons:');
+    expect(content).toContain('Recommendation: <choice>');
+    expect(content).toContain('Net:');
+    expect(content).toContain('ELI10');
+    expect(content).toContain('Stakes if we pick wrong:');
+    expect(content).toMatch(/✅/);
+    expect(content).toMatch(/❌/);
+  });
+
   for (const skill of tier2PlusSkills) {
-    test(`${skill} contains AskUserQuestion Pros/Cons format`, () => {
+    test(`${skill} carries hot-path AskUserQuestion contract pointer`, () => {
       const content = readSkillStartup(path.join(ROOT, skill));
-      // v1.7.0.0 Pros/Cons format tokens. The preamble resolver
-      // (generate-ask-user-format.ts) injects all of these into every
-      // tier-2+ skill. Drop any of them and the test catches it on the
-      // next `bun test` run.
       expect(content).toContain('AskUserQuestion');
-      expect(content).toContain('Pros / cons:');
-      expect(content).toContain('Recommendation: <choice>');
-      expect(content).toContain('Net:');
       expect(content).toContain('ELI10');
-      expect(content).toContain('Stakes if we pick wrong:');
-      // Concrete format markers must be documented in the resolver text
-      expect(content).toMatch(/✅/);
-      expect(content).toMatch(/❌/);
+      expect(content).toContain('Recommendation');
+      expect(content).toContain('references/preamble-full.md');
     });
   }
 
@@ -782,6 +785,31 @@ describe('office-hours skill structure', () => {
 
   test('contains "What I noticed" design doc section', () => {
     expect(content).toContain('What I noticed about how you think');
+  });
+
+  test('includes Theory of Mind cold-consumer checks across Phase 5 and Phase 2 without adding a 7th forcing question', () => {
+    const sections = path.join(ROOT, 'office-hours', 'sections');
+    const handoff = fs.readFileSync(path.join(sections, 'design-and-handoff.md'), 'utf-8');
+    const startup = fs.readFileSync(path.join(sections, 'phase-2a-startup-diagnostic.md'), 'utf-8');
+    const builder = fs.readFileSync(path.join(sections, 'phase-2b-builder-brainstorm.md'), 'utf-8');
+
+    const concisionIdx = handoff.indexOf('**Decision-record concision.**');
+    const tomIdx = handoff.indexOf('**Theory of Mind (cold-consumer check).**');
+    const templateIdx = handoff.indexOf('### Startup mode design doc template:');
+    expect(concisionIdx).toBeGreaterThan(-1);
+    expect(tomIdx).toBeGreaterThan(concisionIdx);
+    expect(templateIdx).toBeGreaterThan(tomIdx);
+    expect(handoff).toContain('zero chat history');
+    expect(handoff).toContain('not session chronology');
+    expect(handoff).toContain('After drafting (before spec review)');
+
+    const forcingHeaders = startup.match(/^#### Q\d+:/gm) ?? [];
+    expect(forcingHeaders).toEqual(['#### Q1:', '#### Q2:', '#### Q3:', '#### Q4:', '#### Q5:', '#### Q6:']);
+    expect(startup).toContain('**Cold-user push:**');
+    expect(startup).toContain('without a walkthrough');
+
+    expect(builder).toContain('Cold-reader follow-up:');
+    expect(builder).toContain('open it cold with none of your backstory');
   });
 
   test('contains golden age framing', () => {
@@ -924,7 +952,7 @@ describe('Enum & Value Completeness in review checklist', () => {
     expect(checklist).toContain('AUTO-FIX');
     expect(checklist).toContain('ASK');
 
-    const reviewSkill = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf-8');
+    const reviewSkill = readSkillUnion('review');
     const shipSkill = readShipUnion();
     expect(reviewSkill).toContain('AUTO-FIX');
     expect(reviewSkill).toContain('[AUTO-FIXED]');
@@ -948,22 +976,23 @@ describe('Completeness Principle in generated SKILL.md files', () => {
     'document-release/SKILL.md',
   ];
 
-  for (const skill of skillsWithPreamble) {
-    test(`${skill} contains Completeness Principle section`, () => {
-      const content = readSkillStartup(path.join(ROOT, skill));
-      expect(content).toContain('Completeness Principle');
-      expect(content).toContain('Boil the Ocean');
-    });
-  }
-
-  test('Completeness Principle keeps compact scoring guidance in tier 2+ skills', () => {
-    // Use a regular tier 2+ PREAMBLE consumer.
-    const content = readSkillStartup(path.join(ROOT, 'review', 'SKILL.md'));
+  test('opt-in references/preamble-full.md preserves Completeness Principle and compact scoring guidance', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(content).toContain('Completeness Principle');
+    expect(content).toContain('Boil the Ocean');
     expect(content).toContain('Completeness: X/10');
     expect(content).toContain('10 = all edge cases');
     expect(content).toContain('Note: options differ in kind, not coverage');
     expect(content).toContain('Do not fabricate scores');
   });
+
+  for (const skill of skillsWithPreamble) {
+    test(`${skill} keeps hot-path preamble lean (Completeness Principle lives in opt-in references/preamble-full.md)`, () => {
+      const content = readSkillStartup(path.join(ROOT, skill));
+      expect(content).not.toContain('Boil the Ocean');
+      expect(content).toContain('references/preamble-full.md');
+    });
+  }
 });
 
 // --- Part 7: Planted-bug fixture validation (A4) ---
@@ -1018,7 +1047,7 @@ describe('Planted-bug fixture validation', () => {
 // --- CEO review mode validation ---
 
 describe('CEO review mode validation', () => {
-  const content = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md'), 'utf-8');
+  const content = readSkillUnion('plan-ceo-review');
 
   test('has all four CEO review modes defined', () => {
     const modes = ['SCOPE EXPANSION', 'SELECTIVE EXPANSION', 'HOLD SCOPE', 'SCOPE REDUCTION'];
@@ -1247,14 +1276,14 @@ describe('Phase 8e.5 regression test generation', () => {
   });
 
   test('regression test includes full attribution comment format', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('qa');
     expect(content).toContain('// Regression: ISSUE-NNN');
     expect(content).toContain('// Found by /qa on');
     expect(content).toContain('// Report: .gstack/qa-reports/');
   });
 
   test('regression test uses auto-incrementing names', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('qa');
     expect(content).toContain('auto-incrementing');
     expect(content).toContain('max number + 1');
   });
@@ -1379,7 +1408,7 @@ describe('ship step numbering', () => {
     // these would vanish. This test catches that.
     expect(skill).toContain('## Step 1.5: Scope Drift Detection');
     expect(skill).toContain('## Step 4.5: Review Army');
-    expect(skill).toContain('## Step 4.8: Adversarial review');
+    expect(skill).toContain('## Step 4.8: Edge-case audit');
   });
 });
 
@@ -1552,10 +1581,10 @@ describe('Codex skill', () => {
   test('adversarial review in /review always runs both passes', () => {
     // Carved skill: the Step 4.8 adversarial body lives in sections/adversarial.md.
     const content = readSkillUnion('review');
-    expect(content).toContain('Adversarial review (always-on)');
-    // Always-on: both Claude and Codex adversarial
-    expect(content).toContain('Claude adversarial subagent (always runs)');
-    expect(content).toContain('Codex adversarial challenge (runs whenever');
+    expect(content).toContain('Edge-case audit (always-on)');
+    // Always-on: both Claude and Codex edge-case audit
+    expect(content).toContain('Claude edge-case audit (inline on small low-risk diffs; subagent otherwise)');
+    expect(content).toContain('Codex defensive audit pass (runs whenever');
     // Claude adversarial subagent dispatch
     expect(content).toContain('Agent tool');
     expect(content).toContain('FIXABLE');
@@ -1566,9 +1595,9 @@ describe('Codex skill', () => {
     // codex_reviews=disabled gates Codex passes only; Claude adversarial still runs
     expectMentions(content, [['only', 'disabled', 'passes']], 'content');
     // Review log
-    expect(content).toContain('adversarial-review');
-    expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass adversarial --gate review --effort high ');
-    expect(content).toContain('ADVERSARIAL REVIEW SYNTHESIS');
+    expect(content).toContain('edge-case-audit');
+    expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high ');
+    expect(content).toContain('EDGE-CASE AUDIT SYNTHESIS');
     // Large diff structured review still gated
     expectMentions(content, [['only', 'structured', 'review']], 'content');
     expect(content).toContain('200');
@@ -1603,7 +1632,7 @@ describe('Codex skill', () => {
       expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
       expect(content).toContain('gstack-claude-code');
       expect(content).toContain('codex_reviews');
-      expect(content).toContain('adversarial-review');
+      expect(content).toContain(skill === 'review' ? 'edge-case-audit' : 'adversarial-review');
       expect(content).toContain('Investigate and fix');
     }
   });
@@ -1717,7 +1746,7 @@ describe('Codex skill', () => {
   });
 
   test('/review persists a review-log entry for ship readiness', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('"skill":"review"');
     expect(content).toContain('"issues_found":N');
     expect(content).toContain('Persist Eng Review result');
@@ -1970,9 +1999,8 @@ describe('Repo mode preamble validation', () => {
     expect(script).toContain('gstack-repo-mode');
   });
 
-  test('tier 3+ skills contain See Something Say Something section', () => {
-    // Root SKILL.md is tier 1 (no Repo Mode). Check a tier 3 skill instead.
-    const content = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md'), 'utf-8');
+  test('opt-in references/preamble-full.md contains See Something Say Something repo mode section', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
     expect(content).toContain('See Something, Say Something');
     expect(content).toContain('REPO_MODE');
     expect(content).toContain('solo');
@@ -2213,7 +2241,8 @@ describe('ios tier demotion (Phase 5)', () => {
       const content = readSkillStartup(path.join(ROOT, skill, 'SKILL.md'));
       expect(content).not.toContain('## Repo Ownership');
       expect(content).not.toContain('## Search Before Building');
-      expect(content).toContain('## AskUserQuestion Format');
+      expect(content).toContain('AskUserQuestion');
+      expect(content).toContain('references/preamble-full.md');
     });
   }
 });

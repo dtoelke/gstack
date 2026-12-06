@@ -150,7 +150,7 @@ describe('contract-done-means renderer', () => {
     items: [
       { id: 'debug-report', kind: 'report_labels', heading: 'DEBUG REPORT', labels: ['Symptom', 'Root cause', 'Status'] },
       { id: 'specialists-dispatched', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:' },
-      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'chaos engineer' },
+      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer' },
     ],
   }, 'fixture/SKILL.md.tmpl');
   const out = renderDoneMeans(all, HOST_PATHS.claude.binDir, true);
@@ -159,7 +159,7 @@ describe('contract-done-means renderer', () => {
     expect(out).toContain('## Done means');
     expect(out).toContain('- ' + BT + 'debug-report' + BT + ': a ' + BT + 'DEBUG REPORT' + BT + ' with Symptom, Root cause and Status filled in (' + BT + 'none: <why>' + BT + " where the skill's own stop rule leaves one empty).");
     expect(out).toContain('- ' + BT + 'specialists-dispatched' + BT + ': the specialist selection printed (' + BT + 'Dispatching N specialists:' + BT + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them).');
-    expect(out).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "chaos engineer".');
+    expect(out).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "defensive-security and chaos engineer".');
   });
 
   test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
@@ -224,12 +224,12 @@ describe('contract-done-means renderer', () => {
   test('a host that suppresses, or a loadout that excludes, the step an item checks leaves that item out', () => {
     const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath: join(ROOT, 'review', 'SKILL.md.tmpl'), host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
     const ids = (host: string, excluded: string[] = []) => [...render(host, excluded).matchAll(/^- \u0060([a-z-]+)\u0060:/gm)].map(m => m[1]);
-    expect(ids('claude', ['section:review/review-army', 'section:review/adversarial'])).toEqual(['review-report']);
-    expect(ids('claude')).toEqual(['specialists-dispatched', 'adversarial-pass', 'outside-voice', 'review-report']);
-    expect(ids('codex')).toEqual(['adversarial-pass', 'review-report']);
+    expect(ids('claude', ['section:review/review-army', 'section:review/edge-case-audit'])).toEqual(['review-report']);
+    expect(ids('claude')).toEqual(['specialists-dispatched', 'edge-case-audit', 'outside-voice', 'review-report']);
+    expect(ids('codex')).toEqual(['edge-case-audit', 'review-report']);
     expect(ids('hermes')).toEqual(['review-report']);
-    expect(render('codex')).toContain('- ' + BT + 'adversarial-pass' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: adversarial' + BT + '), its prompt including "Think like an attacker and a chaos engineer".');
-    expect(render('claude')).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "Think like an attacker and a chaos engineer".');
+    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'DIFF_LINES: N' + BT + ' < 100).');
+    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'DIFF_LINES: N' + BT + ' < 100).');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

@@ -337,12 +337,12 @@ const GENERATED_WITH_GUIDANCE = [
   'document-release/sections/release-body.md',
   'office-hours/sections/second-opinion.md',
   'office-hours/sections/design-and-handoff.md',
-  'plan-ceo-review/SKILL.md',
+  'plan-ceo-review/sections/review-sections.md',
   'plan-ceo-review/sections/review-sections.md',
   'plan-design-review/SKILL.md',
   'plan-devex-review/sections/review-sections.md',
   'plan-eng-review/sections/review-sections.md',
-  'review/sections/adversarial.md',
+  'review/sections/edge-case-audit.md',
   'ship/sections/adversarial.md',
 ];
 
@@ -380,7 +380,7 @@ function allGeneratedSkillFiles(): string[] {
 
 describe('run_in_background guidance (#2440)', () => {
   test('CEO and autoplan wait for actual reviews when the foreground field is unavailable', () => {
-    const ceo = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/SKILL.md'), 'utf8');
+    const ceo = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
     const dispatch = ceo.split('**Step 1: Dispatch reviewer subagent**')[1]?.split('**Step 2:')[0] ?? '';
     expect(dispatch).toContain("Read Agent's tool definition");
     expect(dispatch).toContain(CEO_FOREGROUND_BRANCH);
@@ -434,7 +434,7 @@ describe('run_in_background guidance (#2440)', () => {
       const content = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
       if (BOUNDED_OUTSIDE_VOICE_SITES.has(rel) && content.includes('Bounded outside-voice wait')) {
         expect(hasBoundedOutsideVoiceWait(content), rel).toBe(true);
-      } else if (rel === 'plan-ceo-review/SKILL.md') {
+      } else if (rel === 'plan-ceo-review/sections/review-sections.md') {
         expect(content).toContain(CEO_FOREGROUND_BRANCH);
       } else expect(hasForegroundGuidance(content), rel).toBe(true);
     }
@@ -515,7 +515,9 @@ describe('run_in_background guidance (#2440)', () => {
   // that lives (flag and all) in another file, not a dispatch spec itself.
   const BACKGROUND_OK: Record<string, string> = {
     'ship/SKILL.md':
-      'skeleton anchors reference the Step 14.5 dispatch by name; the dispatch spec and flag live in sections/documentation.md',
+      'Step 14.5 skeleton pointer references the documentation audit dispatch by name; the dispatch spec and flag live in sections/documentation.md',
+    'ship/sections/release-prep.md':
+      'Step 14.5 intro references the documentation audit dispatch by name; the dispatch spec and flag live in sections/documentation.md',
   };
   test('structural scanner: every generated dispatch imperative carries the flag', () => {
     for (const file of allGeneratedSkillFiles()) {
@@ -523,7 +525,7 @@ describe('run_in_background guidance (#2440)', () => {
       if (BACKGROUND_OK[rel]) continue;
       const content = fs.readFileSync(file, 'utf-8');
       const boundedOutsideVoice = BOUNDED_OUTSIDE_VOICE_SITES.has(rel) && hasBoundedOutsideVoiceWait(content);
-      const ceoForeground = rel === 'plan-ceo-review/SKILL.md' && content.includes(CEO_FOREGROUND_BRANCH);
+      const ceoForeground = rel === 'plan-ceo-review/sections/review-sections.md' && content.includes(CEO_FOREGROUND_BRANCH);
       if (DISPATCH_IMPERATIVE.test(content) && !hasForegroundGuidance(content) && !boundedOutsideVoice && !ceoForeground) {
         throw new Error(
           `${rel} contains an Agent-dispatch imperative (or bare "foreground" prose) but never states ` +

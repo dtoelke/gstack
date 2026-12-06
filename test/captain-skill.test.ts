@@ -15,7 +15,7 @@ const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const skill = read('captain/SKILL.md');
 const tmpl = read('captain/SKILL.md.tmpl');
 const flat = skill.replace(/\s+/g, ' ');
-const TEMPLATES = ['CREW.md', 'AGENTS.md', 'NOTES.md', 'DIGEST.md', 'flaky-ledger.md', 'report.md', 'READY.md', 'slot-call.md', 'plan-ask.md', 'merge-ask.md', 'automation-flaky-pass.md', 'brief.md', 'merge-train-peer.md', 'postmortem.md'];
+const TEMPLATES = ['CREW.md', 'AGENTS.md', 'NOTES.md', 'DIGEST.md', 'flaky-ledger.md', 'report.md', 'READY.md', 'slot-call.md', 'plan-ask.md', 'merge-ask.md', 'automation-flaky-pass.md', 'automation-issue-intake.md', 'brief.md', 'merge-train-peer.md', 'postmortem.md', 'spend-ceiling.md', 'spend-audit.md', 'self-audit.md'];
 
 describe('/captain skill', () => {
   test('frontmatter names the skill and its /crew alias trigger', () => {
@@ -57,6 +57,30 @@ describe('/captain skill', () => {
     expect(pm, 'no real PR numbers in the generic template').not.toMatch(/#\d{2,}/);
     expect(flat).toContain('After a revert or S1 fix of a merged crew PR, the controller writes a postmortem (`captain/templates/postmortem.md`): why did the lane and every reviewer believe it was right? Its rule change ships as a gstack PR.');
     expect(read('crew/docs/captain.md').replace(/\s+/g, ' ')).toContain('Each rule change it names ships as a gstack PR, because gstack holds the how');
+  });
+
+  test('the spend templates force a verdict, keep cache reads out of the reread ratio, never flag a PR holder and verify audit findings', () => {
+    const doc = read('crew/docs/captain.md');
+    expect(doc).toMatch(/^## Spend ceilings and self-correction sweeps$/m);
+    expect(doc).toMatch(/^\| 5 \| [^\n]*\(#spend-ceilings-and-self-correction-sweeps\)/m);
+    const flatDoc = doc.replace(/\s+/g, ' ');
+    for (const s of ['never a billed or charged figure', 'starts no new threads until the week resets', 'zero-sum', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
+    const ceiling = read('captain/templates/spend-ceiling.md');
+    expect(ceiling, 'archived threads count toward the week').toContain('updated_since: WEEK_RESET, include_archived: true');
+    expect(ceiling).toContain('BASELINE_TAKEN');
+    expect(ceiling).toContain('STOP_NEW_THREADS');
+    expect(ceiling, 'the ceiling figure itself starts blank').toMatch(/^\| `ACCOUNT_CEILING` \| `<[^>]+>` \|$/m);
+    const audit = read('captain/templates/spend-audit.md');
+    expect(audit).toContain('<waste \\| fair price \\| expensive result>');
+    expect(audit).toContain('"Fine" is not a verdict');
+    expect(audit).toContain("(k.uncached_input ?? 0) + (k.cache_write ?? 0)");
+    expect(audit, 'the ratio divides uncached input alone by output; cache reads sit in their own column').toContain('ratio: Math.round(r.uncached / r.output), uncached: r.uncached, cache_read: r.cache_read');
+    expect(audit).toContain('Calibration week');
+    expect(audit).toContain('A thread holding an open PR is never flagged for archiving');
+    for (const s of ['Self-plumbing share', 'First-use reactions', 'Published product outcomes']) expect(audit, s).toContain(s);
+    const self = read('captain/templates/self-audit.md');
+    for (const s of ['**Read-only.**', '**Blind.**', '**Verify before acting.**', '**Plain fixes land at once.**', '**Policy calls go up together.**', '`<$15>`']) expect(self, s).toContain(s);
+    expect(read('captain/templates/CREW.md')).toMatch(/^\| `SPEND` \| [^\n]*\(spend-ceiling\.md\) \|$/m);
   });
 
   test('teaches the train loop, the red-train rules and the backstop', () => {
@@ -106,6 +130,45 @@ describe('/captain skill', () => {
     expect(read('captain/templates/plan-ask.md')).toContain('**do it**');
     expect(read('captain/templates/plan-ask.md')).toContain('gstack-approvals import --autoplan');
     expect(read('captain/templates/automation-flaky-pass.md')).toContain('never merge');
+    const intake = read('captain/templates/automation-issue-intake.md').replace(/\s+/g, ' ');
+    for (const s of [
+      '48-hour',
+      '7-day',
+      'capy-ai[bot]',
+      'gh api user --jq .type',
+      'never merge pull requests',
+      'park it instead',
+      'new reporter activity after the last recorded verdict',
+      'never close or relabel an issue before its explanatory comment',
+      'Drafted for Maintainer',
+    ]) {
+      expect(intake, s).toContain(s);
+    }
+    const triage = read('docs/triage.md').replace(/\s+/g, ' ');
+    expect(triage).toContain('## Who runs triage and how often');
+    expect(triage).toContain('captain/templates/automation-issue-intake.md');
+    expect(triage).toContain('gh api user --jq .type');
+  });
+
+  test('documents mid-build invalidated plan return and --full / interactive discussion boundaries', () => {
+    const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
+    for (const s of [
+      'mid-build finding',
+      'PHASE_NOT_AWAITING',
+      'gstack-approvals add',
+      'When to escalate to `--full` or start with a discussion.',
+      'Plan: required (--full)',
+      '/office-hours',
+      '/plan-ceo-review',
+      'fresh `--out` directory with `--full`',
+    ]) {
+      expect(doc, s).toContain(s);
+    }
+    const crewFlat = read('captain/templates/CREW.md').replace(/\s+/g, ' ');
+    expect(crewFlat).toContain("invalidates an approved plan's premise");
+    expect(crewFlat).toContain('escalating to `--full`');
+    const unattended = read('docs/unattended.md').replace(/\s+/g, ' ');
+    expect(unattended).toContain('Picking `--kind feature`, `--full`, or an interactive discussion first.');
   });
 
   test('every copy of the plan-first exemptions names the two fix exemptions and the R65 no-review rule for other bug fixes', () => {

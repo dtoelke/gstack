@@ -31,8 +31,8 @@ Usage: ./setup [options]
 
 Options:
   --host <name>     Install for one host. Default: claude. Hosts by tier:
-                      full:             claude
-                      experimental:     codex, kiro, factory, opencode, cursor, copilot, agy, gemini, openclaw, hermes
+                      full:             claude, codex
+                      experimental:     kiro, factory, opencode, cursor, copilot, agy, gemini, openclaw, hermes
                       instruction-only: slate, gbrain
                       auto:             every installed agent that setup detects
                     An explicit --host never changes another host's install.
@@ -59,6 +59,11 @@ Options:
   --refresh-registered
                     Refresh every install registered for this checkout (what
                     /gstack-upgrade runs), then print one row per install.
+  -y, --yes         Auto-install pinned, checksum-verified Bun into
+                    ~/.local/share/gstack-bun/<version> (linked into
+                    ~/.local/bin) when Bun is missing or below the security
+                    floor. Same as GSTACK_INSTALL_BUN=1. Never edits shell
+                    profiles.
   -q, --quiet       Suppress progress output.
   -h, --help        Show this help and exit.
 
@@ -73,8 +78,8 @@ Claude Code hooks (docs/skill-routing-and-contracts.md):
                     Run /careful's destructive-command check before every
                     Bash and PowerShell call (PreToolUse). Saved as
                     destructive_guard.
-                    These three are on by default; the flag, env var or
-                    gstack-config set <name> off turns one off.
+                    skill_contracts and destructive_guard are on by default;
+                    skill_routing is off by default (flag, env, or config).
   --ceo-review-gate / --no-ceo-review-gate
                     After /plan-ceo-review loads, block its final stop (and a
                     review subagent's) until the output file ranks the top
@@ -92,15 +97,32 @@ Model selection:
                     every later setup, upgrade and gbrain-refresh. Without it
                     the generic claude overlay is used; --claude-model claude
                     returns to it.
-  --loadout <name>  Claude skill loadout from modules/loadouts.json (for
-                    example lite). Saved as claude_loadout and rendered into
-                    the untracked Claude render dir by every later setup,
-                    upgrade and gbrain-refresh; the checkout stays full.
-                    --loadout full returns to the full skills (docs/loadouts.md).
+  --loadout <name>  Claude skill loadout from modules/loadouts.json (default
+                    lean; opt-in full or lite). Saved as claude_loadout and
+                    rendered into the untracked Claude render dir by every later
+                    setup, upgrade and gbrain-refresh. --loadout lean returns to
+                    the default lean hot-path preamble (docs/loadouts.md).
+
+Skill packs (packs/skill-packs.json):
+  --pack <name[,name...]>
+                    Skill packs to install alongside core (default: core, 10
+                    skills). Opt-in packs: design, ios, browser, release, ops,
+                    dev-tools, gbrain, or full (all skills). Saved as
+                    skill_packs; override for one run with GSTACK_SKILL_PACKS.
+  --include <skill[,skill...]>
+                    Additional individual opt-in skills to install on top of the
+                    selected packs (replaces saved skill_includes; pass "" to clear).
+  --add-include <skill[,skill...]>
+                    Add individual opt-in skills on top of existing saved packs
+                    and skill_includes without replacing them.
 
 Examples:
-  ./setup                          # solo install for Claude Code
-  ./setup --host codex             # install for OpenAI Codex CLI only
+  ./setup                          # install Core pack (10 skills) for Claude Code
+  ./setup --pack design,ios        # Core + Design + iOS packs
+  ./setup --pack full              # install all gstack skills
+  ./setup --add-include digital-twin         # add one opt-in skill without wiping packs
+  ./setup --host codex --add-include digital-twin
+  ./setup --host codex             # install Core pack for OpenAI Codex CLI only
   ./setup --host auto              # install for every detected agent
   ./setup --host codex --model gpt-5.6-sol
   ./setup --claude-model claude-opus-4-8   # Opus 4.8 overlay for Claude skills
@@ -108,7 +130,8 @@ Examples:
   ./setup --team                   # team mode for a shared repo
   ./setup --no-prefix              # use short slash-command names
 
-Docs: https://github.com/garrytan/gstack#other-ai-agents
+Docs: https://github.com/garrytan/gstack/blob/main/docs/hosts.md
+      docs/install.md (install details, team mode, hooks)
       docs/ADDING_A_HOST.md (install ownership rules, host tiers)
 EOF
 }
@@ -224,17 +247,24 @@ MODEL_OVERRIDE_SET=0
 CLAUDE_MODEL_ARG=""
 CLAUDE_MODEL_SET=0
 LOADOUT_SET=0
+PACK_ARG=""
+PACK_SET=0
+INCLUDE_ARG=""
+INCLUDE_SET=0
+ADD_INCLUDE_ARG=""
+ADD_INCLUDE_SET=0
 REFRESH_REGISTERED=0
 HOST_FLAG_SET=0
+YES_INSTALL_BUN=0
 HARNESS_AUTO=1; [ "${GSTACK_HARNESS_AUTO:-1}" = 0 ] && HARNESS_AUTO=0
 # Reject unknown options before anything is written, with the closest flag.
 _setup_unknown_option() {
   local bad="$1" next="${2:-}" best="" best_d=99 flag d value=""
-  for flag in --host --model --claude-model --loadout --global --local --prefix --no-prefix --team --no-team \
+  for flag in --host --model --claude-model --loadout --pack --include --add-include --global --local --prefix --no-prefix --team --no-team \
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
     --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
     --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
-    --refresh-registered --status --no-browser --no-harness-auto --quiet --help; do
+    --refresh-registered --status --no-browser --no-harness-auto --yes --quiet --help; do
     d="$(awk -v a="${bad%%=*}" -v b="$flag" 'BEGIN {
       n = length(a); m = length(b)
       for (i = 0; i <= n; i++) d[i, 0] = i
@@ -248,7 +278,7 @@ _setup_unknown_option() {
     if [ "$d" -lt "$best_d" ]; then best_d="$d"; best="$flag"; fi
   done
   echo "Unknown option: $bad — nothing was installed or changed." >&2
-  case "$best" in --host|--model|--claude-model|--loadout) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
+  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include|--add-include) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
   if [ "$best_d" -le 3 ]; then
     echo "Did you mean: ./setup $best$value" >&2
   fi
@@ -262,8 +292,14 @@ while [ $# -gt 0 ]; do
     --model=*) MODEL_OVERRIDE="${1#--model=}"; MODEL_OVERRIDE_SET=1; shift ;;
     --claude-model) [ -z "$2" ] && echo "Missing value for --claude-model (a Claude model ID such as claude-opus-4-8, or claude)" >&2 && exit 1; CLAUDE_MODEL_ARG="$2"; CLAUDE_MODEL_SET=1; shift 2 ;;
     --claude-model=*) CLAUDE_MODEL_ARG="${1#--claude-model=}"; [ -z "$CLAUDE_MODEL_ARG" ] && echo "Missing value for --claude-model (a Claude model ID such as claude-opus-4-8, or claude)" >&2 && exit 1; CLAUDE_MODEL_SET=1; shift ;;
-    --loadout) [ -z "$2" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lite or full)" >&2 && exit 1; LOADOUT_ARG="$2"; LOADOUT_SET=1; shift 2 ;;
-    --loadout=*) LOADOUT_ARG="${1#--loadout=}"; [ -z "$LOADOUT_ARG" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lite or full)" >&2 && exit 1; LOADOUT_SET=1; shift ;;
+    --loadout) [ -z "$2" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lean, lite, or full)" >&2 && exit 1; LOADOUT_ARG="$2"; LOADOUT_SET=1; shift 2 ;;
+    --loadout=*) LOADOUT_ARG="${1#--loadout=}"; [ -z "$LOADOUT_ARG" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lean, lite, or full)" >&2 && exit 1; LOADOUT_SET=1; shift ;;
+    --pack) [ -z "$2" ] && echo "Missing value for --pack (for example: core, design, ios, browser, release, ops, dev-tools, gbrain, or full)" >&2 && exit 1; PACK_ARG="${PACK_ARG:+$PACK_ARG,}$2"; PACK_SET=1; shift 2 ;;
+    --pack=*) _p="${1#--pack=}"; [ -z "$_p" ] && echo "Missing value for --pack (for example: core, design, ios, browser, release, ops, dev-tools, gbrain, or full)" >&2 && exit 1; PACK_ARG="${PACK_ARG:+$PACK_ARG,}$_p"; PACK_SET=1; shift ;;
+    --include) [ "$#" -lt 2 ] && echo "Missing value for --include (comma-separated skill names, or '' to clear)" >&2 && exit 1; INCLUDE_ARG="${INCLUDE_ARG:+$INCLUDE_ARG,}$2"; INCLUDE_SET=1; shift 2 ;;
+    --include=*) _inc="${1#--include=}"; if [ -z "$_inc" ]; then INCLUDE_ARG=""; else INCLUDE_ARG="${INCLUDE_ARG:+$INCLUDE_ARG,}$_inc"; fi; INCLUDE_SET=1; shift ;;
+    --add-include) [ "$#" -lt 2 ] || [ -z "$2" ] && echo "Missing value for --add-include (comma-separated skill names to add to saved skill_includes)" >&2 && exit 1; ADD_INCLUDE_ARG="${ADD_INCLUDE_ARG:+$ADD_INCLUDE_ARG,}$2"; ADD_INCLUDE_SET=1; shift 2 ;;
+    --add-include=*) _ainc="${1#--add-include=}"; [ -z "$_ainc" ] && echo "Missing value for --add-include (comma-separated skill names to add to saved skill_includes)" >&2 && exit 1; ADD_INCLUDE_ARG="${ADD_INCLUDE_ARG:+$ADD_INCLUDE_ARG,}$_ainc"; ADD_INCLUDE_SET=1; shift ;;
     --local) LOCAL_INSTALL=1; shift ;;
     --global) GLOBAL_INSTALL=1; shift ;;
     --prefix)    SKILL_PREFIX=1; SKILL_PREFIX_FLAG=1; shift ;;
@@ -294,6 +330,7 @@ while [ $# -gt 0 ]; do
     --refresh-registered) REFRESH_REGISTERED=1; shift ;;
     --no-browser) export GSTACK_SKIP_PLAYWRIGHT=1 GSTACK_SKIP_FONTS=1; shift ;;
     --no-harness-auto) HARNESS_AUTO=0; shift ;;
+    -y|--yes) YES_INSTALL_BUN=1; shift ;;
     -q|--quiet) QUIET=1; shift ;;
     *) _setup_unknown_option "$@"; exit 2 ;;
   esac
@@ -330,25 +367,631 @@ case "$HOST" in
     echo "Unknown --host value: $HOST — nothing was installed or changed. Expected one of: claude (default), codex, kiro, factory, opencode, cursor, copilot, agy (alias antigravity), gemini (alias gemini-cli), slate, openclaw, hermes, gbrain, or auto. Tiers: ./setup --help" >&2; exit 1 ;;
 esac
 
+IS_WINDOWS=0
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) IS_WINDOWS=1 ;;
+esac
+
+# ─── Symlink-or-copy helper ───────────────────────────────────
+# On macOS/Linux: create a symlink (existing behavior).
+# On Windows without Developer Mode (MSYS2/Git Bash): plain ln -snf silently
+# creates a frozen file copy that doesn't refresh after `git pull`. We use
+# explicit `cp -R` / `cp -f` so the user gets a real copy and the staleness
+# is reportable (re-run ./setup after pull). Auto-detects file vs dir.
+#
+# INVARIANT: every symlink in this script MUST route through this helper.
+# A raw ln call here will be caught by test/setup-windows-fallback.test.ts
+# (the static-invariant assertion D7).
+#
+# Windows copies are staged: the new copy is built beside the destination and
+# swapped in only when complete, so a failed or interrupted refresh keeps the
+# last working copy. Interruption recovery: a destination that is missing
+# while "$dst.gstack-old.*" exists (killed between the two renames) is
+# restored from it on the next run; stale "$dst.gstack-new.*" partial copies
+# are discarded.
+_link_or_copy() {
+  local src="$1"
+  local dst="$2"
+  local new old leftover
+  if [ "$IS_WINDOWS" -eq 1 ]; then
+    for leftover in "$dst".gstack-old.*; do
+      [ -e "$leftover" ] || continue
+      if [ ! -e "$dst" ]; then mv "$leftover" "$dst"; else rm -rf "$leftover"; fi
+    done
+    for leftover in "$dst".gstack-new.*; do
+      [ -e "$leftover" ] && rm -rf "$leftover"
+    done
+    # Unix `ln -snf` accepts a name-only or relative-path source even when the
+    # target doesn't resolve from CWD (e.g. the connect-chrome alias points at
+    # the sibling-relative "gstack/open-gstack-browser"). On Windows the
+    # equivalent semantics don't exist — we'd need a real source on disk to
+    # copy. Skip the alias quietly rather than aborting setup under `set -e`.
+    if [ ! -e "$src" ]; then
+      return 0
+    fi
+    new="$dst.gstack-new.$$"
+    old="$dst.gstack-old.$$"
+    if [ -d "$src" ]; then
+      cp -R "$src" "$new" || { rm -rf "$new"; return 1; }
+    else
+      cp -f "$src" "$new" || { rm -f "$new"; return 1; }
+    fi
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+      mv "$dst" "$old" || { rm -rf "$new"; return 1; }
+    fi
+    if ! mv "$new" "$dst"; then
+      [ -e "$old" ] && mv "$old" "$dst"
+      rm -rf "$new"
+      return 1
+    fi
+    rm -rf "$old"
+  else
+    ln -snf "$src" "$dst"
+  fi
+}
+
 # Bun versions come from one sourced file (floor and tested; E1).
 . "$(dirname "$0")/bin/gstack-bun-version.sh" 2>/dev/null || { echo "$0: bin/gstack-bun-version.sh is missing; nothing was installed or changed. Fix: reinstall gstack (git clone https://github.com/garrytan/gstack)" >&2; exit 1; }
-if ! command -v bun >/dev/null 2>&1; then
-  echo "Error: bun is required but not installed." >&2
+
+_SETUP_BUN_LOCK=""
+_SETUP_BUN_TMP=""
+_setup_bun_cleanup() {
+  if [ -n "${_SETUP_BUN_TMP:-}" ]; then
+    rm -rf "$_SETUP_BUN_TMP" 2>/dev/null || true
+    _SETUP_BUN_TMP=""
+  fi
+  if [ -n "${_SETUP_BUN_LOCK:-}" ]; then
+    if [ "$(cat "$_SETUP_BUN_LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$_SETUP_BUN_LOCK" 2>/dev/null || true
+    fi
+    _SETUP_BUN_LOCK=""
+  fi
+}
+
+_setup_bun_fail() {
+  _setup_bun_cleanup
+  trap - INT TERM EXIT 2>/dev/null || true
+  echo "$1: $2" >&2
+  echo "Fix: $3" >&2
+  echo "Recovery: $4" >&2
+  echo "See: docs/troubleshooting.md#$5" >&2
+  exit 1
+}
+
+_setup_bun_manual_hint() {
   echo "Install with checksum verification:" >&2
   echo "  BUN_VERSION=\"$GSTACK_BUN_TESTED\"" >&2
   echo '  tmpfile=$(mktemp)' >&2
   echo '  curl -fsSL "https://bun.sh/install" -o "$tmpfile"' >&2
   echo '  echo "Verify checksum before running: sha256sum $tmpfile   # or: shasum -a 256 $tmpfile"' >&2
   echo '  bash "$tmpfile" "bun-v$BUN_VERSION" && rm "$tmpfile"   # the script pins by argument, not by env' >&2
-  exit 1
+}
+
+_setup_bun_reason_header() {
+  if [ "$1" = "missing" ]; then
+    echo "Error: bun is required but not installed." >&2
+    _setup_bun_manual_hint
+  else
+    echo "gstack needs Bun $GSTACK_BUN_FLOOR or newer ($GSTACK_BUN_TESTED recommended); found $2 at $3. Nothing was installed or changed." >&2
+    echo "Why: older Bun ignores --no-compile-autoload-dotenv, so gstack's compiled tools could read a project's .env." >&2
+    echo "Fix: bun upgrade, then re-run ./setup (docs/troubleshooting.md#bun-too-old)" >&2
+  fi
+}
+
+_setup_bun_abs_path() {
+  local p="$1" tail="" dir="" base="" next="" phys="" drv=""
+  [ -n "$p" ] || return 1
+  case "$p" in
+    [A-Za-z]:/*|[A-Za-z]:\\*)
+      if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
+        p="$(cygpath -u "$p" 2>/dev/null)" || return 1
+      elif [ "$IS_WINDOWS" -eq 1 ]; then
+        p="$(printf '%s' "$p" | tr '\\' '/')"
+        drv="$(printf '%s' "${p%%:*}" | tr '[:upper:]' '[:lower:]')"
+        p="/$drv${p#?:}"
+      else
+        return 1
+      fi ;;
+  esac
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  case "$p" in
+    /*) ;;
+    *) p="$PWD/$p" ;;
+  esac
+  dir="$p"
+  while [ ! -d "$dir" ]; do
+    base="$(basename "$dir")"
+    [ "$base" = ".." ] && return 1
+    if [ "$base" != "." ] && [ "$base" != "/" ]; then
+      tail="${tail:+/$tail}"
+      tail="$base$tail"
+    fi
+    next="$(dirname "$dir")"
+    if [ "$next" = "$dir" ] || [ "$next" = "." ]; then return 1; fi
+    dir="$next"
+  done
+  phys="$(cd -P "$dir" 2>/dev/null && pwd -P)" || return 1
+  if [ -n "$tail" ]; then
+    printf '%s/%s\n' "${phys%/}" "$tail"
+  else
+    printf '%s\n' "$phys"
+  fi
+}
+
+_setup_bun_link_owned() {
+  local dest="$1" tool_root="$2" is_win="$3"
+  local resolved="" raw_target="" tool_root_real="" f=""
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then return 0; fi
+  if [ -d "$dest" ]; then return 1; fi
+  if [ -L "$dest" ]; then
+    tool_root_real="$(_setup_bun_abs_path "$tool_root" 2>/dev/null || true)"
+    [ -n "$tool_root_real" ] || return 1
+    resolved="$(gstack_realpath "$dest" 2>/dev/null || true)"
+    if [ -z "$resolved" ]; then
+      raw_target="$(readlink "$dest" 2>/dev/null || true)"
+      [ -n "$raw_target" ] || return 1
+      case "$raw_target" in
+        /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+        *) raw_target="$(dirname "$dest")/$raw_target" ;;
+      esac
+      resolved="$(_setup_bun_abs_path "$raw_target" 2>/dev/null || true)"
+    fi
+    [ -n "$resolved" ] || return 1
+    [ ! -d "$resolved" ] || return 1
+    case "$resolved" in
+      "$tool_root_real"/*) return 0 ;;
+    esac
+    return 1
+  fi
+  if [ -f "$dest" ] && _gstack_bun_is_shim "$dest"; then return 1; fi
+  if [ "$is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+    for f in "$tool_root"/*/bun.exe "$tool_root"/*/bunx.exe; do
+      [ -f "$f" ] || continue
+      if [ "$dest" -ef "$f" ] || cmp -s "$dest" "$f" 2>/dev/null; then
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+_setup_bun_auto_install() {
+  local reason="$1" old_ver="${2:-}" old_path="${3:-}"
+  local auto_choice="" raw_env="" want="" os="" arch="" target="" sha=""
+  local tool_root="" bin_dir="" tool_dir="" bun_is_win=0 bun_exe="bun" bunx_exe="bunx"
+  local reply="" need_download=1 existing_ver="" bun_tmp="" base_url="" url=""
+  local curl_rc=0 sha_line="" actual_sha="" got_ver="" unpack_src=""
+  local bun_lock="" reap_dir="" lock_wait=0 lock_rc=0 holder="" is_stale=0 kill_err=""
+  local resolved_bun="" same_bun=0 rp_res="" rp_tool="" rp_bin="" other_ver=""
+
+  if [ "$YES_INSTALL_BUN" -eq 1 ]; then
+    auto_choice="yes"
+  elif [ -n "${GSTACK_INSTALL_BUN:-}" ]; then
+    raw_env="$GSTACK_INSTALL_BUN"
+    raw_env="${raw_env#"${raw_env%%[![:space:]]*}"}"
+    raw_env="${raw_env%"${raw_env##*[![:space:]]}"}"
+    case "$raw_env" in
+      1|[Yy]|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]) auto_choice="yes" ;;
+      0|[Nn]|[Nn][Oo]|[Ff][Aa][Ll][Ss][Ee]) auto_choice="no" ;;
+      *) auto_choice="no" ;;
+    esac
+  fi
+
+  if [ -z "$auto_choice" ]; then
+    if [ "$QUIET" -eq 1 ] || [ ! -t 0 ] || [ ! -t 1 ] || [ ! -t 2 ]; then
+      _setup_bun_reason_header "$reason" "$old_ver" "$old_path"
+      _setup_bun_fail SETUP_BUN_NONINTERACTIVE \
+        "cannot prompt to auto-install Bun ${GSTACK_BUN_INSTALL_VERSION:-$GSTACK_BUN_DEFAULT} in a non-interactive shell." \
+        "re-run with ./setup --yes or GSTACK_INSTALL_BUN=1 ./setup (or install Bun $GSTACK_BUN_TESTED+ manually)." \
+        "nothing was downloaded or changed." \
+        "setup-bun-noninteractive"
+    fi
+  elif [ "$auto_choice" = "no" ]; then
+    _setup_bun_reason_header "$reason" "$old_ver" "$old_path"
+    _setup_bun_fail SETUP_BUN_DECLINED \
+      "automatic Bun ${GSTACK_BUN_INSTALL_VERSION:-$GSTACK_BUN_DEFAULT} install was disabled (GSTACK_INSTALL_BUN=${GSTACK_INSTALL_BUN:-0})." \
+      "install Bun $GSTACK_BUN_TESTED+ manually or re-run with ./setup --yes or GSTACK_INSTALL_BUN=1 ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-declined"
+  fi
+
+  if ! want="$(gstack_bun_install_version)"; then
+    _setup_bun_fail SETUP_BUN_VERSION_INVALID \
+      "GSTACK_BUN_INSTALL_VERSION=$want has no verified archive at or above $GSTACK_BUN_TESTED (verified: $GSTACK_BUN_VERIFIED)." \
+      "unset GSTACK_BUN_INSTALL_VERSION, or set it to one of: $GSTACK_BUN_VERIFIED." \
+      "nothing was downloaded or changed." \
+      "setup-bun-version-invalid"
+  fi
+
+  if [ -z "${HOME:-}" ] && { [ -z "${GSTACK_BUN_TOOL_ROOT:-}" ] || [ -z "${GSTACK_BUN_BIN_DIR:-}" ]; }; then
+    _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+      "HOME is unset, so setup cannot choose default Bun tool and link directories for Bun $want." \
+      "set HOME (or both GSTACK_BUN_TOOL_ROOT and GSTACK_BUN_BIN_DIR) and re-run ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-extract-failed"
+  fi
+  tool_root="${GSTACK_BUN_TOOL_ROOT:-$HOME/.local/share/gstack-bun}"
+  bin_dir="${GSTACK_BUN_BIN_DIR:-$HOME/.local/bin}"
+  tool_root="$(_setup_bun_abs_path "$tool_root")" || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+    "cannot resolve Bun tool directory '$tool_root' to an absolute path." \
+    "set GSTACK_BUN_TOOL_ROOT to a valid path (or unset it to use \$HOME/.local/share/gstack-bun) and re-run ./setup." \
+    "nothing was downloaded or changed." \
+    "setup-bun-extract-failed"
+  bin_dir="$(_setup_bun_abs_path "$bin_dir")" || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+    "cannot resolve Bun link directory '$bin_dir' to an absolute path." \
+    "set GSTACK_BUN_BIN_DIR to a valid path (or unset it to use \$HOME/.local/bin) and re-run ./setup." \
+    "nothing was downloaded or changed." \
+    "setup-bun-extract-failed"
+  tool_dir="$tool_root/$want"
+
+  if [ -z "$auto_choice" ]; then
+    if [ "$reason" = "missing" ]; then
+      echo "Bun is required but not installed." >&2
+    else
+      echo "gstack needs Bun $GSTACK_BUN_FLOOR or newer ($GSTACK_BUN_TESTED recommended); found $old_ver at $old_path." >&2
+      echo "Why: older Bun ignores --no-compile-autoload-dotenv, so gstack's compiled tools could read a project's .env." >&2
+    fi
+    echo "gstack can install SHA-256 verified Bun $want into $tool_dir and link it in $bin_dir (shell profiles are never edited)." >&2
+    printf 'Install verified Bun %s now? [y/N] ' "$want" >&2
+    if ! read -t "${GSTACK_BUN_PROMPT_TIMEOUT:-60}" -r reply; then
+      echo "" >&2
+      reply=""
+    fi
+    reply="${reply#"${reply%%[![:space:]]*}"}"
+    reply="${reply%"${reply##*[![:space:]]}"}"
+    case "$reply" in
+      [Yy]|[Yy][Ee][Ss]) ;;
+      *)
+        _setup_bun_reason_header "$reason" "$old_ver" "$old_path"
+        _setup_bun_fail SETUP_BUN_DECLINED \
+          "automatic Bun $want install was declined or timed out." \
+          "install Bun $GSTACK_BUN_TESTED+ manually or re-run with ./setup --yes or GSTACK_INSTALL_BUN=1 ./setup." \
+          "nothing was downloaded or changed." \
+          "setup-bun-declined" ;;
+    esac
+  fi
+
+  os="$(uname -s 2>/dev/null || echo unknown)"
+  arch="$(uname -m 2>/dev/null || echo unknown)"
+  if ! target="$(gstack_bun_target)"; then
+    _setup_bun_fail SETUP_BUN_UNSUPPORTED_PLATFORM \
+      "no verified Bun $want archive for $os $arch." \
+      "install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-unsupported-platform"
+  fi
+  if ! sha="$(gstack_bun_archive_sha256 "$target" "$want")"; then
+    _setup_bun_fail SETUP_BUN_UNSUPPORTED_PLATFORM \
+      "no verified SHA-256 checksum for Bun $want target $target." \
+      "install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-unsupported-platform"
+  fi
+  case "$target" in
+    windows-*) bun_is_win=1; bun_exe="bun.exe"; bunx_exe="bunx.exe" ;;
+  esac
+
+  if [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] && [ -f "$tool_dir/$bun_exe" ] && [ ! -L "$tool_dir/$bun_exe" ] && [ -x "$tool_dir/$bun_exe" ]; then
+    existing_ver="$("$tool_dir/$bun_exe" --version </dev/null 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9.+-' || true)"
+    if [ "$existing_ver" = "$want" ]; then
+      need_download=0
+    fi
+  fi
+
+  if [ "$need_download" -eq 1 ]; then
+    if ! command -v curl >/dev/null 2>&1; then
+      _setup_bun_fail SETUP_BUN_MISSING_TOOL \
+        "required tool 'curl' is not installed on PATH." \
+        "install curl or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+        "nothing was downloaded or changed." \
+        "setup-bun-missing-tool"
+    fi
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+      _setup_bun_fail SETUP_BUN_MISSING_TOOL \
+        "required tool 'sha256sum' or 'shasum' is not installed on PATH (cannot verify archive SHA-256)." \
+        "install coreutils (sha256sum) or perl shasum, or install Bun $GSTACK_BUN_TESTED+ manually, then re-run ./setup." \
+        "nothing was downloaded or changed." \
+        "setup-bun-missing-tool"
+    fi
+    if ! command -v unzip >/dev/null 2>&1 && { [ "$bun_is_win" -ne 1 ] || ! command -v powershell.exe >/dev/null 2>&1; }; then
+      _setup_bun_fail SETUP_BUN_MISSING_TOOL \
+        "required tool 'unzip' is not installed on PATH." \
+        "install unzip (for example: sudo apt-get install -y unzip, sudo zypper install -y unzip, or brew install unzip) or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+        "nothing was downloaded or changed." \
+        "setup-bun-missing-tool"
+    fi
+
+  fi
+
+  if [ "$need_download" -eq 1 ] || [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+    if ! command -v gstack_lock_take >/dev/null 2>&1; then
+      . "$(dirname "$0")/bin/gstack-lock.sh" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "bin/gstack-lock.sh is missing." \
+        "reinstall gstack from a fresh clone, then re-run ./setup." \
+        "nothing was downloaded or linked." \
+        "setup-bun-extract-failed"
+    fi
+
+    trap '_setup_bun_cleanup; exit 130' INT
+    trap '_setup_bun_cleanup; exit 143' TERM
+    trap '_setup_bun_cleanup' EXIT
+
+    bun_lock="$tool_root/.install.lock"
+    lock_wait=0
+    while :; do
+      mkdir -p "$tool_root" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "cannot create Bun tool directory $tool_root." \
+        "check write permissions on $(dirname "$tool_root") or set GSTACK_BUN_TOOL_ROOT to a writable directory, then re-run ./setup." \
+        "nothing was downloaded or linked." \
+        "setup-bun-extract-failed"
+      lock_rc=0
+      gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+      if [ "$lock_rc" -eq 2 ]; then
+        mkdir -p "$tool_root" 2>/dev/null || true
+        lock_rc=0
+        gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+      fi
+      if [ "$lock_rc" -eq 0 ]; then
+        _SETUP_BUN_LOCK="$bun_lock"
+        break
+      fi
+      if [ "$lock_rc" -ne 1 ]; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "cannot create install lock in $tool_root (lock exit $lock_rc)." \
+          "check free disk space and write permissions on $tool_root, then re-run ./setup." \
+          "nothing was downloaded or linked." \
+          "setup-bun-extract-failed"
+      fi
+      holder="$(cat "$bun_lock/pid" 2>/dev/null || true)"
+      is_stale=0
+      case "$holder" in
+        ''|*[!0-9]*|0)
+          if [ -n "$(find "$bun_lock" -maxdepth 0 -mmin +5 2>/dev/null || true)" ]; then
+            is_stale=1
+          fi ;;
+        *)
+          if ! kill_err="$(LC_ALL=C kill -0 "$holder" 2>&1)"; then
+            case "$kill_err" in
+              *[Pp]erm*|*EPERM*) ;;
+              *) is_stale=1 ;;
+            esac
+          fi ;;
+      esac
+      if [ "$is_stale" -eq 1 ]; then
+        reap_dir="$bun_lock.reap.$$"
+        if mv "$bun_lock" "$reap_dir" 2>/dev/null; then
+          rm -rf "$reap_dir" 2>/dev/null || true
+          lock_rc=0
+          gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+          if [ "$lock_rc" -eq 0 ]; then
+            _SETUP_BUN_LOCK="$bun_lock"
+            break
+          fi
+        elif [ ! -w "$tool_root" ]; then
+          _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+            "cannot remove stale Bun install lock $bun_lock (pid ${holder:-unknown})." \
+            "check permissions on $tool_root and remove $bun_lock manually, then re-run ./setup." \
+            "nothing was downloaded or changed by this process." \
+            "setup-bun-extract-failed"
+        fi
+      fi
+      if [ "$lock_wait" -ge "${GSTACK_BUN_LOCK_TIMEOUT:-120}" ]; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "timed out waiting for another Bun install holding $bun_lock (pid ${holder:-unknown})." \
+          "wait for the other ./setup run to finish (or remove stale $bun_lock if no setup is running), then re-run ./setup." \
+          "nothing was downloaded or changed by this process." \
+          "setup-bun-extract-failed"
+      fi
+      sleep 1
+      lock_wait=$((lock_wait + 1))
+    done
+
+    if [ "$need_download" -eq 1 ] && [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] && [ -f "$tool_dir/$bun_exe" ] && [ ! -L "$tool_dir/$bun_exe" ] && [ -x "$tool_dir/$bun_exe" ]; then
+      existing_ver="$("$tool_dir/$bun_exe" --version </dev/null 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9.+-' || true)"
+      if [ "$existing_ver" = "$want" ]; then
+        need_download=0
+      fi
+    fi
+
+    if [ "$need_download" -eq 1 ]; then
+      bun_tmp="$(mktemp -d "$tool_root/.tmp.XXXXXX" 2>/dev/null)" || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "cannot create a temporary directory in $tool_root." \
+        "check free disk space and permissions on $tool_root, then re-run ./setup." \
+        "nothing was downloaded or linked." \
+        "setup-bun-extract-failed"
+      _SETUP_BUN_TMP="$bun_tmp"
+
+      base_url="${GSTACK_BUN_DOWNLOAD_BASE_URL:-https://github.com/oven-sh/bun/releases/download}"
+      url="${base_url%/}/bun-v$want/bun-$target.zip"
+      if [ "$QUIET" -eq 0 ]; then echo "Installing verified Bun $want ($target) into $tool_dir..."; fi
+      curl_rc=0
+      curl --connect-timeout 15 --max-time 300 --retry 2 -fsSL "$url" -o "$(_bun_path "$bun_tmp/bun.zip")" || curl_rc=$?
+      if [ "$curl_rc" -ne 0 ]; then
+        _setup_bun_cleanup; rmdir "$tool_root" 2>/dev/null || true
+        _setup_bun_fail SETUP_BUN_DOWNLOAD_FAILED \
+          "could not download $url (curl exit $curl_rc)." \
+          "check network access to github.com or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+          "temporary download directory removed; no Bun binary or link was installed." \
+          "setup-bun-download-failed"
+      fi
+
+      actual_sha=""
+      if command -v sha256sum >/dev/null 2>&1; then
+        sha_line="$(sha256sum "$bun_tmp/bun.zip" 2>/dev/null || true)"
+        actual_sha="${sha_line%%[[:space:]]*}"
+        actual_sha="${actual_sha#\\}"
+      elif command -v shasum >/dev/null 2>&1; then
+        sha_line="$(shasum -a 256 "$bun_tmp/bun.zip" 2>/dev/null || true)"
+        actual_sha="${sha_line%%[[:space:]]*}"
+      fi
+      if command -v tr >/dev/null 2>&1; then
+        actual_sha="$(printf '%s' "$actual_sha" | tr '[:upper:]' '[:lower:]')"
+      fi
+      if [ -z "$actual_sha" ] || [ "$actual_sha" != "$sha" ]; then
+        _setup_bun_cleanup; rmdir "$tool_root" 2>/dev/null || true
+        _setup_bun_fail SETUP_BUN_CHECKSUM_MISMATCH \
+          "bun-$target.zip SHA-256 mismatch for Bun $want (expected $sha, got ${actual_sha:-empty})." \
+          "re-run ./setup to retry the download; if the mismatch repeats, check SHASUMS256.txt for bun-v$want or install Bun manually." \
+          "unverified archive deleted; nothing was unpacked, installed, or linked." \
+          "setup-bun-checksum-mismatch"
+      fi
+
+      mkdir -p "$bun_tmp/unpack" "$bun_tmp/pub" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "could not create staging directories in $bun_tmp." \
+        "check free disk space and permissions on $tool_root, then re-run ./setup." \
+        "temporary files removed; no Bun binary or link was installed." \
+        "setup-bun-extract-failed"
+      if command -v unzip >/dev/null 2>&1; then
+        (cd "$bun_tmp/unpack" && unzip -qo ../bun.zip) || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "unzip failed on bun-$target.zip." \
+          "verify unzip works and check free disk space on $tool_root, then re-run ./setup." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      else
+        GSTACK_BUN_ZIP="$(_bun_path "$bun_tmp/bun.zip")" GSTACK_BUN_UNPACK="$(_bun_path "$bun_tmp/unpack")" powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath $env:GSTACK_BUN_ZIP -DestinationPath $env:GSTACK_BUN_UNPACK -Force' || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "PowerShell Expand-Archive failed on bun-$target.zip." \
+          "install unzip or check free disk space on $tool_root, then re-run ./setup." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+
+      unpack_src="$bun_tmp/unpack/bun-$target/$bun_exe"
+      if [ ! -f "$unpack_src" ] || [ -L "$unpack_src" ]; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "bun-$target.zip did not contain regular file bun-$target/$bun_exe." \
+          "re-run ./setup or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+      if ! cp -f "$unpack_src" "$bun_tmp/pub/$bun_exe" || ! chmod 0755 "$bun_tmp/pub/$bun_exe"; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "could not stage $bun_exe in $bun_tmp/pub." \
+          "check free disk space and permissions on $tool_root, then re-run ./setup." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+      if [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+        _link_or_copy "$bun_tmp/pub/$bun_exe" "$bun_tmp/pub/$bunx_exe" || true
+      else
+        _link_or_copy "$bun_exe" "$bun_tmp/pub/$bunx_exe" || true
+      fi
+
+      got_ver="$("$bun_tmp/pub/$bun_exe" --version </dev/null 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9.+-' || true)"
+      if [ "$got_ver" != "$want" ]; then
+        _setup_bun_cleanup; rmdir "$tool_root" 2>/dev/null || true
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "unpacked Bun reported version '${got_ver:-unknown}', expected $want." \
+          "re-run ./setup or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+
+      if [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ]; then
+        mv -f "$bun_tmp/pub/$bun_exe" "$tool_dir/$bun_exe" \
+          && { [ ! -e "$bun_tmp/pub/$bunx_exe" ] && [ ! -L "$bun_tmp/pub/$bunx_exe" ] || mv -f "$bun_tmp/pub/$bunx_exe" "$tool_dir/$bunx_exe"; }
+      else
+        rm -f "$tool_dir" && mv "$bun_tmp/pub" "$tool_dir"
+      fi || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "could not move verified Bun $want into $tool_dir." \
+        "check write permissions on $tool_root, then re-run ./setup." \
+        "temporary files removed; nothing was linked into $bin_dir." \
+        "setup-bun-extract-failed"
+      rm -rf "$bun_tmp" 2>/dev/null || true
+      _SETUP_BUN_TMP=""
+    fi
+  fi
+
+  mkdir -p "$bin_dir" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+    "cannot create link directory $bin_dir." \
+    "check write permissions on $(dirname "$bin_dir") or set GSTACK_BUN_BIN_DIR to a writable directory on PATH, then re-run ./setup." \
+    "Bun $want was unpacked at $tool_dir; remove that folder to undo." \
+    "setup-bun-extract-failed"
+
+  if ! _setup_bun_link_owned "$bin_dir/$bun_exe" "$tool_root" "$bun_is_win"; then
+    _setup_bun_fail SETUP_BUN_LINK_CONFLICT \
+      "$bin_dir/$bun_exe already exists and is not a gstack-bun link; left untouched." \
+      "upgrade or remove $bin_dir/$bun_exe, or prepend $tool_dir to PATH (export PATH=\"$tool_dir:\$PATH\"), then re-run ./setup." \
+      "Bun $want was unpacked at $tool_dir; remove that folder to undo." \
+      "setup-bun-link-conflict"
+  fi
+
+  if [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+    _link_or_copy "$tool_dir/$bun_exe" "$bin_dir/$bun_exe"
+  else
+    _link_or_copy "$tool_dir/$bun_exe" "$bin_dir/.$bun_exe.gstack.$$" \
+      && mv -f "$bin_dir/.$bun_exe.gstack.$$" "$bin_dir/$bun_exe"
+  fi || {
+    rm -f "$bin_dir/.$bun_exe.gstack.$$"
+    _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+      "could not link $bin_dir/$bun_exe -> $tool_dir/$bun_exe." \
+      "check write permissions on $bin_dir, then re-run ./setup." \
+      "Bun $want was unpacked at $tool_dir; remove that folder to undo." \
+      "setup-bun-extract-failed"
+  }
+
+  if [ -e "$tool_dir/$bunx_exe" ] || [ -L "$tool_dir/$bunx_exe" ]; then
+    if _setup_bun_link_owned "$bin_dir/$bunx_exe" "$tool_root" "$bun_is_win"; then
+      if [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+        _link_or_copy "$tool_dir/$bunx_exe" "$bin_dir/$bunx_exe" || true
+      else
+        _link_or_copy "$tool_dir/$bunx_exe" "$bin_dir/.$bunx_exe.gstack.$$" \
+          && mv -f "$bin_dir/.$bunx_exe.gstack.$$" "$bin_dir/$bunx_exe" || rm -f "$bin_dir/.$bunx_exe.gstack.$$"
+      fi
+    else
+      echo "warning: $bin_dir/$bunx_exe already exists and is not a gstack-bun link; left untouched." >&2
+    fi
+  fi
+
+  _setup_bun_cleanup
+  trap - INT TERM EXIT 2>/dev/null || true
+
+  hash -r 2>/dev/null || true
+  resolved_bun="$(command -v bun 2>/dev/null || true)"
+  if [ -z "$resolved_bun" ]; then
+    _setup_bun_fail SETUP_BUN_PATH_MISSING \
+      "installed Bun $want to $tool_dir and linked $bin_dir/$bun_exe, but $bin_dir is not on PATH." \
+      "add $bin_dir to PATH (setup never edits shell profiles), then re-run ./setup:
+  export PATH=\"$bin_dir:\$PATH\"" \
+      "Bun $want stays installed at $tool_dir (linked at $bin_dir/$bun_exe); re-run ./setup once PATH includes $bin_dir, or remove those paths to undo." \
+      "setup-bun-path-missing"
+  fi
+
+  same_bun=0
+  if [ "$resolved_bun" -ef "$tool_dir/$bun_exe" ] || [ "$resolved_bun" -ef "$bin_dir/$bun_exe" ]; then
+    same_bun=1
+  else
+    rp_res="$(gstack_realpath "$resolved_bun" 2>/dev/null || true)"
+    rp_tool="$(gstack_realpath "$tool_dir/$bun_exe" 2>/dev/null || true)"
+    rp_bin="$(gstack_realpath "$bin_dir/$bun_exe" 2>/dev/null || true)"
+    if [ -n "$rp_res" ] && { [ "$rp_res" = "$rp_tool" ] || [ "$rp_res" = "$rp_bin" ]; }; then
+      same_bun=1
+    fi
+  fi
+  if [ "$same_bun" -ne 1 ]; then
+    other_ver="$("$resolved_bun" --version </dev/null 2>/dev/null | head -1 || true)"
+    _setup_bun_fail SETUP_BUN_PATH_SHADOWED \
+      "installed Bun $want to $tool_dir and linked $bin_dir/$bun_exe, but PATH still resolves bun to $resolved_bun (version ${other_ver:-unknown})." \
+      "put $bin_dir ahead of $(dirname "$resolved_bun") on PATH (or upgrade/remove $resolved_bun), then re-run ./setup:
+  export PATH=\"$bin_dir:\$PATH\"" \
+      "Bun $want stays installed at $tool_dir (linked at $bin_dir/$bun_exe); remove those paths to undo." \
+      "setup-bun-path-shadowed"
+  fi
+
+  if [ "$QUIET" -eq 0 ]; then
+    echo "Installed verified Bun $want at $tool_dir/$bun_exe (linked at $bin_dir/$bun_exe)."
+  fi
+  return 0
+}
+
+if ! command -v bun >/dev/null 2>&1; then
+  _setup_bun_auto_install missing
 fi
 _BUN_FOUND="$(bun --version 2>/dev/null | head -1)"
 case "$(gstack_bun_status "$_BUN_FOUND")" in
   too-old)
-    echo "gstack needs Bun $GSTACK_BUN_FLOOR or newer ($GSTACK_BUN_TESTED recommended); found $_BUN_FOUND at $(command -v bun). Nothing was installed or changed." >&2
-    echo "Why: older Bun ignores --no-compile-autoload-dotenv, so gstack's compiled tools could read a project's .env." >&2
-    echo "Fix: bun upgrade, then re-run ./setup (docs/troubleshooting.md#bun-too-old)" >&2
-    exit 1 ;;
+    _setup_bun_auto_install too-old "$_BUN_FOUND" "$(command -v bun)"
+    _BUN_FOUND="$(bun --version 2>/dev/null | head -1)"
+    ;;
   untested) echo "warning: gstack is tested on Bun $GSTACK_BUN_TESTED (CI pin); found $_BUN_FOUND. Upgrade with: bun upgrade (docs/troubleshooting.md#bun-too-old)" >&2 ;;
   malformed) echo "warning: could not read the Bun version (bun --version printed '$(printf '%s' "$_BUN_FOUND" | head -c 60)'); continuing. gstack is tested on Bun $GSTACK_BUN_TESTED (docs/troubleshooting.md#bun-too-old)" >&2 ;;
 esac
@@ -405,19 +1048,104 @@ if [ "$LOADOUT_SET" -eq 1 ]; then
     exit 1
   fi
 fi
-# _persist_claude_loadout — save the validated --loadout (full clears it).
+# Validate --pack / --include / GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES early.
+_SKILL_PACKS_REGISTRY="$SOURCE_GSTACK_DIR/packs/skill-packs.json"
+if [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_REGISTRY" ]; then
+  . "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh"
+  if [ "$PACK_SET" -eq 1 ] && ! gstack_packs_validate_packs "$_SKILL_PACKS_REGISTRY" "$PACK_ARG"; then
+    echo "  Nothing was installed or changed." >&2
+    exit 1
+  fi
+  if [ "$PACK_SET" -eq 0 ] && [ -n "${GSTACK_SKILL_PACKS:-}" ] && ! gstack_packs_validate_packs "$_SKILL_PACKS_REGISTRY" "$GSTACK_SKILL_PACKS"; then
+    echo "  Nothing was installed or changed. Fix GSTACK_SKILL_PACKS or pass --pack <name>." >&2
+    exit 1
+  fi
+  if [ "$INCLUDE_SET" -eq 1 ] && [ -n "$INCLUDE_ARG" ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$INCLUDE_ARG"; then
+    echo "  Nothing was installed or changed." >&2
+    exit 1
+  fi
+  if [ "$ADD_INCLUDE_SET" -eq 1 ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$ADD_INCLUDE_ARG"; then
+    echo "  Nothing was installed or changed." >&2
+    exit 1
+  fi
+  if [ "$INCLUDE_SET" -eq 0 ] && [ "$ADD_INCLUDE_SET" -eq 0 ] && [ -n "${GSTACK_SKILL_INCLUDES:-}" ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$GSTACK_SKILL_INCLUDES"; then
+    echo "  Nothing was installed or changed. Fix GSTACK_SKILL_INCLUDES or pass --include <skill>." >&2
+    exit 1
+  fi
+fi
+# _persist_skill_packs — save explicit --pack / --include / --add-include choices to gstack-config.
+_persist_skill_packs() {
+  if [ "$PACK_SET" -eq 1 ]; then
+    if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_packs "$PACK_ARG" >/dev/null; then
+      echo "Error: could not save skill_packs. Nothing was installed or changed." >&2
+      exit 1
+    fi
+  fi
+  if [ "$ADD_INCLUDE_SET" -eq 1 ]; then
+    local _base_includes=""
+    if [ "$INCLUDE_SET" -eq 1 ]; then
+      _base_includes="$INCLUDE_ARG"
+    else
+      _base_includes="$("$SOURCE_GSTACK_DIR/bin/gstack-config" get skill_includes 2>/dev/null || true)"
+    fi
+    if ! INCLUDE_ARG="$(gstack_packs_merge_includes "$_SKILL_PACKS_REGISTRY" "$_base_includes" "$ADD_INCLUDE_ARG")"; then
+      echo "  Nothing was installed or changed." >&2
+      exit 1
+    fi
+    INCLUDE_SET=1
+  fi
+  if [ "$INCLUDE_SET" -eq 1 ]; then
+    if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_includes "$INCLUDE_ARG" >/dev/null; then
+      echo "Error: could not save skill_includes. Nothing was installed or changed." >&2
+      exit 1
+    fi
+  fi
+}
+# _resolve_active_skill_packs — populate GSTACK_ENABLED_SKILLS for every host linker.
+_resolve_active_skill_packs() {
+  GSTACK_ENABLED_SKILLS=""
+  GSTACK_SELECTED_PACKS="core"
+  GSTACK_SELECTED_INCLUDES=""
+  GSTACK_ENABLED_COUNT=10
+  GSTACK_PACKS_IS_CORE_ONLY=1
+  GSTACK_PACKS_IS_FULL=0
+  _EFFECTIVE_SKILL_PACKS=""
+  _EFFECTIVE_SKILL_INCLUDES=""
+  [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_REGISTRY" ] || return 0
+  if [ "$PACK_SET" -eq 1 ]; then
+    _EFFECTIVE_SKILL_PACKS="$PACK_ARG"
+  elif [ -n "${GSTACK_SKILL_PACKS:-}" ]; then
+    _EFFECTIVE_SKILL_PACKS="$GSTACK_SKILL_PACKS"
+  else
+    _EFFECTIVE_SKILL_PACKS="$("$SOURCE_GSTACK_DIR/bin/gstack-config" get skill_packs 2>/dev/null || echo core)"
+  fi
+  if [ "$INCLUDE_SET" -eq 1 ]; then
+    _EFFECTIVE_SKILL_INCLUDES="$INCLUDE_ARG"
+  elif [ -n "${GSTACK_SKILL_INCLUDES:-}" ]; then
+    _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SKILL_INCLUDES"
+  else
+    _EFFECTIVE_SKILL_INCLUDES="$("$SOURCE_GSTACK_DIR/bin/gstack-config" get skill_includes 2>/dev/null || true)"
+  fi
+  if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
+    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (10 skills)." >&2
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
+  fi
+  _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
+  _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
+}
+# _persist_claude_loadout — save the validated --loadout (lean clears it, as default).
 _persist_claude_loadout() {
   [ "$LOADOUT_SET" -eq 1 ] || return 0
-  if [ "$LOADOUT_ARG" = full ]; then
+  if [ "$LOADOUT_ARG" = lean ]; then
     "$SOURCE_GSTACK_DIR/bin/gstack-config" unset claude_loadout >/dev/null 2>&1 || true
-    log "Claude loadout: full (claude_loadout cleared)."
+    log "Claude loadout: lean (claude_loadout cleared; default lean hot-path preamble)."
     return 0
   fi
   if ! "$SOURCE_GSTACK_DIR/bin/gstack-config" set claude_loadout "$LOADOUT_ARG" >/dev/null; then
     echo "Error: could not save claude_loadout. Nothing was installed or changed." >&2
     exit 1
   fi
-  log "Claude loadout: $LOADOUT_ARG (saved as claude_loadout; ./setup --loadout full returns to the full skills)."
+  log "Claude loadout: $LOADOUT_ARG (saved as claude_loadout; ./setup --loadout lean returns to the default lean skills)."
 }
 # _persist_claude_model — save the validated --claude-model value as given.
 _persist_claude_model() {
@@ -564,12 +1292,12 @@ $_RF_TARGETS" in
 $HOST	"*) ;;
     *) if [ "$HOST_FLAG_SET" -eq 1 ] || [ -z "$_RF_TARGETS" ]; then _rf_add "$HOST" global -; fi ;;
   esac
-  # The children read claude_overlay_model and claude_loadout, so the parent saves them first.
+  # Validate Claude-only flags before persisting any config so a refused run changes nothing.
   if [ "$LOADOUT_SET" -eq 1 ]; then
     case "
 $_RF_TARGETS" in
       *"
-claude	"*) _persist_claude_loadout ;;
+claude	"*) ;;
       *) echo "Error: --loadout applies to Claude installs, and no Claude install is registered for this checkout. Nothing was installed or changed. Install Claude first: ./setup --loadout $LOADOUT_ARG" >&2
          exit 1 ;;
     esac
@@ -578,11 +1306,15 @@ claude	"*) _persist_claude_loadout ;;
     case "
 $_RF_TARGETS" in
       *"
-claude	"*) _persist_claude_model ;;
+claude	"*) ;;
       *) echo "Error: --claude-model applies to Claude installs, and no Claude install is registered for this checkout. Nothing was installed or changed. Install Claude first: ./setup --claude-model $CLAUDE_MODEL_ARG" >&2
          exit 1 ;;
     esac
   fi
+  # The children read skill_packs, claude_overlay_model and claude_loadout, so the parent saves them first.
+  _persist_skill_packs
+  [ "$LOADOUT_SET" -eq 1 ] && _persist_claude_loadout
+  [ "$CLAUDE_MODEL_SET" -eq 1 ] && _persist_claude_model
   _RF_SUMMARY="$(mktemp "${TMPDIR:-/tmp}/gstack-refresh.XXXXXX")"
   printf '%s' "$_RF_SKIPPED" > "$_RF_SUMMARY"
   _RF_FAILED=0
@@ -597,11 +1329,13 @@ claude	"*) _persist_claude_model ;;
     done
     _rf_args=(--host "$_rf_host")
     if [ "$_rf_host" = codex ] && [ "$_rf_scope" = global ]; then _rf_args+=(--global); fi
+    if [ "$PACK_SET" -eq 1 ]; then _rf_args+=(--pack "$PACK_ARG"); fi
+    if [ "$INCLUDE_SET" -eq 1 ]; then _rf_args+=(--include "$INCLUDE_ARG"); fi
     if [ "$QUIET" -eq 1 ]; then _rf_args+=(-q); fi
     log ""
     log "── $_rf_host ($_rf_scope) ← $_rf_setup"
     _rf_before="$(wc -l < "$_RF_SUMMARY" | tr -d ' ')"
-    if ! GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null; then
+    if ! ( unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES; GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null ); then
       _RF_FAILED=1
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
         printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: cd %s && ./setup --host %s
@@ -615,7 +1349,7 @@ EOF
   grep -q '	failed	' "$_RF_SUMMARY" && _RF_FAILED=1
   if [ "$HARNESS_AUTO" -eq 1 ] && [ -d "$GSTACK_STATE_ROOT/harness" ]; then
     # Exit 4: every registration refreshed; a start hook this run turned on is not active (printed above).
-    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" refresh || [ "$?" -eq 4 ] || _RF_FAILED=1
+    ( unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES; bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" refresh ) || [ "$?" -eq 4 ] || _RF_FAILED=1
   fi
   echo ""
   if [ "$_RF_FAILED" -eq 1 ]; then
@@ -731,73 +1465,11 @@ if { [ "$CODEX_REPO_LOCAL" -eq 1 ] || [ "$HOST" = codex ] || { [ "$HOST" = auto 
   exit 1
 fi
 
-IS_WINDOWS=0
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*|Windows_NT) IS_WINDOWS=1 ;;
-esac
-
-# Windows: binaries are compiled with .exe suffix
+# Windows: binaries are compiled with .exe suffix (IS_WINDOWS and _link_or_copy
+# are defined above the Bun gate so auto-install routes through _link_or_copy too).
 if [ "$IS_WINDOWS" -eq 1 ]; then
   BROWSE_BIN="$SOURCE_GSTACK_DIR/browse/dist/browse.exe"
 fi
-
-# ─── Symlink-or-copy helper ───────────────────────────────────
-# On macOS/Linux: create a symlink (existing behavior).
-# On Windows without Developer Mode (MSYS2/Git Bash): plain ln -snf silently
-# creates a frozen file copy that doesn't refresh after `git pull`. We use
-# explicit `cp -R` / `cp -f` so the user gets a real copy and the staleness
-# is reportable (re-run ./setup after pull). Auto-detects file vs dir.
-#
-# INVARIANT: every symlink in this script MUST route through this helper.
-# A raw ln call here will be caught by test/setup-windows-fallback.test.ts
-# (the static-invariant assertion D7).
-#
-# Windows copies are staged: the new copy is built beside the destination and
-# swapped in only when complete, so a failed or interrupted refresh keeps the
-# last working copy. Interruption recovery: a destination that is missing
-# while "$dst.gstack-old.*" exists (killed between the two renames) is
-# restored from it on the next run; stale "$dst.gstack-new.*" partial copies
-# are discarded.
-_link_or_copy() {
-  local src="$1"
-  local dst="$2"
-  local new old leftover
-  if [ "$IS_WINDOWS" -eq 1 ]; then
-    for leftover in "$dst".gstack-old.*; do
-      [ -e "$leftover" ] || continue
-      if [ ! -e "$dst" ]; then mv "$leftover" "$dst"; else rm -rf "$leftover"; fi
-    done
-    for leftover in "$dst".gstack-new.*; do
-      [ -e "$leftover" ] && rm -rf "$leftover"
-    done
-    # Unix `ln -snf` accepts a name-only or relative-path source even when the
-    # target doesn't resolve from CWD (e.g. the connect-chrome alias points at
-    # the sibling-relative "gstack/open-gstack-browser"). On Windows the
-    # equivalent semantics don't exist — we'd need a real source on disk to
-    # copy. Skip the alias quietly rather than aborting setup under `set -e`.
-    if [ ! -e "$src" ]; then
-      return 0
-    fi
-    new="$dst.gstack-new.$$"
-    old="$dst.gstack-old.$$"
-    if [ -d "$src" ]; then
-      cp -R "$src" "$new" || { rm -rf "$new"; return 1; }
-    else
-      cp -f "$src" "$new" || { rm -f "$new"; return 1; }
-    fi
-    if [ -e "$dst" ] || [ -L "$dst" ]; then
-      mv "$dst" "$old" || { rm -rf "$new"; return 1; }
-    fi
-    if ! mv "$new" "$dst"; then
-      [ -e "$old" ] && mv "$old" "$dst"
-      rm -rf "$new"
-      return 1
-    fi
-    rm -rf "$old"
-  else
-    ln -snf "$src" "$dst"
-  fi
-}
 
 # _link_runtime_dists SOURCE ROOT — the compiled design and make-pdf binaries
 # behind $GSTACK_DESIGN and $GSTACK_MAKE_PDF on every env-var host (#2891),
@@ -829,7 +1501,7 @@ _link_runtime_dists() {
   else
     printf '%s\n' "$1" > "$2/.source-path"
   fi
-  for d in design/dist make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor crew/lib; do
+  for d in design/dist make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor crew/lib digital-twin/references; do
     [ -d "$1/$d" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$d" ] || [ ! -e "$2/$d" ]; then
       mkdir -p "$2/${d%/*}"
@@ -837,9 +1509,10 @@ _link_runtime_dists() {
     fi
   done
   for f in VERSION scripts/jargon-list.json scripts/question-registry.ts \
-    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/lib/ci-history.ts \
+    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
+    packs/skill-packs.json packs/opt-in-manifest.json \
     review/checklist.md review/design-checklist.md review/greptile-triage.md review/TODOS-format.md \
     plan-devex-review/dx-hall-of-fame.md; do
     [ -f "$1/$f" ] || continue
@@ -1106,7 +1779,7 @@ _gstack_dir_only_links() {
 # into gstack. Whole-directory removal needs the marker (we created it) or a
 # directory holding nothing but our links; otherwise only our files go.
 _cleanup_linked_dir() {
-  if [ -f "$1/.gstack-owned" ] || _gstack_dir_only_links "$1" "$2"; then rm -rf "$1"; else _cleanup_weak_dir "$1" "$2"; fi
+  if _gstack_dir_only_links "$1" "$2"; then rm -rf "$1"; else _cleanup_weak_dir "$1" "$2"; fi
 }
 # _gstack_generated_header FILE — a pre-marker legacy COPY (Windows, before
 # .gstack-owned existed) is recognized by gen-skill-docs' full two-line banner
@@ -1293,17 +1966,17 @@ _render_install() {
   rm -rf "$tmp"
   rc=0
   if [ "$host" = claude ]; then
-    out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs:user --host claude --out-dir "$tmp" --link-root "$render" --install-root "$named" --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)" || rc=$?
+    out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs:user --host claude --out-dir "$tmp" --link-root "$render" --install-root "$named" --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)" || rc=$?
     want="$(find "$SOURCE_GSTACK_DIR" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l)"
     got="$(find "$tmp" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
     [ "$rc" -ne 0 ] || { [ "$want" -eq "$got" ] && grep -qF "$named/bin/gstack-skill-start --skill" "$tmp/SKILL.md" 2>/dev/null; } \
       || { rc=1; out="render incomplete: $got of $want skills, or a start line that does not name $named"; }
     [ "$rc" -ne 0 ] || "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$tmp" "$SKILL_PREFIX" >/dev/null || rc=$?
   else
-    out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" --install-root "$named" --out-dir "$tmp" --link-root "$render" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} 2>&1)" || rc=$?
+    out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} --install-root "$named" --out-dir "$tmp" --link-root "$render" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} 2>&1)" || rc=$?
     want="$(find "$SOURCE_GSTACK_DIR/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
     got="$(find "$tmp/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
-    [ "$rc" -ne 0 ] || { [ "$got" -gt 0 ] && { [ "$want" -eq 0 ] || [ "$want" -eq "$got" ]; } && grep -qF "GSTACK_ROOT=\"$named\"" "$tmp/.agents/skills/gstack-review/SKILL.md" 2>/dev/null; } \
+    [ "$rc" -ne 0 ] || { [ "$got" -gt 0 ] && { [ "$want" -eq 0 ] || [ "$want" -eq "$got" ]; } && grep -qF "\"$named/bin/gstack-skill-start\"" "$tmp/.agents/skills/gstack-review/SKILL.md" 2>/dev/null && grep -qF "GSTACK_ROOT=\"$named\"" "$tmp/.agents/skills/gstack-review/SKILL.md" "$tmp/.agents/skills/gstack-review/sections/full-workflow.md" 2>/dev/null; } \
       || { rc=1; out="render incomplete: $got of $want skills, or a runtime root that does not name $named"; }
   fi
   if [ "$rc" -ne 0 ]; then
@@ -1388,6 +2061,21 @@ _setup_print_summary() {
   echo ""
   echo "Install summary:"
   printf '%s' "$_SETUP_ROWS" | gstack_install_registry_render
+  if [ -n "${GSTACK_ENABLED_SKILLS:-}" ]; then
+    if [ "${GSTACK_PACKS_IS_CORE_ONLY:-0}" -eq 1 ]; then
+      echo "Installed Core pack (${GSTACK_ENABLED_COUNT} skills)."
+      echo "  Add opt-in packs: ./setup --pack design  or  ./setup --pack full"
+    elif [ "${GSTACK_PACKS_IS_FULL:-0}" -eq 1 ]; then
+      echo "Installed full pack (${GSTACK_ENABLED_COUNT} skills: core + all opt-in packs)."
+      echo "  Return to Core-10 default: ./setup --pack core"
+    else
+      _pack_label="${GSTACK_SELECTED_PACKS:-core}"
+      case ",$_pack_label," in *",core,"*) ;; *) _pack_label="core,$_pack_label" ;; esac
+      [ -n "${GSTACK_SELECTED_INCLUDES:-}" ] && _pack_label="$_pack_label + ${GSTACK_SELECTED_INCLUDES}"
+      echo "Installed packs: $_pack_label (${GSTACK_ENABLED_COUNT} skills)."
+      echo "  Set active packs (replaces saved list): ./setup --pack core,design  or  ./setup --pack full  (default: ./setup --pack core)"
+    fi
+  fi
   if [ "${_USER_DISABLED_SKILLS:- }" != " " ]; then
     echo "  disabled skills (not registered on any host):$_USER_DISABLED_SKILLS"
     echo "    re-enable: gstack-config set disabled_skills \"\""
@@ -1521,6 +2209,8 @@ _DISABLED_CSV="$(printf '%s' "$_USER_DISABLED_SKILLS" | xargs | tr ' ' ',')"
 # committed files (bin/gstack-render-claude.sh).
 _PLAN_MODE_ARG=""
 [ "$("$GSTACK_CONFIG" get plan_mode_preamble 2>/dev/null || true)" != off ] || _PLAN_MODE_ARG="--plan-mode=off"
+_OP_LEARN_ARG=""
+[ "$("$GSTACK_CONFIG" get operational_learnings 2>/dev/null || true)" != off ] || _OP_LEARN_ARG="--operational-learnings=off"
 # _remove_disabled_host_entry ENTRY — drop a non-Claude host's gstack-owned
 # entry for a disabled skill (a link, or a generated copy); anything else stays.
 _remove_disabled_host_entry() {
@@ -1529,6 +2219,38 @@ _remove_disabled_host_entry() {
     rm -rf "$1"
   else
     echo "  kept $1: disabled in gstack config, but not gstack-managed" >&2
+  fi
+}
+# _prune_host_skill_entry ENTRY GSTACK_DIR SRC_SKILL_MD — safely prune a
+# non-Claude host's gstack-owned entry for a non-selected pack skill.
+# Verifies symlink target ownership before unlinking (preserving foreign
+# symlinks), never rm -rf's a mixed real directory, and backs up any
+# customized gstack-generated SKILL.md via _cleanup_weak_dir.
+_prune_host_skill_entry() {
+  local entry="$1" gstack_dir="$2" src_md="$3" dest gen_dir gen_real name label
+  { [ -e "$entry" ] || [ -L "$entry" ]; } || return 0
+  name="${entry##*/}"
+  if [ -L "$entry" ]; then
+    dest="$(_gstack_link_target_abs "$entry")" || return 0
+    gen_dir="${src_md%/*/*}"
+    gen_real="$(cd "$gen_dir" 2>/dev/null && pwd -P || printf '%s' "$gen_dir")"
+    case "$dest" in
+      "$gen_dir"/*|"$gen_real"/*) rm -f "$entry" ;;
+      *) _gstack_target_is_ours "$dest" "$gstack_dir" && rm -f "$entry" ;;
+    esac
+    return 0
+  fi
+  [ -d "$entry" ] || return 0
+  # Never prune a checkout's own shared render directory (e.g. _codex_self_host=1
+  # where skills_dir IS $SOURCE_GSTACK_DIR/.agents/skills).
+  if [ -n "$src_md" ] && [ -d "${src_md%/*}" ] && gstack_path_same "$entry" "${src_md%/*}"; then
+    return 0
+  fi
+  if [ -f "$entry/.gstack-owned" ] \
+     || { [ -L "$entry/SKILL.md" ] && dest="$(_gstack_link_target_abs "$entry/SKILL.md")" && _gstack_target_is_ours "$dest" "$gstack_dir"; } \
+     || { [ -f "$entry/SKILL.md" ] && [ ! -L "$entry/SKILL.md" ] && { { [ -n "$src_md" ] && [ -f "$src_md" ] && cmp -s "$entry/SKILL.md" "$src_md"; } || _gstack_generated_header "$entry/SKILL.md"; }; }; then
+    label="${entry%/*}"; label="${label#"$HOME"/}"; label="${label#/}"
+    _cleanup_weak_dir "$entry" "$gstack_dir" "$src_md" "$name" "${label//\//_}/$name"
   fi
 }
 
@@ -1640,10 +2362,12 @@ for _rr in "$INSTALL_KIRO kiro $KIRO_SKILLS/gstack" "$INSTALL_FACTORY factory $F
   _rr=${_rr#* }
   _runtime_root_refused "${_rr%% *}" "${_rr#* }" && exit 1
 done
+_persist_skill_packs
+_resolve_active_skill_packs
 _persist_claude_model
 _persist_claude_loadout
-# claude_loadout (GSTA-161): a non-full loadout renders the Claude skills into
-# the untracked render dir, like plan_mode_preamble=off (docs/loadouts.md).
+# claude_loadout (GSTA-161 / GST-4723): a non-default (non-lean) loadout renders
+# the Claude skills into the untracked render dir, like plan_mode_preamble=off.
 gstack_claude_loadout_arg "$GSTACK_CONFIG"
 
 migrate_direct_codex_install() {
@@ -1806,12 +2530,28 @@ ensure_emoji_font() {
     sudo="sudo -n"
   fi
 
+  local os_release=""
+  local os_release_root="${GSTACK_OS_RELEASE_ROOT:-}"
+  if [ -f "${os_release_root}/etc/os-release" ] && [ -r "${os_release_root}/etc/os-release" ]; then
+    os_release="${os_release_root}/etc/os-release"
+  elif [ -f "${os_release_root}/usr/lib/os-release" ] && [ -r "${os_release_root}/usr/lib/os-release" ]; then
+    os_release="${os_release_root}/usr/lib/os-release"
+  fi
+
   # Every package-manager call is wrapped in `timeout` so a stuck dpkg/rpm lock
   # or a wedged mirror fails fast into the warn path instead of hanging setup.
   if command -v apt-get >/dev/null 2>&1; then
     echo "Installing color-emoji font (fonts-noto-color-emoji) so make-pdf emoji render (set GSTACK_SKIP_FONTS=1 to skip)..."
     DEBIAN_FRONTEND=noninteractive timeout 30 $sudo apt-get update -qq >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive timeout 120 $sudo apt-get install -y -qq fonts-noto-color-emoji >/dev/null 2>&1 || return 1
+  elif command -v zypper >/dev/null 2>&1 && {
+    ! command -v dnf >/dev/null 2>&1 || { [ -n "$os_release" ] && grep -qiE '^(ID|ID_LIKE)=.*(suse|sles|sled)' -- "$os_release" 2>/dev/null; }
+  }; then
+    # Prefer zypper over dnf on SUSE/openSUSE (openSUSE ships dnf5 at /usr/bin/dnf,
+    # which would try the Fedora package name and fail), while keeping dnf on
+    # non-SUSE hosts like Fedora that happen to have zypper installed.
+    echo "Installing color-emoji font (google-noto-coloremoji-fonts)..."
+    timeout 120 $sudo zypper --non-interactive install google-noto-coloremoji-fonts </dev/null >/dev/null 2>&1 || return 1
   elif command -v dnf >/dev/null 2>&1; then
     echo "Installing color-emoji font (google-noto-color-emoji-fonts)..."
     timeout 120 $sudo dnf install -y google-noto-color-emoji-fonts >/dev/null 2>&1 || return 1
@@ -2017,6 +2757,10 @@ if [ -z "$CODEX_GENERATION_MODEL" ]; then
   echo "gstack setup failed: Codex model resolver returned no model" >&2
   exit 1
 fi
+_CODEX_IMPLICIT_MODEL_ARG=""
+case "$CODEX_GENERATION_MODEL_SOURCE" in
+  "default ("*) _CODEX_IMPLICIT_MODEL_ARG="--implicit-model" ;;
+esac
 if [ "$INSTALL_CODEX" -eq 1 ] || [ "$CODEX_GENERATION_MODEL" != "gpt-6-astra" ]; then
   log "Codex skill profile: $CODEX_GENERATION_MODEL"
   log "Source: $CODEX_GENERATION_MODEL_SOURCE"
@@ -2207,7 +2951,7 @@ if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
   _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$CODEX_SKILLS"
 fi
@@ -2215,62 +2959,62 @@ fi
 # 1c-1g: a build (NEEDS_BUILD=1) already rendered these hosts, but without
 # --plan-mode=off, so plan_mode_preamble=off renders them again.
 # 1c. Generate .factory/ Factory Droid skill docs
-if [ "$INSTALL_FACTORY" -eq 1 ] && { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; }; then
+if [ "$INSTALL_FACTORY" -eq 1 ] && { { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; } || [ -n "$_OP_LEARN_ARG" ]; }; then
   log "Generating .factory/ skill docs..."
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host factory ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host factory ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
 fi
 
 # 1d. Generate .opencode/ OpenCode skill docs
-if [ "$INSTALL_OPENCODE" -eq 1 ] && { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; }; then
+if [ "$INSTALL_OPENCODE" -eq 1 ] && { { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; } || [ -n "$_OP_LEARN_ARG" ]; }; then
   log "Generating .opencode/ skill docs..."
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host opencode ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host opencode ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
 fi
 
 # 1e. Generate .cursor/ Cursor skill docs
-if [ "$INSTALL_CURSOR" -eq 1 ] && { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; }; then
+if [ "$INSTALL_CURSOR" -eq 1 ] && { { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; } || [ -n "$_OP_LEARN_ARG" ]; }; then
   log "Generating .cursor/ skill docs..."
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host cursor ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host cursor ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
 fi
 
 # 1f. Generate .copilot/ GitHub Copilot skill docs
-if [ "$INSTALL_COPILOT" -eq 1 ] && { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; }; then
+if [ "$INSTALL_COPILOT" -eq 1 ] && { { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; } || [ -n "$_OP_LEARN_ARG" ]; }; then
   log "Generating .copilot/ skill docs..."
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host copilot ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host copilot ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
 fi
 
 # 1g. Generate .agy/ Antigravity CLI skill docs
-if [ "$INSTALL_AGY" -eq 1 ] && { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; }; then
+if [ "$INSTALL_AGY" -eq 1 ] && { { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; } || [ -n "$_OP_LEARN_ARG" ]; }; then
   log "Generating .agy/ skill docs..."
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host agy ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host agy ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
 fi
 
 # 1h. Generate .gemini-cli/ Gemini CLI skill docs
-if [ "$INSTALL_GEMINI" -eq 1 ] && { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; }; then
+if [ "$INSTALL_GEMINI" -eq 1 ] && { { [ "$NEEDS_BUILD" -eq 0 ] || [ -n "$_PLAN_MODE_ARG" ]; } || [ -n "$_OP_LEARN_ARG" ]; }; then
   log "Generating .gemini-cli/ skill docs..."
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host gemini ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host gemini ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
 fi
 
@@ -2463,6 +3207,7 @@ if ! ensure_emoji_font; then
   echo "  output may render as boxes (▯). Install one manually, e.g.:" >&2
   echo "    Debian/Ubuntu: sudo apt-get install fonts-noto-color-emoji" >&2
   echo "    Fedora:        sudo dnf install google-noto-color-emoji-fonts" >&2
+  echo "    SLES/openSUSE: sudo zypper install google-noto-coloremoji-fonts" >&2
   echo "    Arch:          sudo pacman -S noto-fonts-emoji" >&2
   echo "    Alpine:        sudo apk add font-noto-emoji" >&2
 elif [ -z "$_PW_FAIL_REASON" ]; then
@@ -2481,7 +3226,7 @@ mkdir -p "$HOME/.gstack/projects"
 # gstack-config harness_start_hook; lib/harness-start-hook.ts). Exit 4 from
 # register means the skills are registered and the start hook is not active.
 # Nothing else in this run applies to them.
-_gstack_harness() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" "$@"; }
+_gstack_harness() { GSTACK_SKILL_PACKS="${_EFFECTIVE_SKILL_PACKS:-core}" GSTACK_SKILL_INCLUDES="${_EFFECTIVE_SKILL_INCLUDES:-}" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" "$@"; }
 if [ -n "$INSTALL_HARNESS" ]; then
   _setup_arm_begin "$INSTALL_HARNESS" global "$INSTALL_HARNESS"
   _HARNESS_RC=0
@@ -2586,7 +3331,7 @@ _link_skill_runtime_assets() {
 _run_relink_quiet() {
   local out line name
   local rc=0
-  out="$(GSTACK_SKILLS_DIR="$INSTALL_SKILLS_DIR" GSTACK_INSTALL_DIR="$SOURCE_GSTACK_DIR" "$GSTACK_RELINK" 2>&1)" || rc=$?
+  out="$(GSTACK_SKILLS_DIR="$INSTALL_SKILLS_DIR" GSTACK_INSTALL_DIR="$SOURCE_GSTACK_DIR" GSTACK_SKILL_PACKS="${_EFFECTIVE_SKILL_PACKS:-}" GSTACK_SKILL_INCLUDES="${_EFFECTIVE_SKILL_INCLUDES:-}" "$GSTACK_RELINK" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "  warning: gstack-relink failed (exit $rc) for $INSTALL_SKILLS_DIR; skill names may not match skill_prefix. Output:" >&2
     printf '%s\n' "$out" | tail -5 | sed 's/^/    /' >&2
@@ -2606,11 +3351,31 @@ $out
 EOF
 }
 
+# Safely prune a stale gstack-owned Claude skill entry for a non-selected pack
+# skill; never touches user-owned foreign skills.
+_prune_claude_skill_entry() {
+  local entry="$1" src_md="$2" gstack_dir="$3" name
+  { [ -e "$entry" ] || [ -L "$entry" ]; } || return 0
+  name="${entry##*/}"
+  if _claude_entry_owned_strongly "$entry" "$gstack_dir"; then
+    if [ -L "$entry" ]; then
+      rm -f "$entry"
+    elif [ -d "$entry" ] && _gstack_dir_only_links "$entry" "$gstack_dir"; then
+      _cleanup_linked_dir "$entry" "$gstack_dir"
+    else
+      _cleanup_weak_dir "$entry" "$gstack_dir" "$src_md" "$name"
+    fi
+  elif _claude_entry_is_ours "$entry" "$src_md" "$gstack_dir"; then
+    _cleanup_weak_dir "$entry" "$gstack_dir" "$src_md" "$name"
+  fi
+}
+
 link_claude_skill_dirs() {
   local gstack_dir="$1"
   local skills_dir="$2"
   local linked=()
   for skill_dir in "$gstack_dir"/*/; do
+    [ -L "${skill_dir%/}" ] && continue
     if [ -f "$skill_dir/SKILL.md" ]; then
       dir_name=${skill_dir%/}; dir_name=${dir_name##*/}
       # Skip node_modules
@@ -2619,6 +3384,15 @@ link_claude_skill_dirs() {
       gstack_skill_md_name "$skill_dir/SKILL.md"; skill_name=$GSTACK_SKILL_NAME
       [ -z "$skill_name" ] && skill_name="$dir_name"
       case "${_DISABLED_SKILLS:- }" in *" $skill_name "*|*" $dir_name "*) continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$dir_name"; then
+        _prune_claude_skill_entry "$skills_dir/$skill_name" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"
+        case "$skill_name" in gstack-*) ;; *) _prune_claude_skill_entry "$skills_dir/gstack-$skill_name" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir" ;; esac
+        if [ "$dir_name" = "open-gstack-browser" ]; then
+          _prune_claude_skill_entry "$skills_dir/connect-chrome" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"
+          _prune_claude_skill_entry "$skills_dir/gstack-connect-chrome" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"
+        fi
+        continue
+      fi
       # Apply gstack- prefix unless --no-prefix or already prefixed
       if [ "$SKILL_PREFIX" -eq 1 ]; then
         case "$skill_name" in
@@ -2725,7 +3499,15 @@ link_claude_skill_dirs() {
 # list in bin/gstack-uninstall — keep the two sites in sync when adding or
 # renaming an alias, or uninstall will refuse to delete the new alias dir.
 _install_alias_skill_md() {
-  case "${_DISABLED_SKILLS:- }" in *" $(basename "$(dirname "$1")") "*) return 0 ;; esac
+  local _src_skill_dir
+  _src_skill_dir="$(basename "$(dirname "$1")")"
+  if [ "${3:-}" != "_gstack-command" ]; then
+    case "${_DISABLED_SKILLS:- }" in *" $_src_skill_dir "*) return 0 ;; esac
+    if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$_src_skill_dir"; then
+      _prune_claude_skill_entry "$2" "$1" "${SOURCE_GSTACK_DIR:-$(dirname "$(dirname "$1")")}"
+      return 0
+    fi
+  fi
   local src_skill_md="$1"
   local dst_dir="$2"
   local alias_name="$3"
@@ -2911,7 +3693,7 @@ link_codex_skill_dirs() {
 
   if [ ! -d "$agents_dir" ]; then
     echo "  Generating .agents/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   fi
 
   if [ ! -d "$agents_dir" ]; then
@@ -2923,6 +3705,7 @@ link_codex_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       # Skip the sidecar directory — it contains runtime asset symlinks (bin/,
       # browse/), not a skill. Linking it would overwrite the root gstack
       # symlink that Step 5 already pointed at the repo root.
@@ -2982,17 +3765,22 @@ create_agents_sidecar() {
   done
 
   # Sidecar files that skills reference at runtime
-  for file in ETHOS.md; do
-    local src="$SOURCE_GSTACK_DIR/$file"
-    local dst="$agents_gstack/$file"
-    if [ -f "$src" ]; then
-      # #2444: IS_WINDOWS bypass — real-dir copies never match -L, so re-runs
-      # skipped the refresh. _link_or_copy rm -rf's the destination first.
-      if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$dst" ] || [ ! -e "$dst" ]; then
-        _link_or_copy "$src" "$dst"
-      fi
+  if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
+    if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$agents_gstack/ETHOS.md" ] || [ ! -e "$agents_gstack/ETHOS.md" ]; then
+      _link_or_copy "$SOURCE_GSTACK_DIR/ETHOS.md" "$agents_gstack/ETHOS.md"
     fi
-  done
+  fi
+  _pf="$SOURCE_GSTACK_DIR/.agents/skills/gstack/references/preamble-full.md"
+  [ -f "$_pf" ] || _pf="$SOURCE_GSTACK_DIR/references/preamble-full.md"
+  if [ -f "$_pf" ]; then
+    mkdir -p "$agents_gstack/references"
+    _pf_dst="$agents_gstack/references/preamble-full.md"
+    if [ "$(cd "$(dirname "$_pf")" 2>/dev/null && pwd -P)/$(basename "$_pf")" != "$(cd "$agents_gstack/references" 2>/dev/null && pwd -P)/preamble-full.md" ]; then
+      rm -f "$_pf_dst" && cp -f "$_pf" "$_pf_dst"
+    elif [ -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" ] && ! gstack_path_same "$_pf_dst" "$SOURCE_GSTACK_DIR/references/preamble-full.md" && { [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; }; then
+      rm -f "$_pf_dst" && cp -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" "$_pf_dst"
+    fi
+  fi
 
   _link_runtime_dists "$SOURCE_GSTACK_DIR" "$agents_gstack"
 
@@ -3099,6 +3887,8 @@ create_codex_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$codex_gstack/ETHOS.md"
   fi
+  _pf="$agents_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$codex_gstack/references"; _link_or_copy "$_pf" "$codex_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$codex_gstack/supabase"
@@ -3142,6 +3932,8 @@ create_factory_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$factory_gstack/ETHOS.md"
   fi
+  _pf="$factory_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$factory_gstack/references"; _link_or_copy "$_pf" "$factory_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$factory_gstack/supabase"
@@ -3191,6 +3983,8 @@ create_opencode_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$opencode_gstack/ETHOS.md"
   fi
+  _pf="$opencode_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$opencode_gstack/references"; _link_or_copy "$_pf" "$opencode_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$opencode_gstack/supabase"
@@ -3206,7 +4000,7 @@ link_factory_skill_dirs() {
 
   if [ ! -d "$factory_dir" ]; then
     echo "  Generating .factory/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host factory ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host factory ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   fi
 
   if [ ! -d "$factory_dir" ]; then
@@ -3218,6 +4012,7 @@ link_factory_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
       # #2444: on Windows the installed target is a REAL directory copy, so
@@ -3249,7 +4044,7 @@ link_opencode_skill_dirs() {
 
   if [ ! -d "$opencode_dir" ]; then
     echo "  Generating .opencode/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host opencode ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host opencode ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   fi
 
   if [ ! -d "$opencode_dir" ]; then
@@ -3261,6 +4056,7 @@ link_opencode_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
       # #2444: on Windows the installed target is a REAL directory copy, so
@@ -3331,6 +4127,8 @@ create_cursor_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$cursor_gstack/ETHOS.md"
   fi
+  _pf="$cursor_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$cursor_gstack/references"; _link_or_copy "$_pf" "$cursor_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$cursor_gstack/supabase"
@@ -3387,6 +4185,13 @@ create_cursor_sidecar() {
       _link_or_copy "$repo_root/ETHOS.md" "$cursor_gstack/ETHOS.md"
     fi
   fi
+  if [ -f "$repo_root/references/preamble-full.md" ]; then
+    mkdir -p "$cursor_gstack/references"
+    _pf_dst="$cursor_gstack/references/preamble-full.md"
+    if ! gstack_path_same "$_pf_dst" "$repo_root/references/preamble-full.md" && { [ ! -f "$_pf_dst" ] || [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; }; then
+      rm -f "$_pf_dst" && cp -f "$repo_root/references/preamble-full.md" "$_pf_dst"
+    fi
+  fi
 }
 
 link_cursor_skill_dirs() {
@@ -3397,7 +4202,7 @@ link_cursor_skill_dirs() {
 
   if [ ! -d "$cursor_dir" ]; then
     echo "  Generating .cursor/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host cursor ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host cursor ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   fi
 
   if [ ! -d "$cursor_dir" ]; then
@@ -3409,6 +4214,7 @@ link_cursor_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
       # #2444: IS_WINDOWS bypass — real-dir copies never match -L, so re-runs
@@ -3449,6 +4255,7 @@ write_opencode_commands() {
       continue
     fi
     case "${_DISABLED_SKILLS:- }" in *" ${name#gstack-} "*) rm -f "$file"; continue ;; esac
+    if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$name"; then rm -f "$file"; continue; fi
     desc="$(awk '/^description:/ { f = 1; next } f && /^[^ ]/ { exit } f && NF { sub(/^ +/, ""); print; exit }' "$d/SKILL.md" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     # The skill tool knows a skill by its frontmatter name (gstack-review's is
     # `review`, which OpenCode's builtin /review shadows as a command, #2651).
@@ -3491,6 +4298,8 @@ create_copilot_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$copilot_gstack/ETHOS.md"
   fi
+  _pf="$copilot_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$copilot_gstack/references"; _link_or_copy "$_pf" "$copilot_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$copilot_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$copilot_gstack/supabase/config.sh"
@@ -3507,7 +4316,7 @@ link_copilot_skill_dirs() {
 
   if [ ! -d "$copilot_dir" ]; then
     echo "  Generating .copilot/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host copilot ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host copilot ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   fi
   if [ ! -d "$copilot_dir" ]; then
     echo "  warning: .copilot/skills/ generation failed — run 'bun run gen:skill-docs --host copilot' manually" >&2
@@ -3520,6 +4329,7 @@ link_copilot_skill_dirs() {
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
         if _owned_for_windows_refresh "$target"; then
@@ -3565,6 +4375,8 @@ create_agy_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$agy_gstack/ETHOS.md"
   fi
+  _pf="$agy_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$agy_gstack/references"; _link_or_copy "$_pf" "$agy_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$agy_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$agy_gstack/supabase/config.sh"
@@ -3581,7 +4393,7 @@ link_agy_skill_dirs() {
 
   if [ ! -d "$agy_dir" ]; then
     echo "  Generating .agy/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host agy ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host agy ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   fi
   if [ ! -d "$agy_dir" ]; then
     echo "  warning: .agy/skills/ generation failed — run 'bun run gen:skill-docs --host agy' manually" >&2
@@ -3593,6 +4405,7 @@ link_agy_skill_dirs() {
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
         if _owned_for_windows_refresh "$target"; then
@@ -3640,6 +4453,8 @@ create_gemini_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$gemini_gstack/ETHOS.md"
   fi
+  _pf="$gemini_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$gemini_gstack/references"; _link_or_copy "$_pf" "$gemini_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$gemini_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$gemini_gstack/supabase/config.sh"
@@ -3656,7 +4471,7 @@ link_gemini_skill_dirs() {
 
   if [ ! -d "$gemini_dir" ]; then
     echo "  Generating .gemini-cli/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host gemini ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host gemini ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   fi
   if [ ! -d "$gemini_dir" ]; then
     echo "  warning: .gemini-cli/skills/ generation failed — run 'bun run gen:skill-docs --host gemini' manually" >&2
@@ -3668,6 +4483,7 @@ link_gemini_skill_dirs() {
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
         if _owned_for_windows_refresh "$target"; then
@@ -3900,7 +4716,7 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
   KIRO_GSTACK="$KIRO_SKILLS/gstack"
   # Host identity controls outside-review routing as well as skill availability.
   # Never borrow .agents or temporarily replace a live Codex model profile.
-  ( cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host kiro ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+  ( cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host kiro ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
   mkdir -p "$KIRO_SKILLS"
   if _sidecar_root_user_owned "$KIRO_GSTACK"; then
     echo "  left in place (existing Kiro runtime root is not gstack-managed): $KIRO_GSTACK" >&2
@@ -3917,6 +4733,8 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
     if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
       _link_or_copy "$SOURCE_GSTACK_DIR/ETHOS.md" "$KIRO_GSTACK/ETHOS.md"
     fi
+    _pf="$KIRO_DIR/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$SOURCE_GSTACK_DIR/references/preamble-full.md"
+    if [ -f "$_pf" ]; then mkdir -p "$KIRO_GSTACK/references"; _link_or_copy "$_pf" "$KIRO_GSTACK/references/preamble-full.md"; fi
     if [ -f "$SOURCE_GSTACK_DIR/supabase/config.sh" ]; then
       mkdir -p "$KIRO_GSTACK/supabase"
       _link_or_copy "$SOURCE_GSTACK_DIR/supabase/config.sh" "$KIRO_GSTACK/supabase/config.sh"
@@ -3938,6 +4756,7 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
       [ "$skill_name" = "gstack" ] && continue
       target_dir="$KIRO_SKILLS/$skill_name"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$target_dir"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$target_dir" "$SOURCE_GSTACK_DIR" "$skill_dir/SKILL.md"; continue; fi
       if { [ -e "$target_dir" ] || [ -L "$target_dir" ]; } && ! _claude_entry_is_ours "$target_dir" "$skill_dir/SKILL.md" "$SOURCE_GSTACK_DIR"; then
         echo "  skipped $skill_name: existing entry is not gstack-managed — left untouched" >&2
         continue
@@ -4471,7 +5290,7 @@ if [ -x "$DETECT_BIN" ]; then
           # No pipe before the || guard: `cmd | tail -3` reports TAIL's exit
           # status, so a generator crash read as success (same masking the
           # main gen:skill-docs site had). Capture, show the tail, propagate.
-          _GEN_USER_OUT=$(bun_cmd run gen:skill-docs:user --host claude --out-dir "$_GSTACK_RENDER_TMP" --link-root "$_GSTACK_RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)
+          _GEN_USER_OUT=$(bun_cmd run gen:skill-docs:user --host claude --out-dir "$_GSTACK_RENDER_TMP" --link-root "$_GSTACK_RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)
           _GEN_USER_RC=$?
           # The generator writes unprefixed name: fields; apply skill_prefix
           # before the swap, as _render_install does (#4413).
@@ -4501,7 +5320,7 @@ if [ -x "$DETECT_BIN" ]; then
       # A render from a previous gbrain install would shadow canonical files
       # on the next link/relink — drop it and restore canonical links. A
       # pinned overlay re-renders it without brain blocks instead (below).
-      if [ -d "$_GSTACK_RENDER_DIR" ] && [ -z "${GSTACK_SKIP_GBRAIN_REGEN:-}" ] && [ "$INSTALL_CLAUDE" -eq 1 ] && [ "$_GSTACK_OVERLAY" = claude ] && [ -z "$_PLAN_MODE_ARG" ] && [ -z "$_LOADOUT_ARG" ]; then
+      if [ -d "$_GSTACK_RENDER_DIR" ] && [ -z "${GSTACK_SKIP_GBRAIN_REGEN:-}" ] && [ "$INSTALL_CLAUDE" -eq 1 ] && [ "$_GSTACK_OVERLAY" = claude ] && [ -z "$_PLAN_MODE_ARG" ] && [ -z "$_OP_LEARN_ARG" ] && [ -z "$_LOADOUT_ARG" ]; then
         rm -rf "$_GSTACK_RENDER_DIR"
         gstack_claude_render_settle "$SOURCE_GSTACK_DIR" "$_GSTACK_RENDER_DIR" absent removed
         if [ "${_CLAUDE_SKILLS_LINKED:-0}" -eq 1 ]; then
@@ -4920,7 +5739,11 @@ _skill_hook_gate() {
   if [ -n "${CODEX_HOOKS_FILE:-}" ]; then _codex_hook_gate "$key" "$decision" "$src"; fi
   [ -x "$SETTINGS_HOOK" ] || return 0
   if [ "$decision" = "off" ] || [ "$NO_TEAM_MODE" -eq 1 ]; then
-    "$SETTINGS_HOOK" remove-source --source "$source" >/dev/null 2>&1 || true
+    local rc=0
+    "$SETTINGS_HOOK" remove-source --source "$source" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      log "  warning: could not remove gstack's $event hook ($source) (exit $rc) — rerun: $SETTINGS_HOOK remove-source --source $source"
+    fi
     return 0
   fi
   local i
@@ -4941,9 +5764,10 @@ _skill_hook_gate() {
   done
 }
 # ─── Codex hooks (GST-3172) ──────────────────────────────────────────────────
-# The same switches register three Codex hooks in ${CODEX_HOME:-~/.codex}/hooks.json
+# Registers three Codex hooks by default (four with skill_routing on) in ${CODEX_HOME:-~/.codex}/hooks.json
 # (docs/skill-routing-and-contracts.md#codex): skill_routing (UserPromptSubmit),
-# skill_contracts (Stop, GST-3173) and destructive_guard (PreToolUse on Bash), each in its own matcher group with
+# skill_contracts (Stop, GST-3173), destructive_guard (PreToolUse on Bash) and
+# freeze (PreToolUse on apply_patch, active only while /freeze is set), each in its own matcher group with
 # an explicit timeout (Codex's default is 600 s). gstack-settings-hook writes the
 # file in its Codex format: no tag keys (Codex skips a hooks.json with a key it
 # does not know, the user's hooks included), the user's groups left as they are,
@@ -4969,14 +5793,17 @@ if [ "$INSTALL_CODEX" -eq 1 ] && [ "$CODEX_REPO_LOCAL" -eq 0 ] && [ -x "$CODEX_S
 fi
 CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook "$CODEX_GSTACK" || true)"
 CODEX_GUARD_HOOK="$(_hook_command_path hosts/codex/hooks/codex-destructive-guard-hook "$CODEX_GSTACK" || true)"
+CODEX_FREEZE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-freeze-hook "$CODEX_GSTACK" || true)"
 CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract-stop-hook "$CODEX_GSTACK" || true)"
 # _codex_hook_gate KEY DECISION SOURCE_OF_DECISION — called from _skill_hook_gate
-# with the decision it resolved, so both hosts follow one switch (D1).
+# with the decision it resolved, so both hosts follow one switch (D1), and for
+# freeze (PreToolUse on apply_patch, active only while /freeze is set).
 _codex_hook_gate() {
   local key="$1" decision="$2" src="$3" event cmd source timeout matcher out
   case "$key" in
     skill_routing) event=UserPromptSubmit; cmd="$CODEX_ROUTE_HOOK"; source=gstack-skill-route; timeout=5; matcher="" ;;
     destructive_guard) event=PreToolUse; cmd="$CODEX_GUARD_HOOK"; source=gstack-destructive-guard; timeout=10; matcher=Bash ;;
+    freeze) event=PreToolUse; cmd="$CODEX_FREEZE_HOOK"; source=gstack-freeze; timeout=10; matcher=apply_patch ;;
     skill_contracts) event=Stop; cmd="$CODEX_CONTRACT_HOOK"; source=gstack-skill-contract; timeout=10; matcher="" ;;
     *) return 0 ;;
   esac
@@ -4996,7 +5823,11 @@ _codex_hook_gate() {
     case "$out" in
       *unchanged*) : ;;
       *) _CODEX_HOOKS_CHANGED=1
-         log "  registered Codex $event hook in $CODEX_HOOKS_FILE (on via $src; turn off: gstack-config set $key off, or ./setup --no-${key//_/-})" ;;
+         if [ "$key" = "freeze" ]; then
+           log "  registered Codex $event hook (apply_patch) in $CODEX_HOOKS_FILE (/freeze edit boundary; active only while /freeze is set)"
+         else
+           log "  registered Codex $event hook in $CODEX_HOOKS_FILE (on via $src; turn off: gstack-config set $key off, or ./setup --no-${key//_/-})"
+         fi ;;
     esac
   else
     log "  warning: Codex hooks not registered: $(printf '%s\n' "$out" | head -1)"
@@ -5019,6 +5850,10 @@ DESTRUCTIVE_GUARD_HOOK="$(_hook_command_path hosts/claude/hooks/destructive-guar
 _skill_hook_gate destructive_guard "$DESTRUCTIVE_GUARD_MODE" GSTACK_DESTRUCTIVE_GUARD PreToolUse \
   "$DESTRUCTIVE_GUARD_HOOK" gstack-destructive-guard 10 \
   "destructive commands (rm -rf, DROP TABLE, force-push) ask before they run" 'Bash|PowerShell'
+# /freeze edit-boundary check on Codex apply_patch (active only while /freeze is set).
+if [ -n "${CODEX_HOOKS_FILE:-}" ]; then
+  _codex_hook_gate freeze on "/freeze"
+fi
 # Codex skips a hook nobody trusted yet, silently, so say so once per run while
 # any of gstack's Codex hooks waits for trust; setup never writes trust itself.
 if [ "$CODEX_HOOKS_READY" -eq 1 ] && [ -f "$CODEX_HOOKS_FILE" ]; then
@@ -5038,11 +5873,10 @@ _HOOKS_NOTICE_MARKER="$GSTACK_STATE_ROOT/.hooks-on-by-default-notice"
 if [ -n "$_HOOKS_ON_BY_DEFAULT" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_HOOKS_NOTICE_MARKER" ]; then
   log ""
   log "gstack's helper hooks are now on by default. This run turned on:$_HOOKS_ON_BY_DEFAULT"
-  log "  skill_routing: a one-line hint naming the gstack skill a prompt fits"
   log "  skill_contracts: a skill with required steps (/review's specialist reviewers) is held once if it stops without them"
   log "  destructive_guard: rm -rf, DROP TABLE, force-push and the like ask before they run"
-  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-skill-routing,"
-  log "  --no-skill-contracts, --no-destructive-guard. Docs: docs/skill-routing-and-contracts.md"
+  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-skill-contracts, --no-destructive-guard."
+  log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_HOOKS_NOTICE_MARKER" 2>/dev/null || true
 fi
 # Both skill gates register HOOK_TIMEOUT_S from lib/skill-gates.ts, the longest

@@ -4,7 +4,7 @@
 
 ## Test Framework Bootstrap
 
-**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Skip the rest of bootstrap and use that command in Step 5.
+**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Unless `.gstack/no-legacy-test-upgrade` exists, check whether either file still carries the exact legacy B6/B7 lines (`"100% test coverage is the key to great vibe coding"`, `"100% test coverage is the goal"`, or `"When writing new functions, write a corresponding test"`): if so, offer the B6/B7 replacement once. Only auto-edit a target if it is a clean, tracked regular file (`[ -f "$f" ] && [ ! -L "$f" ] && git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && [ -z "$(git status --porcelain -- "$f")" ]`); if it is dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing or committing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`, which fails in linked worktrees/submodules); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write `.gstack/no-legacy-test-upgrade`. Skip the rest of bootstrap and use that command in Step 5.
 
 **Otherwise gather markers. Every marker below is EVIDENCE for the question you ask — never a command to run blind.** A marker names the ecosystem and the command to OFFER; it does not prove the command works. Never execute a candidate to "check" it: probing a runner the project never had fails loudly and teaches nothing.
 
@@ -172,27 +172,29 @@ If non-GitHub CI detected → skip CI generation with note: "Detected {provider}
 ### B6. Create TESTING.md
 
 First check: If TESTING.md already exists → read it and update/append rather than overwriting. Never destroy existing content.
+Upgrade check: If TESTING.md still carries the legacy `"100% test coverage is the key to great vibe coding"` line and `.gstack/no-legacy-test-upgrade` does not exist, offer to replace it with the behavior-first philosophy below. Only auto-edit TESTING.md if it is a clean, tracked regular file (`[ -f TESTING.md ] && [ ! -L TESTING.md ] && git ls-files --error-unmatch -- TESTING.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- TESTING.md)" ]`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write the decline marker.
 
 Write TESTING.md with:
-- Philosophy: "100% test coverage is the key to great vibe coding. Tests let you move fast, trust your instincts, and ship with confidence — without them, vibe coding is just yolo coding. With tests, it's a superpower."
+- Philosophy: Test observable behavior, invariants, and contracts — not internal implementation. Keep fast behavior/invariant/security unit tests (parsers, auth/privacy boundaries, concurrency/races, state machines, storage invariants) and observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent"). Ban post-hoc internal white-box mock choreography (asserting private helper call sequences or counts that break on harmless refactors).
 - Framework name and version
 - How to run tests (the verified command from B5)
-- Test layers: Unit tests (what, where, when), Integration tests, Smoke tests, E2E tests
+- Test layers: Unit (behavior/invariants/security), Headless E2E & integration (API/webhook/CLI/worker with contract-backed local twins), Smoke, Browser E2E (UI only)
 - Conventions: file naming, assertion style, setup/teardown patterns
 
 ### B7. Update CLAUDE.md
 
-First check: If CLAUDE.md already has a `## Testing` section → skip. Don't duplicate.
+First check: If CLAUDE.md already has a `## Testing` section → skip without duplicating, unless it contains the legacy `"100% test coverage is the goal"` or `"When writing new functions, write a corresponding test"` lines and `.gstack/no-legacy-test-upgrade` does not exist. In that case, offer to replace that legacy expectations list with the expectations below; only auto-edit CLAUDE.md if it is a clean, tracked regular file (`[ -f CLAUDE.md ] && [ ! -L CLAUDE.md ] && git ls-files --error-unmatch -- CLAUDE.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- CLAUDE.md)" ]`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write the decline marker.
 
 Append a `## Testing` section:
 - Run command and test directory
 - Reference to TESTING.md
 - Test expectations:
-  - 100% test coverage is the goal — tests make vibe coding safe
-  - When writing new functions, write a corresponding test
-  - When fixing a bug, write a regression test
-  - When adding error handling, write a test that triggers the error
-  - When adding a conditional (if/else, switch), write tests for BOTH paths
+  - Test observable behavior, invariants, and contracts — test count is not a goal
+  - Keep fast unit tests for parsers, auth/privacy boundaries, concurrency/races, state machines, and storage invariants, plus observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+  - Ban post-hoc internal white-box mock choreography (no asserting private helper call sequences or counts that break on harmless refactors)
+  - Route multi-service API/webhook/CLI/worker flows to headless programmatic E2E with contract-backed local twins
+  - When fixing a bug, write a regression test that fails before the fix
+  - When adding error handling or behavior branches, cover each user-visible outcome and failure mode
   - Never commit code that makes existing tests fail
 
 ### B8. Commit
@@ -202,7 +204,7 @@ git status --porcelain
 ```
 
 Only commit if there are changes. Stage the bootstrap's own files by name (config, test directory, TESTING.md, CLAUDE.md, .github/workflows/test.yml if created); if unrelated edits are already staged, stop and ask before committing:
-`git commit -m "chore: bootstrap test framework ({framework name})"`
+`git commit -m "chore: bootstrap test framework ({framework name})"` (or `"chore: update test guidance"` for a B6/B7 legacy-line upgrade)
 
 ---
 
@@ -222,6 +224,11 @@ timeout-only fix and two other routine stops go through `gstack-no-stop record` 
 after the final stamp (`gstack-ship-release finish` does); Step 18 refuses a stale one.
 
 Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/AGENTS.md. Run every applicable suite; do not assume Rails or Vitest. Pass each as `--lane <label>=<command>`; use the same lane labels and exact commands again in Step 16.
+
+**Optional `.gstack/e2e.json` headless E2E digital-twin suites:** If the repo commits `.gstack/e2e.json` (and `enforce` is not `"off"`), run each declared suite through `~/.claude/skills/gstack/bin/gstack-e2e-receipt`:
+- `enforce: "fail-closed"`: pass each suite as a blocking Step 5 `--lane` running `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite>` (map that exact command in `origin/<base>`'s `.gstack/pregate.json` `ship_lanes_from` for CI carry across clean machines; a missing run reports `E2E_MISSING_RUN`, exit 4).
+- `enforce: "advisory"` (default when `.gstack/e2e.json` exists): run `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite> --advisory` outside the blocking `--lane` list and save its printed `RECEIPT_PATH` and `sha=<sha12>` for Step 19.
+- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, fix the root cause and rerun once; park if a second run still fails. Never delete or hand-edit a receipt to pass. Repos without `.gstack/e2e.json` skip this block completely.
 
 <a id="ci-carry"></a>
 **CI is the one full test run.** When `origin/<base>`'s `.gstack/pregate.json` maps a lane's exact

@@ -268,6 +268,7 @@ export const FREE_ONLY_PR_FILES = [
   'scripts/eval-bg.ts',
   '.github/workflows/actionlint.yml',
   '.github/workflows/arm-setup-smoke.yml',
+  '.github/workflows/ci-audit-weekly.yml', // Monday report-only CI cost audit on free ubuntu-24.04; no paid case reads or runs it.
   '.github/workflows/ci-image.yml',
   '.github/workflows/codex-hooks.yml', // Installs the pinned Codex CLI and runs the free test/codex-hooks-real-codex.test.ts; no paid case reads it.
   '.github/workflows/dependency-review.yml',
@@ -283,6 +284,7 @@ export const FREE_ONLY_PR_FILES = [
   '.github/workflows/plain-title.yml',
   '.github/workflows/pr-title-sync.yml',
   '.github/workflows/quality-gate.yml',
+  '.github/workflows/receipt-count.yml', // Weekly public PR receipt count badge workflow; runs bin/gstack-receipt-count, never runs or feeds a paid case.
   '.github/workflows/scorecard.yml',
   '.github/workflows/skill-docs.yml',
   '.github/workflows/test-changes.yml',

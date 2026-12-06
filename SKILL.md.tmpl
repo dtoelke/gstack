@@ -3,10 +3,9 @@ name: gstack
 preamble-tier: 1
 version: 1.2.0
 description: |
-  Picks the gstack skill that fits a request: planning, review, QA, shipping,
-  docs, security or design. Routes QA by
-  intent and browser interaction to /browse. Use when you invoke gstack without a specific
-  skill, or ask "which gstack skill fits this?". (gstack)
+  Picks the right gstack skill: planning, review, QA, shipping, docs, security or
+  design. Routes QA by intent and browser interaction to /browse. Use when you
+  invoke gstack without a specific skill, or ask "which gstack skill fits this?". (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -109,10 +108,12 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to find, stop or rotate runaway agent threads, or for a token sweep → invoke `/runaway-stopper`
 - User asks what gstack has learned, "show learnings" → invoke `/learn`
 - User asks to tune question sensitivity, "stop asking me that" → invoke `/plan-tune`
+- User asks to mock external APIs, test webhooks, or build local service fakes → invoke `/digital-twin`
 - User asks for code quality dashboard, "health check" → invoke `/health`{{VOICE_TRIGGER_ROUTING}}
 
 **Route only to skills in your available-skills list.** A rule above whose skill is
 not listed there is turned off on this install; skip it, never try to invoke it.
+Opt-in pack skills outside the default Core-10 install require `./setup --pack <pack>` (or `--pack full`).
 
 **When to invoke, and when not to.** Invoke when the request matches a skill's purpose:
 the skill's workflow, checklists and gates beat an ad-hoc answer. Answer directly when

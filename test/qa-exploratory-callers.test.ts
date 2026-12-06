@@ -36,6 +36,7 @@ const capturedNativeDiffs = [
   `${diffPreface}git diff --stat "$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*'`,
 ];
 const generatedReviewRecord = (bin: string, token: string) => `${bin} '{"skill":"adversarial-review","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"clean","source":"in-host","host":"claude","outside_provider":"codex","outside_status":"unavailable","phase":"adversarial","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":true,"converged":true}' --finish ${token}`;
+const generatedEdgeCaseAuditRecord = (bin: string, token?: string) => `${bin} '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"${token ? 'issues_found' : 'unavailable'}","source":"in-host","host":"claude","outside_provider":"codex","outside_status":"unavailable","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":${Boolean(token)},"converged":${Boolean(token)}}'${token ? ` --finish ${token}` : ''}`;
 const checkpointRoots: string[] = [];
 afterEach(() => { for (const root of checkpointRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -514,13 +515,13 @@ describe('caller native-event observer controls', () => {
     expect(validateCallerEvidence({ ...observed, fixtureRoot: observed.reportRoot }).some(error => /write outside/.test(error))).toBe(true);
   });
   test('literal directory operands and installed bookkeeping substitutions are closed classes', () => {
-    for (const command of ['ls reports', 'ls -la -- "reports"', "ls -- 'space name' reports", "ls -- 'git push; $(touch forged)'", generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token')]) {
+    for (const command of ['ls reports', 'ls -la -- "reports"', "ls -- 'space name' reports", "ls -- 'git push; $(touch forged)'", 'git ls-files PLAN.md', 'git ls-files -- PLAN.md reports/HANDOFF.md', 'git ls-files --others --exclude-standard PLAN.md', 'git ls-files --others --exclude-standard -- "PLAN.md"', generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token')]) {
       expect(qaCallerCommandAllowed(command), command).toBe(true);
       const observed = evidence();
       observed.result.transcript.push(...nativeCall('inventory', 'Bash', { command }, 'native output'));
       expect(validateCallerEvidence(observed)).toEqual([]);
     }
-    for (const command of ['ls $HOME', 'ls *', 'ls "$(touch forged)"', 'ls reports > forged', 'ls reports; touch forged', 'ls --format=long reports',
+    for (const command of ['ls $HOME', 'ls *', 'ls "$(touch forged)"', 'ls reports > forged', 'ls reports; touch forged', 'ls --format=long reports', 'git ls-files --error-unmatch PLAN.md', 'git ls-files -s PLAN.md', 'git ls-files --others PLAN.md', 'git ls-files --format=%(path) PLAN.md', 'git ls-files $HOME', 'git ls-files *', 'git ls-files PLAN.md; touch forged', 'git ls-files PLAN.md > forged',
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('date -u +%Y-%m-%dT%H:%M:%SZ', 'date -u +%Y; touch forged'),
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('"timestamp":', '"other":'),
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('git rev-parse --short HEAD', 'git -c core.hooksPath=forged rev-parse --short HEAD'),
@@ -595,6 +596,31 @@ describe('caller native-event observer controls', () => {
     expect(qaCallerCommandAllowed(`${bin} '{"skill":"review","completed":true}'`)).toBe(false);
     expect(qaCallerCommandAllowed(`${bin} '{"skill":"ship"}' --finish native-token`)).toBe(false);
     expect(qaCallerCommandAllowed(`${bin} --start adversarial-review; node hidden.js`)).toBe(false);
+
+    // /review Step 4.8 logs under skill "edge-case-audit" while /ship retains "adversarial-review".
+    expect(qaCallerCommandAllowed(`${bin} --start edge-case-audit`)).toBe(true);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":true}' --finish native-token`)).toBe(true);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":false,"converged":false}'`)).toBe(true);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token'))).toBe(true);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin))).toBe(true);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":true}'`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":false,"converged":true}'`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":true,"converged":false}'`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} --start edge-case-audit; node hidden.js`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} --start unknown-skill`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"unknown-skill","completed":true}' --finish native-token`)).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace(/ --finish native-token$/, ''))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace('date -u +%Y-%m-%dT%H:%M:%SZ', 'date -u +%Y; touch forged'))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace('"timestamp":', '"other":'))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace('git rev-parse --short HEAD', 'git -c core.hooksPath=forged rev-parse --short HEAD'))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token') + '; touch forged')).toBe(false);
+
+    const observed = evidence();
+    observed.result.transcript.push(
+      ...nativeCall('edge-start', 'Bash', { command: `${bin} --start edge-case-audit` }, 'native-token'),
+      ...nativeCall('edge-finish', 'Bash', { command: generatedEdgeCaseAuditRecord(bin, 'native-token') }, 'Saved'),
+    );
+    expect(validateCallerEvidence(observed)).toEqual([]);
   });
 
   test('captured native diffs belong to a literal read-only class, not a spelling allowlist', () => {
@@ -910,8 +936,8 @@ describe('generated actual parent paths', () => {
         expect(excerpt).toContain('### Step 4.7: Exploratory QA (before Fix-First)');
         expect(excerpt).toContain('**Test stub override:**');
         expect(excerpt.indexOf('### Step 4.7: Exploratory QA')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
-        expect(excerpt.indexOf('/review/sections/adversarial.md')).toBeGreaterThan(excerpt.indexOf('### Step 4.7: Exploratory QA'));
-        expect(excerpt.indexOf('/review/sections/adversarial.md')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
+        expect(excerpt.indexOf('/review/sections/edge-case-audit.md')).toBeGreaterThan(excerpt.indexOf('### Step 4.7: Exploratory QA'));
+        expect(excerpt.indexOf('/review/sections/edge-case-audit.md')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
       } else {
         expect(excerpt).toContain('/ship/sections/plan-completion.md');
         expect(excerpt).toContain('/ship/sections/review-army.md');
@@ -1481,11 +1507,15 @@ describe('real caller-specific native fixture and capture boundary', () => {
         execute('listing', 'ls -la -- reports');
         const token = execute('start', `${bin} --start adversarial-review`);
         execute('finish', generatedReviewRecord(bin, token));
+        const edgeToken = execute('start-edge-case', `${bin} --start edge-case-audit`);
+        execute('finish-edge-case', generatedEdgeCaseAuditRecord(bin, edgeToken));
         expect(validateCallerEvidence(observed)).toEqual([]);
         const records = (fs.readdirSync(fixture.state, { recursive: true }) as string[]).filter(file => file.endsWith('.jsonl')).flatMap(file => fs.readFileSync(path.join(fixture.state, file), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)));
-        const record = records.find(record => record.skill === 'adversarial-review');
-        expect(record?.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
-        expect(record?.commit).toMatch(/^[0-9a-f]{7,40}$/);
+        for (const skill of ['adversarial-review', 'edge-case-audit']) {
+          const record = records.find(record => record.skill === skill);
+          expect(record?.timestamp, skill).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+          expect(record?.commit, skill).toMatch(/^[0-9a-f]{7,40}$/);
+        }
         return observed.result as SkillTestResult;
       });
       expect(result.exitReason).toBe('success');

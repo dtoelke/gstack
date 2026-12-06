@@ -677,11 +677,11 @@ describe('codex timeout wrapper: /review + /ship diff passes', () => {
   }
 
   // Standalone /review runs both passes through gstack-outside-voice, whose own --timeout-ms stops Codex first.
-  for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/adversarial.md']) {
+  for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/edge-case-audit.md']) {
     test(`${relPath} (/review): both Codex passes run through gstack-outside-voice under the outer Bash gate`, () => {
-      const text = relPath === 'review/sections/adversarial.md' ? fs.readFileSync(path.join(ROOT, relPath), 'utf8')
+      const text = relPath === 'review/sections/edge-case-audit.md' ? fs.readFileSync(path.join(ROOT, relPath), 'utf8')
         : generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
-      const budgets = [...text.matchAll(/gstack-outside-voice" run --runner codex-cli --pass (?:adversarial|structured) .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
+      const budgets = [...text.matchAll(/gstack-outside-voice" run --runner codex-cli --pass (?:edge-case|adversarial|structured) .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
       expect(budgets.length).toBe(2);
       for (const ms of budgets) expect(ms).toBeLessThan(BASH_GATE_MS);
       const fences = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]!).filter(f => f.includes('gstack-outside-voice" run'));
@@ -968,7 +968,7 @@ describe('codex broken-install detection (#2742)', () => {
   // prints the wrong remedy for a broken binary.
   test('autoplan (tmpl + rendered): availability pays for no probe; role-ready in the invocation probes, and its exit, 2 included, ends it', () => {
     const ctx = { host: 'claude' as const, paths: HOST_PATHS.claude, skillName: 'autoplan', tmplPath: 'autoplan/SKILL.md.tmpl' };
-    const rendered = ['autoplan/SKILL.md', ...['ceo', 'design', 'dx', 'eng'].map(phase => `autoplan/sections/${phase}-phase.md`)]
+    const rendered = ['autoplan/SKILL.md', 'autoplan/sections/intake-and-preflight.md', ...['ceo', 'design', 'dx', 'eng'].map(phase => `autoplan/sections/${phase}-phase.md`)]
       .map(rel => fs.readFileSync(path.join(ROOT, rel), 'utf-8')).join('\n');
     for (const src of [RESOLVERS.OUTSIDE_PREFLIGHT(ctx, ['autoplan']) + RESOLVERS.OUTSIDE_INVOCATION(ctx, ['autoplan']), rendered]) {
       expect(src).toContain('_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?');

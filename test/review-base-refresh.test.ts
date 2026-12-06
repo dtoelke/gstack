@@ -17,7 +17,7 @@ function git(cwd: string, ...args: string[]) {
 /** Step 1 item 3's commands from the /review template, run in order, with `<base>` bound. */
 function stepOneBlock(base: string): string {
   const body = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
-  const item = body.slice(body.indexOf('3. Run `git fetch origin <base>'), body.indexOf('{{SCOPE_DRIFT}}'));
+  const item = body.slice(body.indexOf('2. Run `git fetch origin <base>'), body.indexOf('## Step 1.5:'));
   const commands = [...item.matchAll(/`(git fetch [^`]+|DIFF_BASE=[^`]+)`/g)].map(m => m[1]!);
   if (commands.length !== 2) throw new Error('Step 1 item 3 commands moved');
   return commands.join('\n').replaceAll('<base>', base);
@@ -58,6 +58,26 @@ describe('/review Step 1 base refresh', () => {
     const { repo } = clone();
     const result = run(repo, stepOneBlock('main'));
     expect(result.stdout).toContain('BASE_REFRESH: fresh');
+    expect(result.stdout).toMatch(/app\.ts \| 2 \+-/);
+  });
+
+  test('offline repo with no origin remote falls back to local base ref without failing', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'review-base-offline-')));
+    roots.push(root);
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'config', 'user.email', 't@t');
+    git(root, 'config', 'user.name', 't');
+    git(root, 'config', 'commit.gpgsign', 'false');
+    fs.writeFileSync(path.join(root, 'app.ts'), 'export const a = 1;\n');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'base');
+    git(root, 'checkout', '-qb', 'feature');
+    fs.writeFileSync(path.join(root, 'app.ts'), 'export const a = 2;\n');
+    git(root, 'commit', '-qam', 'change');
+    const rev = git(root, 'rev-parse', '--short', 'main');
+    const result = run(root, stepOneBlock('main'));
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`BASE_REFRESH: stale ${rev}`);
     expect(result.stdout).toMatch(/app\.ts \| 2 \+-/);
   });
 

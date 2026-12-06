@@ -1,1 +1,1 @@
-{"blob":"10f92d323fc94589f184ad00fd1228f1372b5470","since":8,"nonBehavioral":"Removes the deleted /cso cases and test file from the paid case and PR-profile lists; no remaining case's selection, trials or verdict changes"}
+{"blob":"e09d8dc432f4c4d7165ea59ed6f15cdc58209af1","since":9,"nonBehavioral":"classify .github/workflows/ci-audit-weekly.yml in FREE_ONLY_PR_FILES (Monday report-only workflow, never read by paid cases)"}

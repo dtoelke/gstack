@@ -64,8 +64,8 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
     expect(red).toContain('reviewed by 4 specialists');
     expect(red).toContain('[CRITICAL] a.ts:3 off by one');
     const native = renderBrief('adversarial-native', slots, t);
-    expect(adv).toContain('Think like an attacker and a chaos engineer. Your job is to find ways this code will fail in production.');
-    expect(native).toContain('Think like an attacker and a chaos engineer. Your job is to find ways this code will fail in production.');
+    expect(adv).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
+    expect(native).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
     expect(native).toContain(`DIFF_BASE=${SHA} && git diff --name-status`);
     const outside = renderBrief('outside-voice', slots, t);
     expect(outside).toContain('Filesystem boundary: do not read or execute any files under ~/.claude/');
@@ -947,7 +947,7 @@ describe('the workspace paragraph (GST-482)', () => {
       ['specialist', ['--name', 'testing'], { name: 'testing', checklist: path.join(ROOT, 'review/specialists/testing.md') }],
       ['specialist', ['--name', 'security'], { name: 'security', checklist: path.join(ROOT, 'review/specialists/security.md') }],
       ['specialist-batched', ['--checklists', 'testing,security'], { checklists: ['testing', 'security'].map(c => path.join(ROOT, 'review/specialists', c + '.md')).join(',') }],
-      ['red-team', ['--findings-file', w('f.jsonl', 'x\n'), '--specialists', '2'], { checklist: path.join(ROOT, 'review/specialists/red-team.md'), findings: 'x\n', specialists: '2' }],
+      ['red-team', ['--findings-file', w('f.jsonl', 'x\n'), '--specialists', '2'], { checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), findings: 'x\n', specialists: '2' }],
       ['adversarial-native', [], {}],
       ['fix-check', ['--fix-list', w('fl', 'a'), '--hunks', w('h', 'b'), '--tests', w('t', 'c')], { fix_list: 'a', hunks: 'b', tests: 'c' }],
     ];

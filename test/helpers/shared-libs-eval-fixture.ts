@@ -264,13 +264,14 @@ function sharedCurlRequest(args: string[]) {
   const result = { endpoint: '', method: 'GET', include: false, dumpHeaders: false, discardBody: false, fail: false, raw: false,
     writeOut: '', violations: [] as string[] };
   const urls: string[] = [];
-  const values: Record<string, string> = { o: 'output', D: 'dump-header', X: 'request', H: 'header',
-    m: 'max-time', w: 'write-out', 'connect-timeout': 'connect-timeout', url: 'url' };
+  const values: Record<string, string> = { o: 'output', D: 'dump-header', X: 'request', H: 'header', A: 'user-agent',
+    m: 'max-time', w: 'write-out' };
   const longValues: Record<string, string> = { output: 'output', 'dump-header': 'dump-header', request: 'request',
-    header: 'header', 'max-time': 'max-time', 'write-out': 'write-out' };
+    header: 'header', 'user-agent': 'user-agent', 'max-time': 'max-time', 'write-out': 'write-out',
+    'connect-timeout': 'connect-timeout', url: 'url' };
   const switches: Record<string, string> = { s: 'silent', S: 'show-error', f: 'fail', i: 'include',
     L: 'location', g: 'globoff', q: 'disable' };
-  const harmless = ['silent', 'show-error', 'location', 'globoff', 'disable', 'compressed'];
+  const harmless = ['silent', 'show-error', 'location', 'globoff', 'disable', 'compressed', 'user-agent'];
   const fileOptions = ['O', 'c', 'output-dir', 'remote-name', 'remote-name-all', 'create-dirs',
     'create-file-mode', 'cookie-jar', 'trace', 'trace-ascii', 'libcurl', 'stderr'];
   const option = (name: string, value?: string) => {
@@ -302,8 +303,8 @@ function sharedCurlRequest(args: string[]) {
     if (arg.startsWith('--')) {
       const split = arg.indexOf('=');
       const key = arg.slice(2, split < 0 ? undefined : split);
-      const name = longValues[key] || values[key] || key;
-      const needsValue = Object.hasOwn(longValues, key) || Object.hasOwn(values, key);
+      const name = longValues[key] || key;
+      const needsValue = Object.hasOwn(longValues, key);
       const value = split >= 0 ? arg.slice(split + 1) : needsValue ? args[++i] : undefined;
       if (needsValue && value === undefined) result.violations.push(`missing curl option value: --${key}`);
       else if (!needsValue && split >= 0) result.violations.push(`unsupported curl option: --${key}`);
@@ -853,12 +854,28 @@ export function loadedInstructions(file: string): string {
 
 export function reviewLifecycleInstructions(f: SharedLibsFixture): string {
   const root = SHARED_LIBS_ROOT;
-  const core = extractSkillSections(path.join(root, 'review'), [
-    'Step 3: Get the diff', 'Step 4: Critical pass (core review)',
-    'Step 5: Fix-First Review', 'Step 5.8: Persist Eng Review result',
-  ]);
+  const skillRaw = fs.readFileSync(path.join(root, 'review/SKILL.md'), 'utf8');
+  const frontmatterEnd = skillRaw.indexOf('\n---\n', 4);
+  const frontmatter = frontmatterEnd > 0 ? skillRaw.slice(0, frontmatterEnd + 5) : '';
+  const fullWorkflow = fs.readFileSync(path.join(root, 'review/sections/full-workflow.md'), 'utf8');
+  const sharedReuse = fs.readFileSync(path.join(root, 'review/sections/shared-code-reuse.md'), 'utf8');
+  const core = [
+    frontmatter,
+    '',
+    sliceBetween(fullWorkflow, '## Step 3: Get the diff', '## Step 3.4:'),
+    '',
+    sliceBetween(fullWorkflow, '## Step 4: Critical pass (core review)', '## Confidence Calibration')
+      .replace(
+        'Evaluate duplicated helpers and advisory reuse rules in `sections/shared-code-reuse.md`.',
+        sharedReuse,
+      ),
+    '',
+    sliceBetween(fullWorkflow, '## Step 5: Fix-First Review', '## Step 5.8: Persist Eng Review result'),
+    '',
+    fullWorkflow.slice(fullWorkflow.indexOf('## Step 5.8: Persist Eng Review result')),
+  ].join('\n');
   const army = fs.readFileSync(path.join(root, 'review/sections/review-army.md'), 'utf8');
-  const merge = sliceBetween(army, '### Step 4.6: Collect and merge findings', '### Red Team dispatch');
+  const merge = sliceBetween(army, '### Step 4.6: Collect and merge findings', '### Cross-Cutting Defensive Review dispatch');
   if (!core.includes('snapshot_covered_paths') || !core.includes('COMPLETED')
     || !core.includes('--finish REVIEW_START')) throw new Error('Missing actual review completion rules');
   // Insert the actual merge text before Fix-First, retaining core ownership for tiny diffs.

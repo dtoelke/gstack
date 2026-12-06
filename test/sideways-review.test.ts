@@ -24,7 +24,7 @@ const between = (text: string, from: string, to: string) => {
 
 describe('sideways resolver', () => {
   test('the forced-CRITICAL classes are the three the plan names and the review variant carries them', () => {
-    expect([...FORCED_CRITICAL]).toEqual(['data loss', 'trust-boundary bypass', 'uncapped spend']);
+    expect([...FORCED_CRITICAL]).toEqual(['data loss', 'trust-boundary violation', 'uncapped spend']);
     const review = generateSidewaysSweep(ctx);
     expect(review).toContain('worst sibling');
     expect(review).toContain('forced CRITICAL');
@@ -47,7 +47,7 @@ describe('sideways resolver', () => {
 });
 
 describe('rendered review', () => {
-  const skill = read('review/SKILL.md');
+  const skill = read('review/sections/full-workflow.md');
   const step4 = between(skill, '## Step 4: Critical pass (core review)', '### Shared-code opportunities (core pass)');
   test('Step 4 carries the sideways sweep with the forced-CRITICAL list and the flake-fix number; the enum-only paragraph is gone', () => {
     expect(step4).toContain('**Sideways sweep (every finding; reads code OUTSIDE the diff).**');

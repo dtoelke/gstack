@@ -1,8 +1,49 @@
 # Install details
 
-The README covers the two-step install. This page holds the details: what
-setup needs and how long it takes, the team-mode hook, the hooks setup
-registers in Claude Code, agent harness registration, and how to remove gstack.
+The README has the one-command install. This page holds the details: installing
+by asking Claude Code, the Core-10 default install and opt-in skill packs, which
+updates you get, what setup needs and how long it takes, team mode, the hooks
+setup registers in Claude Code, agent harness registration, platform notes, what
+to do when something is wrong, and how to remove gstack.
+
+## Install by asking Claude Code
+
+Open Claude Code and paste this. Claude does the rest.
+
+> Install gstack: run **`git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup`** (this installs the Core-10 workflow skills plus `/gstack-upgrade` by default). Claude Code lists the installed skills itself, so CLAUDE.md needs no skill list. Only if the user also opts into the `browser` pack (`./setup --pack browser` or `./setup --add-include browse`), add a "gstack" section to CLAUDE.md that says to use the /browse skill from gstack for all web browsing and never use mcp\_\_claude-in-chrome\_\_\* tools. Then ask the user if they also want to add gstack to the current project so teammates get it.
+
+## Skill packs (Core-10 default and opt-in packs)
+
+Bare `./setup` installs the **Core-10** pack plus the always-enabled `/gstack-upgrade` updater (11 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `qa`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
+
+The other 52 specialized skills stay in the repository (63 leaf skills total in [`packs/skill-packs.json`](../packs/skill-packs.json)) and are installed only when you opt in:
+
+| Pack | Skills | What it adds |
+|------|--------|--------------|
+| `core` (default) | 10 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `qa`, `ship`, `careful`, `freeze`, `unfreeze` |
+| `design` | 6 | `design-consultation`, `design-html`, `design-motion`, `design-review`, `design-shotgun`, `plan-design-review` |
+| `ios` | 5 | `ios-clean`, `ios-design-review`, `ios-fix`, `ios-qa`, `ios-sync` |
+| `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
+| `release` | 8 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `modernize`, `setup-deploy` |
+| `ops` | 11 | `benchmark`, `benchmark-models`, `captain`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
+| `dev-tools` | 15 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `qa-only`, `spec`, `test-audit`, `write-skill` |
+| `gbrain` | 2 | `setup-gbrain`, `sync-gbrain` |
+| `full` | all 63 registry entries | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
+
+```bash
+~/.claude/skills/gstack/setup                            # default Core-10 + /gstack-upgrade
+~/.claude/skills/gstack/setup --add-include digital-twin # add opt-in skills without replacing saved packs/includes
+~/.claude/skills/gstack/setup --pack design,browser      # set the complete saved opt-in pack list (replaces skill_packs)
+~/.claude/skills/gstack/setup --pack full                # enable every pack in the registry (63 entries)
+~/.claude/skills/gstack/setup --include codex,retro      # replace saved single-skill includes ("" clears)
+GSTACK_SKILL_PACKS=design ~/.claude/skills/gstack/setup  # one-shot override without changing saved config
+```
+
+`--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `~/.claude/skills/gstack/setup --pack core` drops saved opt-in packs while keeping saved single-skill includes; add `--include ""` (`~/.claude/skills/gstack/setup --pack core --include ""`) to clear saved includes too and restore a Core-10-only install (user-owned skills are left untouched). See [docs/skills.md](skills.md#default-install-core-10-and-opt-in-packs) for skill descriptions.
+
+## Which updates you get
+
+A new install follows the `stable` channel, the tagged release (Monday and Thursday at most once every 72 hours, an important fix within about a day, never more than a week stale, plus verified security and regression fixes), instead of every merge to main. `./setup` records this the first time it runs on a machine and prints it. The clone itself starts at main's latest commit, and the updater never moves a checkout backwards, so it moves onto releases at the next cut that passes it (within a few days). A gstack contributor's checkout (marked by `bin/dev-setup`, on a branch other than origin's default `main`, or carrying local commits) and a Capy crew machine (its installer records `main`) follow `main` instead, and an install set up before stable became the default keeps following `main`. To switch, run `~/.claude/skills/gstack/bin/gstack-config set update_channel main` (every merge) or `~/.claude/skills/gstack/bin/gstack-config set update_channel stable` (releases only). Details: [docs/releases.md](releases.md#channels).
 
 ## How long setup takes
 
@@ -14,9 +55,13 @@ registers in Claude Code, agent harness registration, and how to remove gstack.
 
 ## Team mode
 
-From inside your repo, `(cd ~/.claude/skills/gstack && ./setup --team) && ~/.claude/skills/gstack/bin/gstack-team-init required` switches you to team mode and bootstraps the repo so teammates get gstack automatically (the README has the full paste, which also commits the change).
+From inside your repo, paste this. Switches you to team mode, bootstraps the repo so teammates get gstack automatically, and commits the change:
 
-No vendored files in your repo, no version drift, no manual upgrades. Every Claude Code session starts with a fast auto-update check (throttled to once/hour, network-failure-safe, completely silent). Team mode follows the `stable` channel, as every new install does: the tagged release cut Monday and Thursday mornings, never more than once every 72 hours except for an important change (within about a day) or a security or regression fix, and never more than a week stale, not every merge to main. `gstack-config set update_channel main` follows every merge instead; see [releases.md](releases.md#channels).
+```bash
+(cd ~/.claude/skills/gstack && ./setup --team) && ~/.claude/skills/gstack/bin/gstack-team-init required && git add .claude/ CLAUDE.md && git commit -m "require gstack for AI-assisted work"
+```
+
+No vendored files in your repo, no version drift, no manual upgrades. Every Claude Code session starts with a fast auto-update check (throttled to once/hour, network-failure-safe, completely silent). Team mode follows the same `stable` update channel by default (see [Which updates you get](#which-updates-you-get)).
 
 Swap `required` for `optional` if you'd rather nudge teammates than block them.
 
@@ -37,14 +82,17 @@ explicit "no" removes a live registration. `GSTACK_TIMELINE_STOP_HOOK=no` and
 --source gstack-timeline-stop` removes it by hand, and `gstack-uninstall`
 removes it too.
 
-Three more hooks are on by default: skill routing (a `UserPromptSubmit` hook
-that names the gstack skill, or an installed skill with its own `triggers:`, that
-a prompt fits), skill contracts (a `Stop` hook that
+Two more hooks are on by default: skill contracts (a `Stop` hook that
 blocks once when a skill ends without its required outputs) and the
 destructive-command check (a `PreToolUse` hook that runs /careful's check before
-every Bash and PowerShell command). Turn one off with `./setup --no-skill-routing`,
-`--no-skill-contracts` or `--no-destructive-guard`, or `gstack-config set <name> off`;
-see [skill-routing-and-contracts.md](skill-routing-and-contracts.md). The
+every Bash and PowerShell command). Turn one off with `./setup --no-skill-contracts`
+or `--no-destructive-guard`, or `gstack-config set <name> off`. Skill routing
+(a `UserPromptSubmit` hook that names the gstack skill, or an installed skill
+with its own `triggers:`, that a prompt fits) is off by default; turn it on with
+`./setup --skill-routing` (or `./setup --host codex --skill-routing` on Codex),
+`gstack-config set skill_routing on` followed by `./setup` (or `./setup --host codex`),
+or `GSTACK_SKILL_ROUTING=on` in both setup (`./setup` or `./setup --host codex`) and the host session. See
+[skill-routing-and-contracts.md](skill-routing-and-contracts.md). The
 opt-in skill gates (`./setup --ceo-review-gate`, `./setup --autoplan-gate`)
 register their own hooks the same way; see [skill-gates.md](skill-gates.md).
 
@@ -63,6 +111,50 @@ with that harness, in the harness's own skills folder, and prints every path
 it wrote. It never does this when `--host` names another host or with
 `--local`. Turn it off with `./setup --no-harness-auto` or
 `GSTACK_HARNESS_AUTO=0`. Per-harness details, any other harness, and why QM is not available yet: [hosts.md](hosts.md#agent-harnesses).
+
+## Platform notes
+
+macOS and Linux get full support. Windows and Gemini models get minimal support: install and the core skills work, and nothing more is promised. See [support tiers](support-tiers.md).
+
+**macOS:** everything runs. With the [Aside](https://aside.com) browser (macOS 15+) open and signed in, the browser skills, `/make-pdf` and `/diagram` use it and your real sessions; otherwise they use the bundled browser `./setup` builds. gstack never installs Aside.
+
+**Linux:** everything runs on the bundled browser; Aside is macOS-only, so the readiness probe says `NEEDS_ASIDE: Linux` once and the skills use gstack's own Chromium. If Chromium installs but cannot launch because the host blocks unprivileged user namespaces (Ubuntu 24.04+ AppArmor default), set `GSTACK_CHROMIUM_NO_SANDBOX=1`.
+
+**Windows users:** gstack works on Windows 11 via Git Bash or WSL. Aside is macOS-only, so on Windows (and Linux) the browser skills, `/make-pdf`, and `/diagram` always use gstack's bundled browser. Node.js is required in addition to Bun — Bun has a known bug with Playwright's pipe transport on Windows ([bun#4253](https://github.com/oven-sh/bun/issues/4253)). The browse server automatically falls back to Node.js. Make sure both `bun` and `node` are on your PATH.
+
+**Known issue: Windows Smart App Control** ([#2595](https://github.com/garrytan/gstack/issues/2595)). gstack's compiled binaries (`browse`, `find-browse`, `design`, `pdf`, `gstack-global-discover`) are built on your machine and unsigned, so Windows 11 with Smart App Control on refuses to start them; Git Bash shows `Permission denied`. setup detects this, names the blocked binaries and the skills that need them, and `gstack-doctor` reports them as `blocked`. Today's workarounds are running gstack inside WSL, or turning Smart App Control off. Details: [troubleshooting](troubleshooting.md#windows-smart-app-control). The sidebar terminal uses Consolas on Windows, so its text no longer renders spaced out.
+
+From PowerShell, `.\setup.ps1` (same arguments as `./setup`) checks that Git for Windows, Bun and Node.js are on PATH, prints the `winget` command for any that are missing, and otherwise runs `./setup` in Git Bash.
+
+On Windows without Developer Mode (MSYS2 / Git Bash), `setup` falls back to file copies instead of symlinks because `ln -snf` produces frozen copies that don't refresh on `git pull`. **Re-run `cd ~/.claude/skills/gstack && ./setup` after every `git pull`** so your skill files match the repo. `setup` prints a one-line note reminding you. Unix and WSL keep symlinks and don't need the re-run.
+
+## When something is wrong
+
+**Not sure what's wrong?** Run the doctor: `~/.claude/skills/gstack/bin/gstack-doctor`
+(on other hosts, `./setup --status` in your gstack checkout ends with the
+doctor's absolute path). Without starting a skill or spending anything, it
+prints one row per check (install, state root, Bun, hooks, Codex and its cached
+model probe, artifacts sync, the browse bundle, the other compiled binaries,
+Claude Code, your largest session journal and recent
+/autoplan guard codes), each `ok`, `warn`,
+`not configured` or `fail` with the command that fixes it. It exits non-zero
+only on `fail`. `--live` also runs the paid Codex model check (one short call).
+Paste its output into bug reports.
+
+**A message says `not run`, `unavailable` or names a fix?** Look it up in
+[docs/troubleshooting.md](troubleshooting.md): every gate message gstack
+prints, what it means, what was kept, and the command that fixes it.
+
+**Claude says it can't see the skills?** Check that they are installed (`ls ~/.claude/skills`) and restart Claude Code; it lists every installed skill with its description, so CLAUDE.md does not need to enumerate them (a pasted list goes stale with each release). If a specific skill is missing, check whether it lives in an opt-in pack (`./setup` installs Core-10 plus `/gstack-upgrade` by default; add packs with `~/.claude/skills/gstack/setup --pack <name>` or a single skill with `~/.claude/skills/gstack/setup --add-include <skill>`). Your project's `CLAUDE.md` needs no `## gstack` section unless you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --pack browser` or `~/.claude/skills/gstack/setup --add-include browse`), in which case it only needs the browsing rule:
+
+```
+## gstack
+Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__* tools.
+```
+
+If an older install prompt left an "Available skills:" line in your CLAUDE.md, delete it.
+
+Skill not showing up, stale install, Codex skill descriptions, prefix modes, disabling skills, Chromium install problems: [quick answers](troubleshooting.md#quick-answers).
 
 ## Uninstall
 

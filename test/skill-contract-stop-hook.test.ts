@@ -282,6 +282,169 @@ describe('never blocks the wrong turn', () => {
     const r = stop(transcript([slash('qa'), say('Done. STATUS: DONE')]));
     expect(r).toEqual({ code: 0, stdout: '', stderr: '' });
   });
+
+  test('/review with diff-filtered or directly dispatched specialists and final structured verdict is never false-blocked', () => {
+    const adv = [
+      tool('a2', 'Agent', { description: 'Adversarial review', prompt: 'Think like an attacker and a chaos engineer.' }),
+      result('a2', 'NO FINDINGS'),
+    ];
+    const structuredFinal = say(
+      'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n' +
+      '[CRITICAL] (confidence: 9/10, blocking: yes) src/cli.ts:14 — Broken exit code.\n' +
+      'Gate edits: none\n' +
+      '```json\n[{"path":"src/cli.ts","line":14,"severity":"CRITICAL","blocking":true}]\n```\n' +
+      'STATUS: DONE',
+    );
+    const directDispatched = [
+      slash('review'),
+      tool('a1', 'Agent', { description: 'Security review', prompt: 'Read review/specialists/security.md and audit the diff.' }),
+      result('a1', 'NO FINDINGS'),
+      ...adv,
+      structuredFinal,
+    ];
+    expect(stop(transcript(directDispatched, 'review-direct.jsonl'), {}, { session_id: 'sess-direct' })).toEqual({ code: 0, stdout: '', stderr: '' });
+
+    const domainSkipped = [
+      slash('review'),
+      say('Pure docs diff — no domain specialists triggered.'),
+      ...adv,
+      structuredFinal,
+    ];
+    expect(stop(transcript(domainSkipped, 'review-skip.jsonl'), {}, { session_id: 'sess-skip' })).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
+  test('/review Stop hook auto-waives outside-voice on codex_reviews=disabled, CODEX_MODE=disabled, or --no-voice without blocking', () => {
+    const ovSkills = skillsDir([], {
+      review: [
+        '---',
+        'name: review',
+        'contract:',
+        '  version: 1',
+        '  items:',
+        '    - { id: outside-voice, kind: outside_voice, pass: adversarial }',
+        '    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits] }',
+        '---',
+        '',
+      ].join('\n'),
+    });
+    try {
+      const doneText = say('Pre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      // 1. codex_reviews: disabled in state root config.yaml -> no block
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: disabled\n');
+      const rDisabled = runHook(
+        CONTRACT_HOOK,
+        payload(transcript([slash('review'), doneText], 'review-ov-disabled.jsonl'), { session_id: 'sess-ov-disabled' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on' }),
+      );
+      expect(rDisabled).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // 2. codex_reviews: enabled + --no-voice in slash <command-args> -> no block
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: enabled\n');
+      const rNoVoice = runHook(
+        CONTRACT_HOOK,
+        payload(
+          transcript([slash('review', '--no-voice'), doneText], 'review-ov-novoice.jsonl'),
+          { session_id: 'sess-ov-novoice' },
+        ),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: '', GSTACK_NO_VOICE: '' }),
+      );
+      expect(rNoVoice).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // 2b. codex_reviews: enabled + CODEX_MODE=disabled in env -> no block
+      const rCodexModeDisabled = runHook(
+        CONTRACT_HOOK,
+        payload(transcript([slash('review'), doneText], 'review-ov-codex-disabled.jsonl'), { session_id: 'sess-ov-codex-disabled' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: 'disabled', GSTACK_NO_VOICE: '' }),
+      );
+      expect(rCodexModeDisabled).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // 3. codex_reviews: enabled without --no-voice -> still blocks on missing outside-voice
+      const rMissing = runHook(
+        CONTRACT_HOOK,
+        payload(transcript([slash('review'), doneText], 'review-ov-missing.jsonl'), { session_id: 'sess-ov-missing' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: '', GSTACK_NO_VOICE: '' }),
+      );
+      expect(rMissing.code).toBe(0);
+      expect(JSON.parse(rMissing.stdout)).toMatchObject({ decision: 'block' });
+    } finally {
+      fs.rmSync(ovSkills, { recursive: true, force: true });
+    }
+  });
+
+  test('/review Stop hook enforces gstack-review-precision gate when CRITICAL >= 1 and never false-blocks when CRITICAL == 0', () => {
+    const pgSkills = skillsDir([], {
+      review: [
+        '---',
+        'name: review',
+        'contract:',
+        '  version: 1',
+        '  items:',
+        '    - { id: outside-voice, kind: outside_voice, pass: adversarial }',
+        '    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }',
+        '---',
+        '',
+      ].join('\n'),
+    });
+    try {
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: disabled\n');
+
+      // CRITICAL == 0 + outside voice disabled -> zero false blocks
+      const infoOnly = transcript([
+        slash('review'),
+        say('Pre-Landing Review: 1 issue (0 critical, 1 informational)\n[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:3 — comment polish\nGate edits: none\nSTATUS: DONE'),
+      ], 'review-pg-zero.jsonl');
+      expect(
+        runHook(CONTRACT_HOOK, payload(infoOnly, { session_id: 'sess-pg-zero' }), hookEnv(state, pgSkills, { GSTACK_SKILL_CONTRACTS: 'on' })),
+      ).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // CRITICAL >= 1 WITHOUT precision gate -> blocks once with precision gate fix + preserve-findings instruction
+      const critNoGate = transcript([
+        slash('review'),
+        say('Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips check\nGate edits: none\nSTATUS: DONE'),
+      ], 'review-pg-miss.jsonl');
+      const blocked = runHook(CONTRACT_HOOK, payload(critNoGate, { session_id: 'sess-pg-miss' }), hookEnv(state, pgSkills, { GSTACK_SKILL_CONTRACTS: 'on' }));
+      expect(blocked.code).toBe(0);
+      const out = JSON.parse(blocked.stdout);
+      expect(out.decision).toBe('block');
+      expect(out.reason).toContain('gstack-review-precision gate');
+      expect(out.reason).toContain('preserve and re-emit the complete final review summary');
+
+      // After running gstack-review-precision gate and re-emitting the report -> met_after_block, allows stop
+      fs.appendFileSync(
+        critNoGate,
+        [
+          tool('pg1', 'Bash', { command: 'cat <<\x27EOF\x27 | ~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text\n{"path":"src/auth.ts","line":12}\nEOF' }),
+          result('pg1', 'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips check'),
+          say('Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips check\nGate edits: none\nSTATUS: DONE'),
+        ].join('\n') + '\n',
+      );
+      const afterGate = runHook(
+        CONTRACT_HOOK,
+        payload(critNoGate, { session_id: 'sess-pg-miss', stop_hook_active: true }),
+        hookEnv(state, pgSkills, { GSTACK_SKILL_CONTRACTS: 'on' }),
+      );
+      expect(afterGate).toEqual({ code: 0, stdout: '', stderr: '' });
+      const rec = JSON.parse(fs.readFileSync(path.join(state, 'skill-contracts', 'sess-pg-miss.json'), 'utf8'));
+      expect(Object.values(rec.runs)[0]).toMatchObject({ outcome: 'met_after_block', missing: [] });
+    } finally {
+      fs.rmSync(pgSkills, { recursive: true, force: true });
+    }
+  });
+
+  test('/review legitimate Stop block explicitly instructs preserving and re-emitting structured final findings', () => {
+    const incompleteReview = [
+      slash('review'),
+      say('Small diff (14 lines) — skipping specialists.'),
+      say('Pre-Landing Review: 1 issues (1 critical, 0 informational)\nGate edits: none\n```json\n[{"path":"src/gate.ts","line":8,"severity":"CRITICAL"}]\n```\nSTATUS: DONE'),
+    ];
+    const r = stop(transcript(incompleteReview, 'review-missing-adv.jsonl'), {}, { session_id: 'sess-preserve' });
+    expect(r.code).toBe(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.decision).toBe('block');
+    expect(out.reason).toContain('SKILL_CONTRACT_UNMET review');
+    expect(out.reason).toContain('preserve and re-emit the complete final review summary and any requested structured findings/JSON block');
+    expect(out.reason).not.toMatch(/skill_contracts|gstack-config|\boff\b/);
+  });
 });
 
 describe('fails open on state errors with one stderr line', () => {
