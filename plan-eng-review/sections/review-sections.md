@@ -809,6 +809,8 @@ Read the plan document. For each new feature, service, endpoint, or component de
 
 This is the critical step — you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs coverage that would catch a real regression; the test value bar below decides whether that is a new test, an extension of an existing one, or already covered.
 
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
+
 **Step 2. Map user flows, interactions, and error states:**
 
 Code coverage isn't enough — you need to cover how real users interact with the selected target. For each existing or proposed feature, think through:
@@ -884,6 +886,8 @@ When checking each branch, also determine whether a unit test or E2E/integration
 
 #### REGRESSION RULE (mandatory)
 
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
+
 **IRON RULE:** When a planned change puts existing behavior at risk without regression coverage, that coverage is a critical requirement. Carry forward an exact approved regression contract; otherwise use one dedicated AskUserQuestion to settle it — behavior to preserve, intentional changes, and acceptance assertions — before adding the approved contract to the plan. Ask how to cover it, not whether to skip it. Do not silently include it under a different test-depth question.
 
 A proposed rewrite is a regression risk, not proof that running code already broke. Name the existing callers and behavior at risk; preserve unchanged behavior and explicitly identify intended differences. No skipping regression coverage.
@@ -929,6 +933,8 @@ Legend line unchanged).
 For LLM/prompt changes: check the "Prompt/LLM changes" file patterns listed in CLAUDE.md. If this plan touches ANY of those patterns, state which eval suites must be run, which cases should be added, and what baselines to compare against. Include unapproved eval scope among the choices resolved in Step 5.
 
 **Step 5. Add missing tests to the plan:**
+
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
 
 Collect the requirements for each GAP and the LLM/eval scope above. Carry forward required proof of approved behavior. Mark new contracts and optional depth choices pending until the decision gate below resolves them. For every proposed test, specify:
 - What test file to create (match existing naming conventions)

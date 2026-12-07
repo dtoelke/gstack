@@ -47,12 +47,16 @@ original/adjacent probes afterward; never accept buggy-output goldens or discard
 red tests. Unit tests suit logic; real integration/E2E tests protect boundaries mocks hide.
 
 ### Missing Negative-Path Tests
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
+
 - New code paths that handle errors, rejections, or invalid input with NO corresponding test
 - Guard clauses and early returns that are untested
 - Error branches in try/catch, rescue, or error boundaries with no failure-path test
 - Permission/auth checks that are asserted in code but never tested for the "denied" case
 
 ### Missing Edge-Case Coverage
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
+
 - Boundary values: zero, negative, max-int, empty string, empty array, nil/null/undefined
 - Single-element collections (off-by-one on loops)
 - Unicode and special characters in user-facing inputs

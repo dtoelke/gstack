@@ -106,6 +106,8 @@ context. Base the diagram on that read.
 
 This is the critical step — you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs coverage that would catch a real regression; the test value bar below decides whether that is a new test, an extension of an existing one, or already covered.
 
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
+
 **2. Map user flows, interactions, and error states:**
 
 Code coverage isn't enough — you need to cover how real users interact with the changed code. For each changed feature, think through:
@@ -183,6 +185,8 @@ When checking each branch, also determine whether a unit test or E2E/integration
 
 ### REGRESSION RULE (mandatory)
 
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
+
 **IRON RULE:** When the coverage audit identifies a REGRESSION — code that previously worked but the diff broke — a regression test is written immediately. No AskUserQuestion. No skipping. Regressions are the highest-priority test because they prove something broke.
 
 A regression is when:
@@ -258,6 +262,8 @@ Legend line unchanged).
 **Fast path:** All paths covered → "Step 7: All new code paths have test coverage ✓" Continue.
 
 **5. Generate tests for uncovered paths:**
+
+When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.
 
 If test framework detected (or bootstrapped in Step 4):
 - Apply the test value bar before writing each test. Extend an existing test (a new table row, fixture case or assertion) before creating a file. Record every proposal you decline in `tests_rejected` with a `reason_code` from `duplicate_protects, needs_seam, incomplete_card, no_credible_regression, covered_elsewhere, implementation_coupled`.
@@ -443,6 +449,8 @@ and test-only rules. Preserve partial results as incomplete, not passing coverag
 The parent owns this gate, including after inline fallback. Generated tests stay uncommitted until Step 15. The gate only asks; it never hard-fails. Use Step 7's remaining generation allowance; supply it and the remaining gaps to the same audit prompt. At the cap, omit A's generation pass and recommend stopping; A then only lists proposals and the listed risk choices remain available.
 
 Read CLAUDE.md's `## Test Coverage` section for `Minimum:` and `Target:`; otherwise use defaults: Minimum = 60%, Target = 80%. Also read the optional `Generation cap:` (tests per pass, default 5), `Base control:` (`auto` default, or `off`), `Base control budget:` (seconds per run, default 90) and `Star rating:` (`auto` default, or `off`). Missing keys use the defaults.
+
+When the project's instructions point to a test policy file and that file has a `## Test Coverage` section, read these keys from that section in place of CLAUDE.md's.
 
 **Gate number X.** Take the first matching row; never substitute 0:
 

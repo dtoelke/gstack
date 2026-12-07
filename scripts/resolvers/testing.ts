@@ -251,6 +251,13 @@ Return \`"regression_proof":{"red_at_head":N,"base_green":N,"base_unavailable":N
 
 const COVERAGE_GOAL = 'Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal.';
 
+// A project's own test policy outranks the coverage rules in this file. Each section
+// that sets a coverage expectation carries this sentence as its own paragraph
+// (fork addition, fork/README.md).
+const TEST_POLICY_OVERRIDE = "When the project's instructions carry a `## Tests` section or point to a test policy file, that policy overrides the coverage rules here: a test it excludes is not proposed, required, generated or counted as a gap.";
+
+const TEST_POLICY_COVERAGE_KEYS = "When the project's instructions point to a test policy file and that file has a `## Test Coverage` section, read these keys from that section in place of CLAUDE.md's.";
+
 export function generateTestCoverageAuditInner(ctx: TemplateContext, mode: CoverageAuditMode, part: 'audit' | 'gate' = 'audit'): string {
   const sections: string[] = [];
   const subheading = mode === 'plan' ? '####' : '###';
@@ -355,6 +362,9 @@ context. Base the diagram on that read.
 
 This is the critical step — you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs coverage that would catch a real regression; the test value bar below decides whether that is a new test, an extension of an existing one, or already covered.`);
 
+  sections.push(`
+${TEST_POLICY_OVERRIDE}`);
+
   // ── User flow coverage (shared) ──
   sections.push(`
 **${mode === 'ship' ? '2' : 'Step 2'}. Map user flows, interactions, and error states:**
@@ -422,10 +432,14 @@ When checking each branch, also determine whether a unit test or E2E/integration
   sections.push(mode === 'plan' ? `
 ${subheading} REGRESSION RULE (mandatory)
 
+${TEST_POLICY_OVERRIDE}
+
 **IRON RULE:** When a planned change puts existing behavior at risk without regression coverage, that coverage is a critical requirement. Carry forward an exact approved regression contract; otherwise use one dedicated AskUserQuestion to settle it — behavior to preserve, intentional changes, and acceptance assertions — before adding the approved contract to the plan. Ask how to cover it, not whether to skip it. Do not silently include it under a different test-depth question.
 
 A proposed rewrite is a regression risk, not proof that running code already broke. Name the existing callers and behavior at risk; preserve unchanged behavior and explicitly identify intended differences. No skipping regression coverage.` : `
 ${subheading} REGRESSION RULE (mandatory)
+
+${TEST_POLICY_OVERRIDE}
 
 **IRON RULE:** When the coverage audit identifies a REGRESSION — code that previously worked but the diff broke — a regression test is written immediately. No AskUserQuestion. No skipping. Regressions are the highest-priority test because they prove something broke.
 
@@ -484,6 +498,8 @@ ${subheading} LLM/eval scope
 For LLM/prompt changes: check the "Prompt/LLM changes" file patterns listed in CLAUDE.md. If this plan touches ANY of those patterns, state which eval suites must be run, which cases should be added, and what baselines to compare against. Include unapproved eval scope among the choices resolved in Step 5.
 
 **Step 5. Add missing tests to the plan:**
+
+${TEST_POLICY_OVERRIDE}
 
 Collect the requirements for each GAP and the LLM/eval scope above. Carry forward required proof of approved behavior. Mark new contracts and optional depth choices pending until the decision gate below resolves them. For every proposed test, specify:
 - What test file to create (match existing naming conventions)
@@ -549,6 +565,8 @@ This file is consumed by \`/qa\` and \`/qa-only\` as primary test input. Include
     sections.push(`
 **5. Generate tests for uncovered paths:**
 
+${TEST_POLICY_OVERRIDE}
+
 If test framework detected (or bootstrapped in Step 4):
 - Apply the test value bar before writing each test. Extend an existing test (a new table row, fixture case or assertion) before creating a file. Record every proposal you decline in \`tests_rejected\` with a \`reason_code\` from \`${REASON_CODES.join(', ')}\`.
 - Never add a production seam for a test; a seam that is not \`none\` names its non-test callers: \`seam=<name> (non-test callers: N, via <search command>)\`.
@@ -586,6 +604,8 @@ Coverage line: \`Test Coverage Audit: N new code paths. M covered (Y% any test, 
 The parent owns this gate, including after inline fallback. Generated tests stay uncommitted until Step 15. The gate only asks; it never hard-fails. Use Step 7's remaining generation allowance; supply it and the remaining gaps to the same audit prompt. At the cap, omit A's generation pass and recommend stopping; A then only lists proposals and the listed risk choices remain available.
 
 Read CLAUDE.md's \`## Test Coverage\` section for \`Minimum:\` and \`Target:\`; otherwise use defaults: Minimum = 60%, Target = 80%. Also read the optional \`Generation cap:\` (tests per pass, default 5), \`Base control:\` (\`auto\` default, or \`off\`), \`Base control budget:\` (seconds per run, default 90) and \`Star rating:\` (\`auto\` default, or \`off\`). Missing keys use the defaults.
+
+${TEST_POLICY_COVERAGE_KEYS}
 
 **Gate number X.** Take the first matching row; never substitute 0:
 
