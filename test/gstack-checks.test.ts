@@ -308,4 +308,196 @@ describe('gstack-checks on a fixture repo', () => {
     expect(zero.out).toContain('CHECK tests ZERO_RUN');
     expect(zero.status).toBe(1);
   }, 60_000);
+
+  // Value: protects=private 0o600 raw logs on both runCommand and runTests, first-failure recovery across 4 layers, and raw
+  //   environment classification even when early ENOSPC is buried by trailing output; fails_when=logs are world-readable,
+  //   early ENOSPC misclassifies as FAIL, or tests drops its structured log path; why_new=4-layer truncation fix;
+  //   seam=real gstack-checks run and quick on fixture repo; no_claim=Windows ACL bits (mode check is POSIX-only)
+  test('preserves private 0o600 logs, early failure excerpt, and raw env classification on both command and tests', () => {
+    const s = setup();
+    expect(s.checks(['trust']).status).toBe(0);
+    commit(s.repo, { 'lib/util.js': 'exports.add = (a, b) => a - b;\n' });
+    write(s.repo.work, 'scripts/typecheck.js', [
+      'console.error("ENOSPC: no space left on device // EARLY_ENV_ERROR");',
+      'for (let i = 0; i < 120; i++) console.log("trailing noise " + i);',
+      'process.exit(1);',
+    ].join('\n') + '\n');
+    const r = run(s);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK typecheck ENV');
+    expect(r.out).toContain('disk: ENOSPC');
+    expect(r.out).toContain('EARLY_ENV_ERROR');
+    expect(r.out).toContain('CHECK tests FAIL');
+    const logs = [...r.out.matchAll(/^  log: (.+)$/gm)].map(m => m[1]!.trim());
+    expect(logs).toHaveLength(2);
+    if (process.platform !== 'win32') {
+      for (const p of logs) expect(fs.statSync(p).mode & 0o777).toBe(0o600);
+    }
+  }, 60_000);
+
+  // Value: protects=a green test run beside an unmapped file under no policy keeps the unmapped file list and PREGATE_STARTER
+  //   lines instead of replacing them with the passing test log; fails_when=runTests reads the passing lanes.log on UNMAPPED;
+  //   why_new=pass-1 review catch; seam=real gstack-checks run on a no-policy fixture repo; no_claim=none
+  test('no-policy UNMAPPED keeps unmapped file names and PREGATE_STARTER when selected tests pass', () => {
+    const repo = makeFixtureRepo({ pregate: null, prefix: 'gstack-checks-nopolicy-' });
+    repos.push(repo);
+    commit(repo, { 'lib/orphan.js': 'exports.lonely = () => 2;\n', 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests UNMAPPED');
+    expect(r.out).toContain('lib/orphan.js');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+  }, 60_000);
+
+  // Value: protects=a red test run beside an unmapped file under no policy keeps PREGATE_STARTER and unmapped names beside the failure excerpt;
+  //   fails_when=runTests replaces all r.lines with the raw log excerpt; why_new=pass-2 specialist catch;
+  //   seam=real gstack-checks run on a no-policy fixture repo; no_claim=none
+  test('no-policy red tests keep starter and unmapped names beside the failure excerpt', () => {
+    const repo = makeFixtureRepo({ pregate: null, prefix: 'gstack-checks-nopolicy-red-' });
+    repos.push(repo);
+    commit(repo, { 'lib/orphan.js': 'exports.lonely = () => 2;\n', 'lib/util.js': 'exports.add = (a, b) => a - b;\n' });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+    expect(r.out).toContain('lib/orphan.js');
+    expect(r.out).toContain('TODO lib/orphan.js: no test lane and no nearby test');
+  }, 60_000);
+
+  // Value: protects=a timeout-only policy declaring no lanes still keeps its no lane policy line and trailing TODO lines after PREGATE_STARTER: end when tests fail;
+  //   fails_when=extractLanesContext drops no lane policy: or stops keeping lines at PREGATE_STARTER: end;
+  //   why_new=no lane policy and trailing TODO lines were previously dropped on simultaneous red test runs;
+  //   seam=real gstack-checks run and quick on a fixture repo with a no-lane pregate.json; no_claim=none
+  test('no-lane-policy red tests keep no lane policy, starter block, and trailing TODO lines beside failure excerpt', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      prefix: 'gstack-checks-nolanepolicy-red-',
+    });
+    repos.push(repo);
+    commit(repo, {
+      'standalone/lonely.js': 'exports.lonely = () => 2;\n',
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+    });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy: standalone/lonely.js');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+    expect(r.out).toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/lonely.js: no test lane and no nearby test');
+
+    // Negative control: quick stays strictly within 10 lines and does not dump the starter block
+    const q = runBin(repo, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(q.status).toBe(1);
+    const pipeLines = q.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeGreaterThan(0);
+    expect(pipeLines.length).toBeLessThanOrEqual(10);
+    expect(q.out).not.toContain('PREGATE_STARTER: begin');
+  }, 60_000);
+
+  // Value: protects=45+ unmapped TODO lines under a no-lane policy cannot crowd out no lane policy or PREGATE_STARTER on a red test run;
+  //   fails_when=unbounded TODO lines push combined output past MAX_FAIL_LINES and re-truncation evicts the warning and starter block;
+  //   why_new=pass-1 adversarial review catch; seam=real gstack-checks run on a fixture repo with 45 unmapped files; no_claim=none
+  test('many starter TODOs on a red test run budget trailing TODOs so no lane policy and starter stay visible', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      prefix: 'gstack-checks-many-todos-',
+    });
+    repos.push(repo);
+    const edits: Record<string, string> = {
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+      'test/util.test.js': [
+        "const test = require('node:test');",
+        "const assert = require('node:assert');",
+        "const { add } = require('../lib/util.js');",
+        'console.log("TODO runner-spurious: not a starter line");',
+        'console.log("  TODO indented-spurious: not a starter line");',
+        'console.log("setup line 1");',
+        'console.log("setup line 2");',
+        "test('adds', () => assert.strictEqual(add(1, 2), 3));",
+        'for (let i = 1; i <= 20; i++) test("passing follow-up " + i, () => assert.strictEqual(i, i));',
+      ].join('\n') + '\n',
+    };
+    for (let i = 1; i <= 45; i++) {
+      edits[`standalone/orphan-${String(i).padStart(2, '0')}.js`] = `exports.n = ${i};\n`;
+    }
+    commit(repo, edits);
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    const pipeLines = r.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeLessThanOrEqual(40);
+    expect(Math.max(...pipeLines.map(l => l.length))).toBeLessThanOrEqual(435);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy:');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+    expect(r.out).toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/orphan-01.js:');
+    expect(r.out).toMatch(/\.\.\. \d+ more TODO line\(s\) omitted \.\.\./);
+    expect(r.out).not.toContain('  | TODO runner-spurious:');
+    expect(r.out).not.toContain('  |   TODO indented-spurious:');
+  }, 60_000);
+
+  // Value: protects=an oversized starter JSON (15+ suggested mappings) plus TODOs stays within MAX_FAIL_LINES without dropping no lane policy or leaving a dangling PREGATE_STARTER: end;
+  //   fails_when=fixed starter JSON lines bypass the context line budget and trigger second truncation in bin/gstack-checks;
+  //   why_new=pass-2 outside-voice and red-team catch; seam=real gstack-checks run on a fixture repo with 15 mapped suggestions and 5 orphan TODOs; no_claim=none
+  test('oversized starter JSON on a red run summarizes starter cleanly so no lane policy and TODOs survive', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      baseFiles: {
+        'pkg/sample.test.js': "const test = require('node:test');\ntest('sample', () => {});\n",
+      },
+      prefix: 'gstack-checks-big-starter-',
+    });
+    repos.push(repo);
+    const edits: Record<string, string> = {
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+    };
+    for (let i = 1; i <= 15; i++) {
+      edits[`pkg/mod-${String(i).padStart(2, '0')}.js`] = `exports.m = ${i};\n`;
+    }
+    for (let i = 1; i <= 5; i++) {
+      edits[`standalone/lone-${String(i).padStart(2, '0')}.js`] = `exports.n = ${i};\n`;
+    }
+    commit(repo, edits);
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    const pipeLines = r.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeLessThanOrEqual(40);
+    expect(Math.max(...pipeLines.map(l => l.length))).toBeLessThanOrEqual(435);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy:');
+    expect(r.out).toContain('PREGATE_STARTER: omitted (');
+    expect(r.out).toContain('gstack-pregate init');
+    expect(r.out).not.toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/lone-01.js:');
+    expect(r.out).toContain('TODO standalone/lone-05.js:');
+  }, 60_000);
+
+  // Value: protects=lanes environment classification stays on the last 25 raw lines so an earlier rateLimit/quota line cannot relabel a diff failure as ENV;
+  //   fails_when=classifyCommandEnvironment scans earlier runner output above the 25-line raw tail; why_new=pass-2 red-team catch;
+  //   seam=real gstack-checks run + quick on a fixture repo with a custom runner; no_claim=none
+  test('an environment-looking line far above a diff failure stays FAIL, never ENV', () => {
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-checks-envwin-',
+      baseFiles: {
+        'scripts/runner.js': "console.log('starting with rateLimit=10 per second');for(let i=0;i<40;i++)console.log('boot line '+i);for(const f of process.argv.slice(2))require(require('path').resolve(f));\n",
+        '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, runner: 'node scripts/runner.js {files}', dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] } }) + '\n',
+      },
+    });
+    repos.push(repo);
+    commit(repo, { 'lib/util.js': "throw new TypeError('broken module');\n" });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).not.toContain('CHECK tests ENV');
+    const q = runBin(repo, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(q.status).toBe(1);
+    expect(q.out).toContain('VERIFY FAIL');
+  }, 60_000);
 });
