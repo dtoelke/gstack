@@ -576,6 +576,34 @@ describe("pii.phone.e164: a short sha after review_loop_grant or review_loop_exc
   );
 });
 
+describe("pii.phone.e164: an all-digit gate_id in its gate_disposition row position", () => {
+  const head = "5619199800a2c3d4e5f6a7b8c9d0e1f2a3b4c5d6";
+  const fp = "tests/balance.test.ts:3:gate-integrity";
+  table(
+    "pii.phone.e164",
+    "MEDIUM",
+    [
+      // The ask and scope gstack-approvals gate records, with a 12-character gate_id that is all digits.
+      `gate_disposition ${fp} 686688317665 at ${head}: drops the balance check`,
+      `gate_disposition ${fp} 686688317665 ${head}`,
+    ],
+    [
+      `gate_disposition ${fp} 686688317665 at ${head}: call +14155552671 first`,
+      `gate_disposition ${fp} 686688317665 at ${head}: call 14155552671 first`,
+      `gate_disposition ${fp} 686688317665 at ${head}: call 415-555-2671 first`,
+      `gate_disposition ${fp} +14155552671 at ${head}: x`,
+      `gate_disposition ${fp} 415-555-2671 at ${head}: x`,
+      `gate_disposition ${fp} 686688317665 at the head: x`,
+      `gate_disposition ${fp} 686688317665 for ${head}`,
+      `gate_disposition ${fp} 686688317665 ${head} later`,
+      `gate_disposition 686688317665 at ${head}: x`,
+      `see gate_disposition ${fp} 686688317665 at ${head}: x`,
+      `my_gate_disposition ${fp} 686688317665 at ${head}: x`,
+      "call 686688317665 about the gate_disposition",
+    ],
+  );
+});
+
 describe("pii.wallet: a bc1 address needs the bech32 alphabet and checksum (Free Tests 41715139988)", () => {
   table(
     "pii.wallet",

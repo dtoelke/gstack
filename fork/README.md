@@ -45,6 +45,13 @@ never carries a local edit.
   `test/gen-skill-docs-idempotency.test.ts`, and the pin tests in
   `test/review-packets-removed.test.ts`, fail on the fork and pass upstream.
   Never commit a regenerated `docs/context-bill.md` here.
+- **Gate-id phone exemption** (`lib/redact-patterns.ts`,
+  `test/redact-context-exemptions.test.ts`, `test/approval-record.test.ts`):
+  the secret scanner does not read an all-digit gate_id as a phone number in
+  its own position in a `gate_disposition` row's ask or scope, so
+  `gstack-approvals gate` records a disposition whose gate_id is all digits
+  instead of refusing it with `APPROVAL_RECORD_SECRET`. A phone number in the
+  row's reason or words, or the same digits anywhere else, still refuses.
 - **Fork wiring** (`bin/gstack-update-check`, `fork/`): the version check
   reads this fork instead of upstream, and merges upstream into the fork
   first.

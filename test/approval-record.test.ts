@@ -89,6 +89,31 @@ describe('gstack-approvals add and render', () => {
   });
 
 
+  // Value: protects=an owner's gate disposition whose 12-character gate_id is all digits (about one in 280) records instead of being
+  //   refused as a phone number; fails_when=gate refuses gate_id 686688317665 with APPROVAL_RECORD_SECRET, or the exemption reaches past
+  //   the gate_id's own position: a phone number in the same row's reason or words, or the same digits typed into add --ask, records;
+  //   seam=none; no_claim=other callers of the scanner (test/redact-context-exemptions.test.ts covers the scanner's positions)
+  test('an all-digit gate_id records in its own position; a phone number in the same row, or the digits in add, still refuses', () => {
+    const cwd = repo(); const state = tmp('appr-state-');
+    const git = (...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8', timeout: 30_000 });
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    const head = git('rev-parse', 'HEAD').stdout.trim();
+    const gate = (o: { reason?: string; words?: string }) => bin(['gate', '--finding', 'tests/balance.test.ts:3:gate-integrity', '--gate-id', '686688317665', '--head', head,
+      '--reason', o.reason ?? 'drops the balance check', '--words', o.words ?? 'ship it', '--by', 'Garry'], { cwd, env: { GSTACK_STATE_ROOT: state } });
+    const ok = gate({});
+    expect([ok.status, ok.err]).toEqual([0, '']);
+    expect(ok.out).toMatch(/^APPROVAL_RECORDED: a-[0-9a-f]{12} /);
+    for (const [o, field] of [
+      [{ reason: 'call +14155552671 first' }, 'ask'], [{ reason: 'call 14155552671 first' }, 'ask'], [{ reason: 'call 415-555-2671 first' }, 'ask'],
+      [{ words: 'ship it, call +14155552671' }, 'words'], [{ words: 'ship it, call 14155552671' }, 'words'],
+    ] as const) {
+      const r = gate(o);
+      expect([o, r.status, r.err.includes(`field ${field}: pii.phone.e164`)]).toEqual([o, 3, true]);
+    }
+    const typed = bin(['add', '--ask', 'Gate 686688317665 is fine', '--words', 'ok', '--by', 'Garry', '--scope', 'the gate'], { cwd, env: { GSTACK_STATE_ROOT: state } });
+    expect([typed.status, typed.err.includes('field ask: pii.phone.e164')]).toEqual([3, true]);
+  });
+
   test('missing fields, bad outcomes and impossible dates are usage errors', () => {
     const cwd = repo(); const state = tmp('appr-state-');
     expect(bin(['add', '--ask', 'x'], { cwd, env: { GSTACK_STATE_ROOT: state } }).err).toContain('APPROVAL_RECORD_INVALID');
