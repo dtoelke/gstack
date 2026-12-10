@@ -83,13 +83,32 @@ const FAMILY_RULES: Array<[ModelFamily, RegExp]> = [
   ['mistral', /^(mistral(ai)?\/|mistral|mixtral|codestral)/],
   ['minimax', /^(minimax\/|minimax)/],
 ];
+const SHORT_ALIAS_ENTRIES: ReadonlyMap<string, { provider: ModelFamily; model: string }> = new Map(
+  MODEL_FAMILIES.map(entry => [entry.family, { provider: entry.provider as ModelFamily, model: entry.model }] as const),
+);
 const SHORT_FAMILY_ALIASES: ReadonlyMap<string, ModelFamily> = new Map<string, ModelFamily>([
   ...MODEL_FAMILIES.map(entry => [entry.family, entry.provider as ModelFamily] as const),
   ['argon', 'google'],
   ['hydrogen', 'google'],
 ]);
 
-/** Family from a model id (`openai/gpt-6.2-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching (does not rewrite raw API model IDs); `unknown` when no rule matches. */
+/** Expand a canonical short family alias (`astra`, `opus`, `neon`, or `<provider>/<alias>` matching that provider) to its catalog model ID; returns trimmed input unchanged otherwise. */
+export function expandModelAlias(model: string): string {
+  const trimmed = model.trim();
+  const lower = trimmed.toLowerCase();
+  const direct = SHORT_ALIAS_ENTRIES.get(lower);
+  if (direct) return direct.model;
+  const slash = lower.indexOf('/');
+  if (slash > 0) {
+    const provider = lower.slice(0, slash);
+    const rest = lower.slice(slash + 1);
+    const entry = SHORT_ALIAS_ENTRIES.get(rest);
+    if (entry && entry.provider === provider) return `${provider}/${entry.model}`;
+  }
+  return trimmed;
+}
+
+/** Family from a model id (`openai/gpt-6.2-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching; `unknown` when no rule matches. */
 export function modelFamily(model: string | undefined | null): ModelFamily {
   const id = (model ?? '').trim().toLowerCase();
   if (!id) return 'unknown';
@@ -279,9 +298,22 @@ class CodexCliRunner implements OutsideRunner {
     const ownMarked = forThisInput(own) && !['missing_markers', 'empty_response'].includes(ownRead.reason ?? '');
     const ownUndecided = !ownMarked || ownRead.reason === 'missing_verdict';
     const lastComplete = forThisInput(last) && ['clean', 'findings'].includes(lastRead.verdict);
+    const ownNotReviewed = ownRead.reason === 'not_reviewed';
+    const lastNotReviewed = lastRead.reason === 'not_reviewed';
     const ownBlocks = ownRead.findings.highest === 'P0' || ownRead.findings.highest === 'P1';
+    const lastBlocks = lastRead.findings.highest === 'P0' || lastRead.findings.highest === 'P1';
+    const ownFails = forThisInput(own) && (ownBlocks || ownRead.verdict === 'findings');
+    const lastFails = forThisInput(last) && (lastBlocks || lastRead.verdict === 'findings');
     const lastMarked = forThisInput(last) && !['missing_markers', 'empty_response'].includes(lastRead.reason ?? '');
-    const text = ownUndecided && lastComplete && (lastRead.verdict === 'findings' || !ownBlocks) ? last : !ownMarked && (lastMarked || !forThisInput(own)) ? last : own;
+    const text = ownNotReviewed
+      ? (lastFails ? last : own)
+      : lastNotReviewed
+        ? (ownFails ? own : last)
+        : ownUndecided && lastComplete && (lastRead.verdict === 'findings' || !ownBlocks)
+          ? last
+          : !ownMarked && (lastMarked || !forThisInput(own))
+            ? last
+            : own;
     if (text !== own) fs.writeFileSync(req.outFile, text);
     const events = fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, 'utf8') : '';
     const stderr = fs.existsSync(stderrFile) ? fs.readFileSync(stderrFile, 'utf8') : '';
@@ -304,7 +336,8 @@ class ApiRunner implements OutsideRunner {
   available(req: Pick<RunnerRequest, 'env' | 'model'>): { ok: true } | { ok: false; reason: string } {
     const env = req.env ?? process.env;
     if (!req.model) return { ok: false, reason: '--model <id> is required for the api runner' };
-    const family = modelFamily(req.model);
+    const resolved = expandModelAlias(req.model);
+    const family = modelFamily(resolved);
     if (family === 'anthropic' && env.ANTHROPIC_API_KEY) return { ok: true };
     if (family === 'openai' && env.OPENAI_API_KEY) return { ok: true };
     return { ok: false, reason: family === 'anthropic' || family === 'openai' ? `${family.toUpperCase()}_API_KEY is not set` : `no API adapter for model family ${family}` };
@@ -315,12 +348,13 @@ class ApiRunner implements OutsideRunner {
   async run(req: RunnerRequest): Promise<RunnerResult> {
     const started = Date.now();
     const prompt = fs.readFileSync(req.promptFile, 'utf8');
-    const base = { runner: this.id, capabilities: this.capabilities, input_sha256: sha256(prompt), started_at: new Date(started).toISOString(), usage: { usd: 'unknown' } as RunnerUsage, model: req.model ?? null, family: modelFamily(req.model), output: null } as const;
+    const resolvedModel = req.model ? expandModelAlias(req.model) : null;
+    const base = { runner: this.id, capabilities: this.capabilities, input_sha256: sha256(prompt), started_at: new Date(started).toISOString(), usage: { usd: 'unknown' } as RunnerUsage, model: resolvedModel, family: modelFamily(resolvedModel), output: null } as const;
     const avail = this.available(req);
     if (!avail.ok) return finish({ ...base, status: 'unavailable', exit: 1, reason: 'runner_unavailable', detail: avail.reason }, started);
     const { callModel } = await import('./outside-voice-api');
     try {
-      const res = await callModel({ model: req.model!, prompt, timeoutMs: req.timeoutMs, env: req.env, signal: this.controller.signal, maxTokens: req.maxTokens });
+      const res = await callModel({ model: resolvedModel!, prompt, timeoutMs: req.timeoutMs, env: req.env, signal: this.controller.signal, maxTokens: req.maxTokens });
       fs.mkdirSync(path.dirname(req.outFile), { recursive: true });
       fs.writeFileSync(req.outFile, res.text);
       const usage: RunnerUsage = { ...res.usage, usd: 'unknown' };

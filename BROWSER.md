@@ -1463,9 +1463,9 @@ eight eMudhra intermediate CAs by CRLSet on 2026-10-17, the day their key
 compromise was reported, and removed their root, emSign ECC Root CA - G3, from
 the Chrome Root Store. Playwright 1.64.1 (Chromium 156) still trusted that root,
 so gstack's headless browser accepted certificates those intermediates issued.
-gstack now pins Playwright 1.65.0, whose Chromium 158.0.8127.18 no longer
-carries the root, so the headless shell and the full Chromium both refuse those
-certificates. `./setup` downloads that Chromium on an upgraded install. A
+gstack moved to Playwright 1.65.0 (Chromium 158.0.8127.18) and now pins
+Playwright 1.65.2 (Chromium 159.0.8154.6), neither of which carries the root,
+so the headless shell and the full Chromium both refuse those certificates. `./setup` downloads that Chromium on an upgraded install. A
 `GSTACK_CHROMIUM_PATH` build older than 158.0.8115.0, the first Chrome for
 Testing build measured to refuse them, still trusts the root.
 
@@ -1865,6 +1865,7 @@ the global `~/.gstack/browser-skills/foo/` only inside project-a.
 | `BROWSE_MAX_SESSIONS` | 16 | Daemon side: most sessions at once; the least recently used idle one is closed to make room |
 | `CHROMIUM_PROFILE` | unset | Explicit headed Chromium profile directory (used by gbrowser's gbd per-workspace); honored by headed launch and profile-lock cleanup, not used by headless sessions |
 | `GSTACK_DISABLE_GPU` | unset | On macOS, headless Chromium starts with a GPU-taming flag set (it stops runaway GPU-process spin) that also disables WebGL: `getContext('webgl')`/`'webgl2'` return `null`, so WebGL pages (three.js, Mapbox GL, sigma.js) show their fallback. Set `GSTACK_DISABLE_GPU=off` to enable WebGL (`off` is the only recognized value). |
+| `GSTACK_BROWSE_AUDIO` | unset | Headless Chromium launches with `--mute-audio` by default so automated QA and visual checks do not play sound through host speakers. Set `GSTACK_BROWSE_AUDIO=1` (or `true`/`on`) to enable audio playback (read at daemon launch; stop a running daemon to switch). |
 | `GSTACK_BROWSE_MAX_HTML_BYTES` | 52428800 (50MB) | `load-html` size cap |
 | `GSTACK_SECURITY_OFF` | unset | Emergency kill switch — disable ML classifier |
 | `GSTACK_STEALTH` | unset | Set to `extended` (also accepts `1`/`true`) to layer six aggressive patches (WebGL spoof, faked plugins, mediaDevices) on top of Layer C. Actively lies; can break sites. |

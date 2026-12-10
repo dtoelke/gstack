@@ -1934,7 +1934,12 @@ the readiness dashboard and the PR body, and never count it as a pass.
   from the reviewer's last line, exactly `VERDICT: CLEAN` or
   `VERDICT: FINDINGS`, alone on the reply's last non-empty line and outside a
   code fence (bold, inline code or a list marker around the whole line is
-  fine). Every outside-review prompt asks for it. Prose is never evidence for
+  fine). A closing `VERDICT: NOT_REVIEWED` line (case-insensitive) always marks
+  the run [`unavailable`](#outside-review-not-reviewed) regardless of the
+  explanation language. Every outside-review prompt asks for the closing verdict
+  line, and `gstack-outside-voice` appends an `OUTPUT CONTRACT` including
+  `VERDICT: NOT_REVIEWED` on `review` and `structured` runs for `codex-cli`
+  and `api`. Prose is never evidence for
   `clean`: a reply without that line is
   [`unverified`](#outside-review-missing-verdict) however plainly it says it
   found nothing ("No issues found in the diff."), because each prose rule
@@ -2073,6 +2078,23 @@ network.
 
 **Expected result.** `OUTSIDE_STATUS: completed`.
 
+<a id="outside-review-not-reviewed"></a>
+### `... outside review unavailable: the reviewer reported that it could not complete the review (VERDICT: NOT_REVIEWED)`
+
+**Meaning.** The reviewer ended with `VERDICT: NOT_REVIEWED` because it could
+not inspect the diff or complete the review. gstack treats this token as
+`unavailable` regardless of the language of the explanation above it, never as
+`clean` or `findings`.
+
+**What is kept.** The full explanation is shown above; it is not counted as
+review coverage.
+
+**Fix.** Read the reviewer explanation above, repair the environment or input it
+names, then re-run the review.
+
+**Expected result.** `OUTSIDE_STATUS: completed` with `VERDICT: CLEAN` or
+`VERDICT: FINDINGS`.
+
 <a id="outside-review-cyber-policy"></a>
 ### `... outside review unavailable: OpenAI declined the review under its cyber-security policy (cyber_policy) (...)`
 
@@ -2134,8 +2156,8 @@ before re-running it.
 <a id="outside-review-missing-verdict"></a>
 ### `... outside review: ran, verdict unverified (the review does not end with the required VERDICT line)`
 
-**Meaning.** The reviewer finished, but its last line is not exactly
-`VERDICT: CLEAN` or `VERDICT: FINDINGS`. gstack reads a pass only from that
+**Meaning.** The reviewer finished, but its last line is not
+`VERDICT: CLEAN`, `VERDICT: FINDINGS`, or `VERDICT: NOT_REVIEWED`. gstack reads a pass only from that
 line, never from prose such as "No issues found", so the review is
 `unverified` ([how the verdict is read](#outside-review-verdict)). Replies
 from skills rendered before the line existed land here too.
@@ -3886,11 +3908,11 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 <a id="ci-audit-gh-missing"></a>
 ### `CI_AUDIT_GH_MISSING`
-**Meaning.** Neither `gh` nor `GH_TOKEN` is available for GitHub API requests (exit 3). **Fix.** Install `gh` and authenticate with `gh auth login`, or export `GH_TOKEN`.
+**Meaning.** Neither `gh`, `GH_TOKEN`, nor `GITHUB_TOKEN` is available for GitHub API requests in `run` or `speed` (exit 3). **Fix.** Install `gh` and authenticate with `gh auth login`, or export `GH_TOKEN` / `GITHUB_TOKEN`.
 
 <a id="ci-audit-gh-unauthenticated"></a>
 ### `CI_AUDIT_GH_UNAUTHENTICATED`
-**Meaning.** GitHub API credentials are missing or rejected (exit 3). **Fix.** Run `gh auth login` or `export GH_TOKEN=...` with read-only `actions` and `contents` access.
+**Meaning.** GitHub API credentials are missing or rejected (exit 3). **Fix.** Run `gh auth login` or export `GH_TOKEN` / `GITHUB_TOKEN` with read-only `actions: read` and `contents: read` access.
 
 <a id="ci-audit-repo-not-found"></a>
 ### `CI_AUDIT_REPO_NOT_FOUND`
@@ -3898,7 +3920,7 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 <a id="ci-audit-rate-limit-low"></a>
 ### `CI_AUDIT_RATE_LIMIT_LOW`
-**Meaning.** Remaining GitHub API quota is below the calls planned for this audit (exit 3). **Fix.** Wait for rate-limit reset, shorten the date window, or reduce `--max-job-calls`.
+**Meaning.** Remaining GitHub API quota is below the uncached calls planned for this audit (exit 3). **Fix.** Wait for the reset timestamp and retry once (cached v2 job pages are reused automatically), or narrow scope with `--days`, `--runs 50`, or `--workflow <path>` (in CI with `GITHUB_TOKEN` 1,000/hr, prefer `--runs 50 --workflow <path>`).
 
 <a id="ci-audit-gh-api-error"></a>
 ### `CI_AUDIT_GH_API_ERROR`

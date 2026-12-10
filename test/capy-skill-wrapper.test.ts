@@ -137,6 +137,24 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
     expect(install.status, install.stdout + install.stderr).toBe(0);
     expect(f.calls()).toEqual([`installer --root ${f.root} --for ship lock=1 rev=5 min=1.0.1 from=1.0.0`]);
   });
+
+  // Value: protects=headless verification sessions can run install.sh --check/--for first-use (and gstack-first-use)
+  //   without gstack-doctor exiting 2 (unknown skill); fails_when=the wrapper passes first-use directly to gstack-doctor;
+  //   seam=capy/skill/gstack/scripts/install.sh argument parsing + bin/gstack-doctor-components.sh
+  test('--for first-use and --for gstack-first-use map to --for review-voice and never exit 2 (unknown skill)', () => {
+    for (const alias of ['first-use', 'gstack-first-use']) {
+      const f = fixture();
+      const check = f.run(['--check', '--for', alias]);
+      expect(check.status, `${alias} check`).toBe(1);
+      expect(check.stderr).not.toContain('unknown skill');
+      expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for review-voice (fast-forwards) (REVISION_BELOW_MINIMUM)`);
+      const install = f.run(['--for', alias]);
+      expect(install.status, `${alias}: ${install.stdout}${install.stderr}`).toBe(0);
+      expect(f.calls()).toEqual([`installer --root ${f.root} --for review-voice lock=1 rev=5 min=1.0.1 from=1.0.0`]);
+      const doctorAccept = spawnSync('bash', ['-c', `. "${path.join(REPO, 'bin/gstack-doctor-components.sh')}" && gstack_doctor_skill_requires review-voice`], { encoding: 'utf8', timeout: 20_000 });
+      expect(doctorAccept.status, doctorAccept.stderr).toBe(0);
+    }
+  });
   test('the first line names the wrapper revision and path; bash -n passes for the bootstrapper and the full wrapper', () => {
     for (const file of [BOOT, path.join(REPO, 'bin/gstack-capy-session')]) {
       expect(fs.existsSync(file), file).toBe(true);
@@ -585,6 +603,33 @@ describe('capy skill: the session hands the installer GSTACK_CAPY_BEHIND', () =>
       expect(r.last).toBe(`gstack: ok 1.0.1 for=autoplan behind=1 to=1.0.2 fix=${f.root}/bin/gstack-upgrade`);
       expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     });
+
+    // Value: protects=an older cached install.sh wrapper invoking bin/gstack-capy-session directly with
+    //   --for first-use or --for gstack-first-use still treats it as the review-voice install profile and
+    //   never self-upgrades a shared checkout; fails_when=gstack-capy-session leaves SKILL unmapped;
+    //   seam=bin/gstack-capy-session argument parsing
+    test('direct gstack-capy-session with --for first-use or --for gstack-first-use skips self-upgrade like review-voice', () => {
+      for (const alias of ['first-use', 'gstack-first-use'] as const) {
+        const f = behindFixture();
+        f.git(['fetch', '-q', 'origin', 'main']);
+        const r = spawnSync('bash', [path.join(f.root, 'bin/gstack-capy-session'), '--root', f.root, '--for', alias], {
+          cwd: f.host.home,
+          encoding: 'utf8',
+          env: {
+            ...f.host.env,
+            GSTACK_CAPY_REMOTE_MIN: '1.0.1',
+            GSTACK_CAPY_REMOTE_VERSION: '1.0.2',
+            GSTACK_CAPY_WRAPPER_REV: '5',
+            GSTACK_CAPY_WRAPPER_PATH: BOOT,
+          },
+          timeout: 60_000,
+        });
+        expect(r.status, alias + ': ' + r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain('SELF_UPGRADE: skipped (' + blocked(f.root) + ')\n');
+        expect(r.stdout).not.toContain('SELF_UPGRADE: done');
+        expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+      }
+    }, 30_000);
   });
 
   // GST-396: gstack-upgrade now counts a fresh capy-server lease, but the session's own #3571 arm still decides first on Capy.
