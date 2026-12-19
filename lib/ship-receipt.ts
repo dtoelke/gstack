@@ -20,6 +20,10 @@ import { rerunMarker } from './run-evidence';
 import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { outsideVoiceProblem } from './outside-voice-record';
+import { receiptReviewProblem } from './review-eligibility';
+import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
+import { validateRunManifest, verifyReceiptManifestBinding, type RunManifest } from './run-manifest';
+import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 
 export const RECEIPT_FENCE = 'gstack-ship-receipt';
 
@@ -56,15 +60,15 @@ export function publicReceiptLeaks(receipt: unknown): string[] {
   return out;
 }
 
-const KEY_ORDER: Array<keyof ShipReceipt | 'docs'> = [
+const KEY_ORDER: Array<keyof ShipReceipt | 'docs' | 'run_manifest'> = [
   'schema_version', 'pr', 'head', 'version', 'base', 'gated_tree', 'predecessor', 'tree', 'gate_reuse', 'gate', 'ci', 'ci_carried', 'spend_usd', 'calls',
   'session_kind', 'artifacts_consumed', 'run', 'thread', 'policy', 'queue_mode', 'preregistration', 'history',
   'head_tree', 'product_patch_id', 'gstack_version', 'review_depth', 'pregate', 'requires_remote', 'issues', 'approval', 'docs', 'review_loop',
-  'cleared_by_trailer', 'cleared_by_review', 'ruled_notes', 'gate_dispositions', 'mechanical', 'review_targeted', 'outside_voice', 'design', 'review_exclude', 'review_exclude_fallback', 'docs_audit_read', 'carry', 'base_red', 'flaky_exception', 'no_stop',
+  'cleared_by_trailer', 'cleared_by_review', 'ruled_notes', 'gate_dispositions', 'mechanical', 'review_targeted', 'outside_voice', 'design', 'review_exclude', 'review_exclude_fallback', 'docs_audit_read', 'carry', 'base_red', 'flaky_exception', 'no_stop', 'run_manifest', 'tool_channel', 'lab_name', 'tool_sha',
 ];
 
 /** Keys in the fixed order so identifiers lead; undefined values are dropped. */
-export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown }): ShipReceipt {
+export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest }): ShipReceipt {
   const out: Record<string, unknown> = {};
   for (const key of KEY_ORDER) if ((input as Record<string, unknown>)[key] !== undefined) out[key] = (input as Record<string, unknown>)[key];
   for (const key of Object.keys(input)) if (!(key in out) && (input as any)[key] !== undefined) out[key] = (input as any)[key];
@@ -74,9 +78,20 @@ export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown }): 
 export function validateReceipt(receipt: unknown): ValidationError[] {
   const errors: ValidationError[] = [];
   checkSchema(receipt, ARTIFACT_SCHEMAS['ship-receipt'], '', errors, 'ship-receipt');
+  const issue = receipt && typeof receipt === 'object' ? receiptReviewProblem(receipt) : undefined;
+  if (issue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: issue });
   const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;
   const problem = voice === undefined || errors.some(e => e.path.includes('outside_voice')) ? undefined : outsideVoiceProblem(voice);
   if (problem) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.outside_voice', message: problem });
+  const manifest = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).run_manifest : undefined;
+  if (manifest !== undefined) {
+    for (const msg of validateRunManifest(manifest).errors) {
+      errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: msg });
+    }
+    for (const m of verifyReceiptManifestBinding(receipt as Record<string, unknown>)) {
+      errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: m.reason });
+    }
+  }
   return errors;
 }
 
@@ -99,13 +114,78 @@ function receiptSource(body: string): string {
   return LEGACY_TOP_RE.exec(body)?.[0] ?? notes;
 }
 
+const RUNS_OPEN_RE = /(?:^|\r?\n)```gstack-receipt-runs[ \t]*(?:\r?\n|$)/;
+const RUN_STATUSES = new Set(['started', 'voided']), RUN_MARKS = new Set(['stop', 'grant', 'abandoned', 'prior']);
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
+const nonEmptyRunId = (run: unknown): string | null => (typeof run === 'string' && run.trim() ? runId(run.trim()).trim() || null : null);
+const sameHead = (a: string, b: string) => {
+  const la = a.trim().toLowerCase(), lb = b.trim().toLowerCase();
+  return Boolean(la && lb) && (la === lb || (Math.min(la.length, lb.length) >= 7 && /^[0-9a-f]+$/.test(la) && /^[0-9a-f]+$/.test(lb) && (la.startsWith(lb) || lb.startsWith(la))));
+};
+
+function priorRunValidationErrors(source: string, parsed: unknown, receiptErrors: readonly ValidationError[]): ValidationError[] {
+  const unrecErrors: ValidationError[] = [], badErrors: ValidationError[] = [];
+  const bad = (msg: string) => badErrors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.runs', message: `RECEIPT_RUNS_MALFORMED: ${msg}` });
+  const pushUnrec = (u: unknown) => unrecErrors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: `REVIEW_UNRECORDED_BLOCKERS: earlier run has unrecorded=${u}` });
+  const p = isObj(parsed) ? parsed : undefined, parsedHead = typeof p?.head === 'string' ? p.head.trim() : '', parsedLab = isLabOriginatedRecord(p);
+  const carryFrom = isObj(p?.carry) && typeof p.carry.from === 'string' ? p.carry.from.trim() : '';
+  const curLoop = isObj(p?.review_loop) ? p.review_loop : undefined;
+  const hasCleanReview = receiptErrors.length === 0 && Boolean(parsedHead && curLoop)
+    && (curLoop!.unrecorded === undefined || curLoop!.unrecorded === 0) && curLoop!.review_complete !== false
+    && (posInt(curLoop!.passes) || posInt(curLoop!.fix_checks) || (Array.isArray(p?.cleared_by_trailer) && p.cleared_by_trailer.length > 0));
+  const runsRe = new RegExp(RUNS_RE.source, 'g');
+  const entries: Array<{ head: string; run: string | null; status?: string; mark?: string; unrecorded?: unknown; malformed: boolean; lab: boolean }> = [];
+  for (const match of source.matchAll(runsRe)) {
+    for (const line of match[1]!.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
+      let obj: unknown;
+      try { obj = JSON.parse(line); } catch (e: any) { bad(`gstack-receipt-runs line is not JSON: ${e.message}`); continue; }
+      if (!isObj(obj)) { bad('gstack-receipt-runs entry must be a JSON object'); continue; }
+      const head = typeof obj.head === 'string' ? obj.head.trim() : '';
+      const loop = obj.review_loop;
+      const unrecorded = isObj(loop) && loop.unrecorded !== undefined && loop.unrecorded !== 0 ? loop.unrecorded : undefined;
+      const problems = [
+        !head && 'entry is missing a non-empty head',
+        obj.run !== undefined && typeof obj.run !== 'string' && 'entry run must be a string',
+        obj.status !== undefined && (typeof obj.status !== 'string' || !RUN_STATUSES.has(obj.status)) && 'entry has invalid status',
+        obj.mark !== undefined && (typeof obj.mark !== 'string' || !RUN_MARKS.has(obj.mark)) && 'entry has invalid mark',
+        loop !== undefined && !isObj(loop) && 'entry review_loop must be an object',
+        unrecorded !== undefined && !posInt(unrecorded) && 'entry has invalid review_loop.unrecorded',
+      ].filter((m): m is string => Boolean(m));
+      for (const m of problems) bad(m);
+      entries.push({ head, run: nonEmptyRunId(obj.run), status: typeof obj.status === 'string' ? obj.status : undefined, mark: typeof obj.mark === 'string' ? obj.mark : undefined, unrecorded, malformed: problems.length > 0, lab: isLabOriginatedRecord(obj) });
+    }
+  }
+  if (RUNS_OPEN_RE.test(source.replace(runsRe, '\n'))) bad('unclosed gstack-receipt-runs block');
+  const grouped = new Map<string, typeof entries>();
+  for (const e of entries) {
+    if (!parsedLab && e.lab) continue;
+    if (!e.run) { if (e.unrecorded !== undefined) pushUnrec(e.unrecorded); continue; }
+    const k = `${e.lab ? 'lab' : 'stable'}:${e.run}`;
+    (grouped.get(k) ?? (grouped.set(k, []), grouped.get(k)!)).push(e);
+  }
+  const superseded = (h: string) => Boolean(h && parsedHead) && !sameHead(h, parsedHead) && (!carryFrom || !sameHead(h, carryFrom));
+  for (const group of grouped.values()) {
+    const withUnrec = group.filter(e => e.unrecorded !== undefined);
+    if (!withUnrec.length) continue;
+    const closed = group.some(e => !e.malformed && (e.status === 'voided' || e.mark === 'abandoned'));
+    const stops = group.filter(e => e.mark === 'stop');
+    const stoppedOld = hasCleanReview && stops.length > 0 && stops.every(e => !e.malformed && superseded(e.head)) && withUnrec.every(e => !e.malformed && superseded(e.head));
+    if (!closed && !stoppedOld) for (const e of withUnrec) pushUnrec(e.unrecorded);
+  }
+  return [...unrecErrors, ...badErrors];
+}
+
 /** The receipt block a PR body carries (receiptSource), parsed; `found: false` when absent. */
 export function extractReceipt(body: string): { found: boolean; receipt?: ShipReceipt; raw?: string; errors: ValidationError[] } {
-  const m = BLOCK_RE.exec(receiptSource(body));
+  const source = receiptSource(body);
+  const m = BLOCK_RE.exec(source);
   if (!m) return { found: false, errors: [] };
   try {
     const parsed = JSON.parse(m[1]!);
-    return { found: true, receipt: parsed, raw: m[1], errors: validateReceipt(parsed) };
+    const errors = validateReceipt(parsed);
+    errors.push(...priorRunValidationErrors(source, parsed, errors));
+    return { found: true, receipt: parsed, raw: m[1], errors };
   } catch (e: any) {
     return { found: true, raw: m[1], errors: [{ code: 'RECEIPT_INVALID', path: 'ship-receipt', message: `block is not JSON: ${e.message}` }] };
   }
@@ -132,16 +212,16 @@ export type ReceiptBinding =
  * landed reviewed only its own change, and the carry rewrites `base` once the
  * parent has landed (GST-2153).
  */
-export function bindReceipt(body: string, pr: string | undefined, accepted: readonly string[], opts: { conditional?: boolean; base?: string } = {}): ReceiptBinding {
+export function bindReceipt(body: string, pr: string | undefined, accepted: readonly string[], opts: { conditional?: boolean; base?: string; root?: string; env?: NodeJS.ProcessEnv } = {}): ReceiptBinding {
   const subject = pr === undefined ? "the receipt's" : `PR #${pr}'s`;
   const ex = extractReceipt(body);
   if (!ex.found) return { ok: false, code: 'QUEUE_RECEIPT_MISSING', message: `${subject} body carries no ship receipt`, line: 'SHIP_RECEIPT: none in the PR body' };
-  if (!ex.receipt || ex.errors.length) {
-    const why = ex.errors[0] ? oneLine(`${ex.errors[0].message} at ${ex.errors[0].path}`).slice(0, 200) : 'invalid';
-    return { ok: false, code: 'QUEUE_RECEIPT_MISSING', message: `${subject} ship receipt is invalid (${why})`, line: 'SHIP_RECEIPT: invalid in the PR body' };
-  }
+  if (!ex.receipt || ex.errors.length) return { ok: false, code: 'QUEUE_RECEIPT_MISSING', message: `${subject} ship receipt is invalid (${ex.errors[0] ? oneLine(`${ex.errors[0].message} at ${ex.errors[0].path}`).slice(0, 200) : 'invalid'})`, line: 'SHIP_RECEIPT: invalid in the PR body' };
   const r = ex.receipt;
   const line = receiptSummaryLine(r);
+  const legacyPatch = (root: string, baseName: string, baseRef: string, commit: string) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit);
+  const issue = opts.root && receiptReviewProblem(r, opts.root, opts.base, legacyPatch);
+  if (issue) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: issue, line };
   const head = accepted.find(h => h === r.head || (r.head.length >= 12 && h.startsWith(r.head)));
   if (!head) {
     const want = accepted.map(h => h.slice(0, 12)).join(' or ');
@@ -154,6 +234,7 @@ export function bindReceipt(body: string, pr: string | undefined, accepted: read
     return { ok: false, code: 'QUEUE_RECEIPT_BASE_MISMATCH', message: `${subject} ship receipt was reviewed against ${was}, not ${want}, so it covers only the change since ${was}; land the parent (${was}) first, merge ${want} into this branch and push, then gstack-ship-receipt carry --pr ${pr ?? '<n>'} --base ${want} moves the receipt to ${want}`, line };
   }
   if (recheckCarried(r)) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${subject} ship receipt reached ${oneLine(r.head.slice(0, 12))} through a scoped re-check (carry: ${oneLine(r.carry!.reason).slice(0, 160)}), which is advice only, so the product code it covered never got a full review; run /gstack-ship on that head for its full review (GST-2673, docs/review-policy.md#rounds-per-pull-request)`, line };
+  if (!isAuthoritativeForChannel(r, opts.env ?? process.env)) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${subject} ship receipt was written by an experimental lab session and does not authorize stable publishing; run /gstack-ship on stable`, line };
   if (r.base_red && !opts.conditional) return { ok: false, code: 'QUEUE_RECEIPT_CONDITIONAL', message: `${subject} ship receipt is paused on a red base (${oneLine(r.base_red.cases.join(', ')).slice(0, 160)} fail at ${oneLine(r.base_red.base.slice(0, 12))}); /gstack-ship --resume rewrites it once the base passes them`, line };
   return { ok: true, receipt: r, head, line };
 }
@@ -171,11 +252,18 @@ export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]
  * carries), `carry` for any other hop. status: a /ship run that
  * started and wrote no receipt yet (`started`, its counters so far) or ended on an infrastructure failure (`voided`).
  */
-export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned'; tree?: string; grant?: string; by?: string; reason?: string; at?: string };
+export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop' | 'tool_channel' | 'lab_name' | 'tool_sha'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior'; tree?: string; grant?: string; by?: string; reason?: string; explicit_human_stop?: true; at?: string; covered_runs?: string[] };
 /** The runs block keeps the newest RECEIPT_RUNS_KEPT run entries and every stop, grant or abandoned marker (lib/pr-review-history.ts), in order. */
 export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
   const keep = new Set(runs.filter(r => !r.mark).slice(-RECEIPT_RUNS_KEPT));
-  return runs.filter(r => r.mark || keep.has(r)).map(r => typeof r.run === 'string' && r.run !== runId(r.run) ? { ...r, run: runId(r.run) } : r);
+  return runs.filter(r => r.mark || keep.has(r)).map(r => {
+    const nextRun = typeof r.run === 'string' && r.run !== runId(r.run) ? runId(r.run) : r.run;
+    const nextCov = Array.isArray(r.covered_runs) ? r.covered_runs.map(c => (typeof c === 'string' ? runId(c) : '')).filter(Boolean) : undefined;
+    if (nextRun !== r.run || (nextCov && JSON.stringify(nextCov) !== JSON.stringify(r.covered_runs))) {
+      return { ...r, ...(nextRun !== undefined ? { run: nextRun } : {}), ...(nextCov ? { covered_runs: nextCov } : {}) };
+    }
+    return r;
+  });
 }
 export function receiptRuns(body: string): ReceiptRun[] {
   const m = RUNS_RE.exec(receiptSource(body));
@@ -184,14 +272,22 @@ export function receiptRuns(body: string): ReceiptRun[] {
 /** Whether any hop of the receipt's carry was a scoped re-check: gstack before GST-2673 let one carry a receipt across a product change, so the code it covered never got a full review, and no later carry or land takes that receipt (GST-2706). */
 export const recheckCarried = (r: ShipReceipt): boolean => !!r.carry?.reason.split(' + ').some(hop => hop.includes('scoped re-check by '));
 export function receiptRun(r: ShipReceipt): ReceiptRun {
-  const { head, version, gstack_version, run, review_loop } = r;
+  const { head, version, gstack_version, run, review_loop, tool_channel, lab_name, tool_sha } = r;
   const hop = r.carry ? r.carry.reason.split(' + ').pop()! : undefined;
   const carry_kind = hop === undefined ? undefined : hop.includes('scoped re-check by ') ? 'recheck' : 'carry';
-  return JSON.parse(JSON.stringify({ head, version, gstack_version, run, review_loop, depth: r.review_depth?.depth, carried_from: r.carry?.from, carry_kind }));
+  return JSON.parse(JSON.stringify({ head, version, gstack_version, run, review_loop, depth: r.review_depth?.depth, carried_from: r.carry?.from, carry_kind, tool_channel, lab_name, tool_sha }));
 }
 
 /** Every receipt and runs block with the blank lines after it. */
 const STRIP_RE = /```gstack-(?:ship-receipt|receipt-runs)[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/g;
+
+/** Whether a replacement receipt retries the same run at the same head (in-place update, not a new run). */
+function sameRunRetry(prior: ShipReceipt, receipt: ShipReceipt): boolean {
+  if (isLabOriginatedRecord(prior) !== isLabOriginatedRecord(receipt)) return false;
+  if (JSON.stringify(orderReceipt(prior)) === JSON.stringify(orderReceipt(receipt))) return true;
+  if (prior.head !== receipt.head || (prior.head_tree && receipt.head_tree && prior.head_tree !== receipt.head_tree)) return false;
+  return !prior.carry && !receipt.carry && prior.run !== undefined && receipt.run !== undefined && sameRun(prior.run, receipt.run);
+}
 
 /**
  * The receipt and its runs block go at the end of the body's Agent notes section, which is created when the body has
@@ -203,10 +299,13 @@ const STRIP_RE = /```gstack-(?:ship-receipt|receipt-runs)[ \t]*\r?\n[\s\S]*?\r?\
  * only the receipt would hide them from the readers that prefer the section (a carry on an open PR, GST-1825).
  */
 export function placeReceipt(body: string, receipt: ShipReceipt): string {
-  const ex = extractReceipt(body);
-  const prior = ex.receipt;
-  const runs = receiptRuns(body).filter(r => !r.status || !!receipt.carry || receipt.run === undefined || !sameRun(r.run, receipt.run));
-  if (prior && typeof prior.head === 'string' && JSON.stringify(prior) !== JSON.stringify(receipt)) runs.push(receiptRun(prior));
+  const ex = extractReceipt(body), prior = ex.receipt, receiptLab = isLabOriginatedRecord(receipt);
+  const runs = receiptRuns(body).filter(r => {
+    if (isLabOriginatedRecord(r) !== receiptLab) return true;
+    if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return false;
+    return !(!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run));
+  });
+  if (prior && typeof prior.head === 'string' && !sameRunRetry(prior, receipt)) runs.push(receiptRun(prior));
   const kept = keptRuns(runs);
   const block = renderReceiptBlock(receipt) + (kept.length ? '\n```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : '');
   if (ex.found && splitAgentNotes(body).notes === null) {
@@ -609,6 +708,16 @@ export function parseReviewLoop(value: unknown): ReviewLoopReceipt | undefined {
   const passes = n('passes'); const blocking = n('blocking_found'); const deferred = n('deferred');
   if (passes === undefined || blocking === undefined || deferred === undefined) return undefined;
   const out: ReviewLoopReceipt = { passes, blocking_found: blocking, deferred };
+  if (v.mode === 'legacy-unique-proof' || v.mode === 'strict') out.mode = v.mode;
+  if (v.mode === 'legacy-unique-proof' && v.proof && typeof v.proof === 'object' && !Array.isArray(v.proof)) {
+    const p = v.proof as Record<string, unknown>;
+    if (['run', 'head', 'tree', 'merge_base', 'since', 'pass', 'digest'].every(k => typeof p[k] === 'string')) {
+      out.proof = {
+        run: p.run as string, head: p.head as string, tree: p.tree as string,
+        merge_base: p.merge_base as string, since: p.since as string, pass: p.pass as string, digest: p.digest as string,
+      };
+    }
+  }
   if (n('noted') !== undefined) out.noted = n('noted');
   if (n('fixed') !== undefined) out.fixed = n('fixed');
   if (typeof v.scope === 'string') out.scope = v.scope.slice(0, 20);

@@ -24,7 +24,9 @@ import { profileOwner, ensureProjectProfile, runProfilesCommand } from './chromi
 // Zero side effects on import (documented invariant in token-registry.ts) —
 // safe to pull the shared pairing default into the CLI.
 import { DEFAULT_PAIR_SCOPES } from './token-registry';
+import { isIdempotentRetry } from './commands';
 import { chooseSession, extractSession, systemProcLookup } from './session-name';
+import { dispatchRunCodeRequest, exitCodeForRunCodeError, preflightRunCodeCli, validateRunCodeBrowseTab, writeStreamFlushed } from './run-code-cli';
 
 const config = resolveConfig();
 const IS_WINDOWS = process.platform === 'win32';
@@ -184,6 +186,7 @@ export function resolveServerLaunch(
 
 interface ServerState {
   pid: number;
+  instanceId?: string;
   port: number;
   token: string;
   startedAt: string;
@@ -268,6 +271,7 @@ async function fetchBusyActiveTab(port: number): Promise<number | null> {
 
 // ─── Process Management ─────────────────────────────────────────
 async function killServer(pid: number): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
   if (!isProcessAlive(pid)) return;
 
   if (IS_WINDOWS) {
@@ -298,6 +302,10 @@ async function killServer(pid: number): Promise<void> {
   // Force kill if still alive
   if (isProcessAlive(pid)) {
     safeKill(pid, 'SIGKILL');
+    const killDeadline = Date.now() + 1000;
+    while (Date.now() < killDeadline && isProcessAlive(pid)) {
+      await Bun.sleep(50);
+    }
   }
 }
 
@@ -358,6 +366,100 @@ function chromiumProfileDir(): string {
 function cleanChromiumProfileLocks(profileDir: string = chromiumProfileDir()): void {
   for (const lockFile of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
     safeUnlinkQuiet(path.join(profileDir, lockFile));
+  }
+}
+
+/** Check whether any Chromium Singleton lock entry exists in profileDir.
+ * Uses lstatSync so dangling SingletonLock symlinks (POSIX) are detected. */
+export function hasChromiumProfileLocks(profileDir: string = chromiumProfileDir()): boolean {
+  for (const lockFile of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    try {
+      fs.lstatSync(path.join(profileDir, lockFile));
+      return true;
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return true;
+    }
+  }
+  return false;
+}
+
+// Exceeds server.ts's bounded headed shutdown budget (25ms defer + 2s agent
+// stop + 2s session persist + 5s closeRaceMs + 1s Xvfb cleanup ≈ 10.025s).
+export const DISCONNECT_SHUTDOWN_TIMEOUT_MS = 11_000;
+const DISCONNECT_POLL_INTERVAL_MS = 50;
+
+export function isSameDaemonState(
+  current: { pid?: number; instanceId?: string } | null | undefined,
+  target: { pid: number; instanceId?: string },
+): boolean {
+  if (!current || current.pid !== target.pid) return false;
+  if ((target.instanceId || current.instanceId) && current.instanceId !== target.instanceId) {
+    return false;
+  }
+  return true;
+}
+
+export interface DisconnectWaitDeps {
+  isAlive?: (pid: number) => boolean;
+  readCurrentState?: () => { pid?: number; instanceId?: string } | null;
+  stateFileExists?: () => boolean;
+  hasProfileLocks?: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+}
+
+/** Wait (bounded poll) for a disconnecting daemon to finish deferred shutdown:
+ * process gone, state file removed (or replaced by a successor), and headed
+ * profile locks released. Returns true when teardown is complete before the
+ * deadline, false when the caller must fall back to force cleanup (#5422). */
+export async function waitForDisconnectShutdown(
+  target: { pid: number; instanceId?: string; mode?: string },
+  deps: DisconnectWaitDeps = {},
+): Promise<boolean> {
+  const isAlive = deps.isAlive ?? ((pid: number) => Number.isSafeInteger(pid) && pid > 0 && isProcessAlive(pid));
+  const stateFileExists = deps.stateFileExists ?? (() => fs.existsSync(config.stateFile));
+  const readCurrentState = deps.readCurrentState ?? (() => readState());
+  const hasProfileLocks = deps.hasProfileLocks ?? (() => (target.mode === 'headed' ? hasChromiumProfileLocks() : false));
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const now = deps.now ?? Date.now;
+  const timeoutMs = deps.timeoutMs ?? DISCONNECT_SHUTDOWN_TIMEOUT_MS;
+  const pollIntervalMs = Math.max(1, deps.pollIntervalMs ?? DISCONNECT_POLL_INTERVAL_MS);
+
+  const isClean = (): boolean => {
+    if (isAlive(target.pid)) return false;
+    if (stateFileExists()) {
+      const current = readCurrentState();
+      if (!current || isSameDaemonState(current, target)) return false;
+      // A successor daemon replaced the state file; do not wait on its locks.
+      return true;
+    }
+    if (target.mode === 'headed' && hasProfileLocks()) return false;
+    return true;
+  };
+
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    if (isClean()) return true;
+    const remaining = deadline - now();
+    if (remaining <= 0) return false;
+    await sleep(Math.min(pollIntervalMs, remaining));
+  }
+}
+
+async function cleanupRecordedXvfb(state: Pick<ServerState, 'xvfbPid' | 'xvfbStartTime' | 'xvfbDisplay'>): Promise<void> {
+  if (!state.xvfbPid || !state.xvfbStartTime) return;
+  try {
+    const { cleanupXvfb } = await import('./xvfb');
+    cleanupXvfb({
+      pid: state.xvfbPid,
+      startTime: state.xvfbStartTime,
+      display: state.xvfbDisplay || ':99',
+    });
+  } catch {
+    // Best effort — Linux-only module on a non-Linux disconnect may
+    // not load; cleanup is best-effort anyway.
   }
 }
 
@@ -1095,6 +1197,39 @@ export function isFetchTimeout(err: unknown): boolean {
   return name === 'AbortError' || name === 'TimeoutError';
 }
 
+export type CommandTransportErrorKind = 'connection-refused' | 'uncertain-delivery' | 'other';
+
+/**
+ * Classify a fetch error from POST /command by whether the request could have
+ * reached the daemon.
+ *
+ * - 'connection-refused': TCP connect refused (ECONNREFUSED / ConnectionRefused) —
+ *   the daemon never accepted the socket, so restart + replay is safe.
+ * - 'uncertain-delivery': ECONNRESET, ConnectionClosed, EPIPE, or unclassified
+ *   `fetch failed` — the daemon may already have executed the command before the
+ *   reply was lost, so only strictly allowlisted idempotent reads may replay.
+ */
+export function classifyCommandTransportError(err: unknown): CommandTransportErrorKind {
+  const e = err as { code?: unknown; cause?: { code?: unknown }; message?: unknown } | null;
+  const code = typeof e?.code === 'string'
+    ? e.code
+    : (typeof e?.cause?.code === 'string' ? e.cause.code : '');
+  const message = typeof e?.message === 'string' ? e.message : '';
+  if (code === 'ECONNREFUSED' || code === 'ConnectionRefused') {
+    return 'connection-refused';
+  }
+  if (
+    code === 'ECONNRESET' ||
+    code === 'ConnectionClosed' ||
+    code === 'EPIPE' ||
+    code === 'UND_ERR_SOCKET' ||
+    message.includes('fetch failed')
+  ) {
+    return 'uncertain-delivery';
+  }
+  return 'other';
+}
+
 /**
  * What to print when a command's reply did not arrive within `timeoutMs`.
  * #1781: a timeout on a heavy page usually means busy, not dead, so a live
@@ -1138,6 +1273,30 @@ export async function sendCommand(state: ServerState, command: string, args: str
   const hasTab = tabId !== undefined && !isNaN(tabId);
   const { session, auto } = chooseSession({ hasTab, flag: sessionFlag.session, env: process.env, parentPid: process.ppid, lookup: systemProcLookup() });
   const body = JSON.stringify({ command, args: sessionFlag.args, ...(hasTab ? { tabId } : {}), ...(session ? { session, ...(auto ? { sessionAuto: true } : {}) } : {}) });
+
+  // Dedicated strict non-replay path for run-code: exits BEFORE all generic
+  // 401 re-dispatch, decideDaemonRestart, and resend logic.
+  if (command === 'run-code') {
+    if (extracted.tabId === undefined) {
+      const envTabCheck = validateRunCodeBrowseTab(envTab, sessionFlag.args.includes('--json'));
+      if (!envTabCheck.ok) {
+        await writeStreamFlushed(process.stderr, envTabCheck.stderrText + '\n');
+        process.exit(envTabCheck.exitCode);
+      }
+    }
+    const outcome = await dispatchRunCodeRequest({
+      port: state.port,
+      token: state.token,
+      body,
+      args: sessionFlag.args,
+      tabId: hasTab ? tabId : undefined,
+    });
+    if (outcome.stdout) await writeStreamFlushed(process.stdout, outcome.stdout);
+    if (outcome.stderr) await writeStreamFlushed(process.stderr, outcome.stderr);
+    if (outcome.exitCode !== 0) process.exit(outcome.exitCode);
+    return;
+  }
+
   const timeoutMs = command === 'cookie-import-browser' ? 90_000 : 30_000;
 
   try {
@@ -1169,18 +1328,20 @@ export async function sendCommand(state: ServerState, command: string, args: str
       if (!text.endsWith('\n')) process.stdout.write('\n');
     } else {
       // Try to parse as JSON error
+      let errCode: string | undefined;
       try {
         const err = JSON.parse(text);
+        errCode = err?.code;
         console.error(err.error || text);
         if (err.hint) console.error(err.hint);
       } catch {
         console.error(text);
       }
-      process.exit(1);
+      process.exit(exitCodeForRunCodeError(errCode));
     }
   } catch (err: any) {
-    if (command === 'cookie-import-browser' && (isFetchTimeout(err)
-      || ['ECONNREFUSED', 'ECONNRESET'].includes(err.code) || err.message?.includes('fetch failed'))) {
+    const transportError = classifyCommandTransportError(err);
+    if (command === 'cookie-import-browser' && (isFetchTimeout(err) || transportError !== 'other')) {
       throw new Error('Cookie import response was lost or timed out. It may have partially completed; inspect the destination before retrying manually. The command was not replayed.');
     }
     if (isFetchTimeout(err)) {
@@ -1190,7 +1351,7 @@ export async function sendCommand(state: ServerState, command: string, args: str
       process.exit(1);
     }
     // Connection error — server may have crashed, OR may just be busy.
-    if (err.code === 'ECONNREFUSED' || err.code === 'ECONNRESET' || err.message?.includes('fetch failed')) {
+    if (transportError !== 'other') {
       const oldState = readState();
       // #1781/#2219 busy-vs-dead: a single-threaded daemon under beacon/
       // extension load (or with a timed-out navigation still churning) can
@@ -1205,12 +1366,12 @@ export async function sendCommand(state: ServerState, command: string, args: str
         healthyAfterProbe,
         forceRestart: Boolean(_globalFlags?.forceRestart),
       });
-      if (action === 'retry-command') {
-        if (retries >= 1) throw new Error('[browse] Server unresponsive after retry — aborting');
-        console.error('[browse] Server was briefly unresponsive (busy); retrying command...');
-        return sendCommand(oldState!, command, args, retries + 1);
-      }
+      const canReplay = transportError === 'connection-refused' || isIdempotentRetry(command, sessionFlag.args);
+
       if (action === 'report-busy') {
+        if (!canReplay) {
+          console.error(`[browse] Connection lost after sending '${command}' — outcome unknown; the command may already have run. Inspect page state before retrying (not replayed).`);
+        }
         reportDaemonBusyAndExit(oldState!.pid);
       }
       // #2254: `stop` against a daemon that died mid-flight is SUCCESS — the
@@ -1221,7 +1382,19 @@ export async function sendCommand(state: ServerState, command: string, args: str
         console.log('Daemon already stopped (cleaned stale state).');
         process.exit(0);
       }
-      // 'restart-dead' or explicit 'force-restart' → restart.
+      // Guard EVERY replay after uncertain delivery (ECONNRESET / unclassified
+      // fetch failed) before retry, restart, or resend — even under --force-restart.
+      if (!canReplay) {
+        throw new Error(
+          `Connection lost after sending '${command}' — outcome unknown; the command may already have run. Inspect page state before retrying (not replayed).`,
+        );
+      }
+      if (action === 'retry-command') {
+        if (retries >= 1) throw new Error('[browse] Server unresponsive after retry — aborting');
+        console.error('[browse] Server was briefly unresponsive (busy); retrying command...');
+        return sendCommand(oldState!, command, args, retries + 1);
+      }
+      // 'restart-dead' or explicit 'force-restart' → restart and replay.
       if (retries >= 1) throw new Error('[browse] Server crashed twice in a row — aborting');
       if (action === 'force-restart') {
         console.error('[browse] --force-restart: killing live daemon and restarting (tabs/cookies/logins will be lost)...');
@@ -1932,6 +2105,7 @@ Snapshot:       snapshot [-i] [-c] [-d N] [-s sel] [-D] [-a] [-o path] [-C]
                 -C/--cursor-interactive: find non-ARIA clickable elements
 Compare:        diff <url1> <url2>
 Multi-step:     chain (reads JSON from stdin)
+                run-code [--timeout <ms>] [--out <dir>] [--json] [--file <path> | - | <js>]
 Tabs:           tabs | tab <id> | newtab [url] | closetab [id]
                 --session <name> | BROWSE_SESSION=<name>: this caller's own tab
                 (agents get one per agent process, not on Windows;
@@ -2162,6 +2336,7 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
     // jump straight to force-cleanup, which kills the daemon process and
     // lets process.on('exit') in server.ts close the bridge + Xvfb.
     if (existingState.mode === 'headed') {
+      let acked = false;
       try {
         const resp = await fetch(`http://127.0.0.1:${existingState.port}/command`, {
           method: 'POST',
@@ -2173,25 +2348,27 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
           signal: AbortSignal.timeout(3000),
         });
         if (resp.ok) {
-          console.log('Disconnected from real browser.');
-          process.exit(0);
+          const ack = await resp.text();
+          acked = !ack.includes('Not in headed mode');
         }
       } catch {
         // Server not responding — fall through to force cleanup
       }
-    }
-    // Force kill + cleanup
-    if (isProcessAlive(existingState.pid)) {
-      safeKill(existingState.pid, 'SIGTERM');
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      if (isProcessAlive(existingState.pid)) {
-        safeKill(existingState.pid, 'SIGKILL');
+      if (acked && await waitForDisconnectShutdown(existingState)) {
+        await reapRecordedChromium(existingState);
+        await cleanupRecordedXvfb(existingState);
+        console.log('Disconnected from real browser.');
+        process.exit(0);
       }
     }
+    // Force kill + cleanup
+    await killServer(existingState.pid);
+    const currentBeforeCleanup = readState();
+    const stateReplacedBySuccessor = currentBeforeCleanup !== null && !isSameDaemonState(currentBeforeCleanup, existingState);
     // #1781: killing the daemon can orphan its Chromium child tree, which keeps
     // holding the SingletonLock and makes the next `connect` fail to launch.
     // Reap the orphan via the lock, then clear the lock files + state.
-    if (existingState.mode === 'headed') {
+    if (existingState.mode === 'headed' && !stateReplacedBySuccessor) {
       await killOrphanChromium();
       cleanChromiumProfileLocks();
     }
@@ -2199,20 +2376,11 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
     // Xvfb orphan cleanup: if the recorded PID still matches our Xvfb (by
     // cmdline AND start-time), kill it. PID-only would risk killing a
     // recycled PID belonging to an unrelated process.
-    if (existingState.xvfbPid && existingState.xvfbStartTime) {
-      try {
-        const { cleanupXvfb } = await import('./xvfb');
-        cleanupXvfb({
-          pid: existingState.xvfbPid,
-          startTime: existingState.xvfbStartTime,
-          display: existingState.xvfbDisplay || ':99',
-        });
-      } catch {
-        // Best effort — Linux-only module on a non-Linux disconnect may
-        // not load; cleanup is best-effort anyway.
-      }
+    await cleanupRecordedXvfb(existingState);
+    const currentAfterCleanup = readState();
+    if (!currentAfterCleanup || isSameDaemonState(currentAfterCleanup, existingState)) {
+      safeUnlinkQuiet(config.stateFile);
     }
-    safeUnlinkQuiet(config.stateFile);
     console.log('Disconnected (server was unresponsive — force cleaned).');
     process.exit(0);
   }
@@ -2270,6 +2438,17 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
   // list, so never boot one to serve these.
   if (command === 'tunnel') {
     await handleTunnel(commandArgs); // always exits
+  }
+
+  // Special case: run-code preflight runs BEFORE ensureServer() so usage errors,
+  // bare calls (no implicit stdin read), Windows, and missing --file exit 2 cleanly.
+  if (command === 'run-code') {
+    const pre = preflightRunCodeCli(commandArgs);
+    if (!pre.ok) {
+      await writeStreamFlushed(process.stderr, pre.stderrText + '\n');
+      process.exit(pre.exitCode);
+    }
+    commandArgs.splice(0, commandArgs.length, ...pre.rewrittenArgs);
   }
 
   // Special case: chain reads from stdin. Synchronously: on Windows an awaited

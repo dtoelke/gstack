@@ -54,6 +54,8 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
   { file: 'test/port-hardening.test.ts', reason: 'its fixtures need POSIX symlinks, O_NOFOLLOW hard-link checks, raw non-UTF-8 path bytes and newline filenames, none of which windows-latest NTFS checkouts can create; the hardened paths are exercised end to end on Linux and macOS' },
   { file: 'test/port-parity-gaps.test.ts', reason: 'the plan --verify loop applies LF file-part patches with git apply --index inside a private worktree, which is unproven under windows-latest core.autocrlf; the parity, gaps and verify paths are exercised end to end on Linux and macOS' },
   { file: 'test/port-verification-hardening.test.ts', reason: 'exercises plan --verify private worktree patch application and POSIX bun --config=/dev/null / linker diagnostic fixtures; the full adversarial suite runs on Linux and macOS' },
+  { file: 'test/port-cut-and-revert-guard.test.ts', reason: 'exercises POSIX symlinks (file-to-symlink type-change guard), executable 0o755 mode preservation across 3-way merge-tree cuts, and LF file_parts worktree materialization; the full cut and content-guard suite runs on Linux and macOS' },
+  { file: 'test/merge-queue.test.ts', reason: 'isolates GitHub and local train-note reads using extensionless POSIX gh and git shims; native Windows resolves gh.exe instead' },
   { file: 'test/ship-queue-land-direct.test.ts', reason: 'the same extensionless node gh shim as test/ship-queue-land.test.ts; windows-latest launches the runner\'s gh.exe instead (no GH_TOKEN), so every land case fails (windows-scoped-shard, run 41720760327); land is a controller command run on Linux and macOS' },
   { file: 'test/ship-queue-land.test.ts', reason: 'its gh shim is an extensionless #!/usr/bin/env node script on a colon-joined PATH, which windows-latest cannot launch, so land reaches the real gh (no GH_TOKEN) and every case fails (windows-free-shard 6, run 40824965988); land is a controller command run on Linux and macOS' },
   // Like test/paid-rerun.test.ts (excluded by pattern), it replays a gate capture through the paid lane's --report and --rerun-plan CLI.
@@ -69,6 +71,7 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
   // on launching: the fixture's test lanes are Linux workflow jobs, which a Windows host records as
   // requires-remote obligations instead of running.
   { file: 'test/pregate-guards.test.ts', reason: 'expects the Linux-host lanes verdict and POSIX-spelled Bun paths ($HOME/.bun/bin, /gone/bun) and the POSIX fixture runner\'s runs.log; gstack-pregate itself launches through lib/script-invocation.ts' },
+  { file: 'test/pregate-guard-tree-reuse.test.ts', reason: 'spawns bin/gstack-pregate through test/helpers/pregate-fixture.ts runBin with POSIX PATH shims to test Node runtime invalidation and guard reuse, like test/pregate-guards.test.ts' },
   { file: 'test/pregate-remote.test.ts', reason: 'expects the Linux-host lanes verdict: on Windows the fixture\'s Linux lane is a requires-remote obligation, so the small-machine and --remote cases see no local tier; gstack-pregate itself launches through lib/script-invocation.ts' },
   { file: 'test/pregate-regate.test.ts', reason: 'its REGATE and MIGRATION_COLLISION verdicts differ on windows-latest, not diagnosed in fix wave PR 5; gstack-pregate regate itself launches through lib/script-invocation.ts' },
   { file: 'test/pregate-invalidation.test.ts', reason: 'expects the Linux-host lanes verdict (the windows lane as the requires-remote obligation); on Windows the Linux lane is the obligation instead; gstack-pregate itself launches through lib/script-invocation.ts' },
@@ -194,6 +197,14 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'census walk throws at module load on Windows (skill-census.ts:63) — the skills-tree symlink layout needs Developer Mode that CI runners lack',
   },
   {
+    file: 'browse/test/run-code-cdp-proxy.test.ts',
+    reason: '$B run-code worker execution over scoped CDP is unsupported on Windows in v1 (RUN_CODE_WINDOWS_UNSUPPORTED); browse/test/run-code-cli.test.ts verifies the win32 refusal and CLI/transport contracts on Windows',
+  },
+  {
+    file: 'browse/test/run-code.test.ts',
+    reason: '$B run-code worker execution is unsupported on Windows in v1 (RUN_CODE_WINDOWS_UNSUPPORTED); browse/test/run-code-cli.test.ts covers the win32 refusal and CLI/transport contracts on Windows while macOS + Linux cover full headless run-code',
+  },
+  {
     file: 'browse/test/browser-manager-unit.test.ts',
     reason: 'wedges the shard to its wall deadline on windows-latest (in-flight at kill); needs a Windows repro to diagnose — macOS + Linux lanes cover the file',
   },
@@ -270,6 +281,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
   {
     file: 'test/setup-codex-scope-runtime-links.test.ts',
     reason: 'every case runs the real ./setup under describe.skipIf(win32); its bin/ spawns live in test/helpers/install-fixture.ts and test/helpers/setup-codex-scope-cyclic.ts, so the source scan misses them',
+  },
+  {
+    file: 'test/lab-isolation-provenance.test.ts',
+    reason: 'setup isolation cases run real ./setup under describe.skipIf(win32) through test/helpers/install-fixture.ts, whose POSIX bash/bin spawns are hidden from the static source scan',
   },
   // C-stamp (ship policy, restamp, tree receipt, evidence bundle, ship receipt):
   // every case spawns bin/ shebang scripts and a #!/bin/sh `gh` shim through
@@ -530,8 +545,52 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'split from test/review-pass.test.ts, which Windows never ran (its POSIX mode-bit check): runs bin/gstack-review-dispatch (a shebang) and bash git fixtures through test/helpers/review-pass-harness.ts',
   },
   {
+    file: 'test/review-log-pass-scoped-ledger-ids.test.ts',
+    reason: 'drives bin/gstack-review-log, gstack-review-read, gstack-review-scope, gstack-approvals and gstack-ship-receipt (shebangs) through test/helpers/ship-bin-fixture.ts like test/ship-receipt-carry-absorbed.test.ts; windows-latest fails every case at the first bin spawn',
+  },
+  {
+    file: 'test/review-eligibility.test.ts',
+    reason: 'drives bin/gstack-review-log, gstack-review-dispatch, gstack-review-scope, gstack-ship-release and gstack-ship-receipt (shebangs) through test/helpers/restamp-fixture.ts and skips on win32',
+  },
+  {
+    file: 'test/review-exact-head-clearing.test.ts',
+    reason: 'drives bin/gstack-review-log, gstack-review-dispatch, gstack-review-scope, and gstack-ship-receipt (shebangs) through test/helpers/review-exact-head-fixture.ts and skips on win32; pure library checks run cross-platform in test/review-exact-head-clearing-unit.test.ts',
+  },
+  {
+    file: 'test/review-exact-head-clearing-controls.test.ts',
+    reason: 'split from test/review-exact-head-clearing.test.ts: drives bin/gstack-review-log, gstack-review-dispatch, and gstack-review-scope (shebangs) through test/helpers/review-exact-head-fixture.ts and skips on win32',
+  },
+  {
     file: 'test/review-pass-write-tool.test.ts',
     reason: 'runs bin/gstack-review-dispatch (a shebang) and bash git fixtures through test/helpers/review-pass-harness.ts, like the other review-pass files',
+  },
+  {
+    file: 'test/branch-review-rounds.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-ship-preflight, gstack-ship-receipt, gstack-review-scope, and gstack-review-log (shebangs) and bash git fixtures through test/helpers/review-pass-harness.ts, like the other review-pass files',
+  },
+  {
+    file: 'test/branch-review-round-history.test.ts',
+    reason: 'split from test/branch-review-rounds.test.ts: runs bin/gstack-review-dispatch, gstack-review-plan, gstack-ship-preflight, gstack-ship-receipt, and gstack-review-log (shebangs) with POSIX gh shims, like the other review-pass files',
+  },
+  {
+    file: 'test/branch-review-ruled-edits-cap.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
+    file: 'test/branch-review-ruled-readonly-guards.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
+    file: 'test/review-convergence-live.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, and gstack-config (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
+    file: 'test/review-cross-branch-continuity.test.ts',
+    reason: 'runs bin/gstack-review-continuity, gstack-review-dispatch, gstack-review-plan, and gstack-review-log (shebangs) with POSIX symlinks under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
+    file: 'test/ship-hold-integrity-and-stale-refusals.test.ts',
+    reason: 'runs bin/gstack-approvals, gstack-ship-receipt, gstack-review-plan, gstack-review-dispatch, and gstack-review-log (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
   {
     file: 'browse/test/address-guard.test.ts',
@@ -624,6 +683,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'invokes Bun directly; verifies Windows job containment at the standalone CLI boundary',
   },
   {
+    file: 'test/review-convergence.test.ts',
+    reason: 'runs the pure 30-vector convergence parity suite, 10 behavioral scenarios, and platform-neutral shadow telemetry tests on Windows while gating POSIX bin/gstack-review-dispatch shebang CLI and symlink checks behind skipIf(win32)',
+  },
+  {
     file: 'test/claude-code-runner.test.ts',
     // The bin/ path is launched through process.execPath (Bun), never as a shebang; keep taskkill supervision in the Windows lane.
     reason: 'invokes the runner via Bun argv; fake CLI and timeout descendant assertions cover native Windows taskkill',
@@ -704,6 +767,14 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
   {
     file: 'test/codex-windows-hook-launch.test.ts',
     reason: 'runs bin/gstack-settings-hook and setup Codex hook launcher through lib/script-invocation.ts (runBashSync) and executes generated commandWindows in native Windows PowerShell',
+  },
+  {
+    file: 'test/codex-persistent.test.ts',
+    reason: 'invokes bin/gstack-codex-persistent-check.ts and bin/gstack-config through lib/script-invocation.ts (runScriptSync) with os.tmpdir state only and guards POSIX symlink/mode assertions on win32',
+  },
+  {
+    file: 'test/plain-title-workflow-safety.test.ts',
+    reason: 'bin/ hit reads bin/gstack-plain-title as source for Bun.build and invokes it through process.execPath (Bun), never spawning a shebang directly on Windows',
   },
 ];
 

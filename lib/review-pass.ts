@@ -3,8 +3,8 @@
  *
  * gstack-review-dispatch pass turns gstack-review-plan's dispatches into a manifest: stage `first`
  * (audit readers that may write tests, so they settle before any reviewer reads the tree), stage
- * `specialists` (the specialists, plus the other audit readers), stage `red-team` and stage
- * `voices` (Step 11). Each reviewer keeps its plan entry (role, effort, exclusions) and is rendered
+ * `specialists` (the specialists, the targeted security reader on Pass 1/Pass 2, plus the other audit readers), stage `red-team` and stage
+ * `voices` (Step 11 and targeted-only passes). Each reviewer keeps its plan entry (role, effort, exclusions) and is rendered
  * once, when its inputs exist, by lib/review-brief.ts; the Red Team's findings file is the
  * specialists' merged.jsonl lines, byte for byte. Briefs travel to the dispatch program in bounded
  * indexed chunks, so no tool output line carries a whole brief. Every reader's dispatch intent is
@@ -18,11 +18,12 @@ import { AgentModelError, resolveAgentModel } from './agent-model';
 import { newestModel } from './model-families';
 import { BriefError, briefFile, checkoutRoot, checkoutTree, promptHash, renderBrief, sliceDiff, sliceNote, withWorkspace, type BriefRole, type SectionTexts, type Slots } from './review-brief';
 import { REVIEW_DIFF_MAX_BYTES, disclosureDigest } from './review-exclude';
-import { appendEvent, readerKey } from './review-ledger';
+import { appendEvent, canonicalPath, readerKey } from './review-ledger';
 import { policySelection, selectFor } from './review-selection';
-import { SPECIALISTS, diffCommand, type Dispatch } from './review-depth';
+import { SPECIALISTS, diffCommand, type BriefProfile, type Dispatch } from './review-depth';
 import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedRead } from './review-targeted';
 import type { FetchHit } from './review-fetch';
+import { citationInstructions, recheckCitation, type CitationProof } from './review-citation';
 import type { EffectiveReaders } from './ship-policy-readers';
 import type { StageSweep } from './review-sweep';
 import { sliceGit, type Slice } from './review-slices';
@@ -35,6 +36,7 @@ export interface PassModel { model_id: string; reasoning_mode?: string }
 export interface PassReader {
   reader: string; stage: Stage; title: string; state: ReaderState;
   role?: BriefRole; name?: string; effort?: string; exclude?: string; checklists?: string[];
+  brief_profile?: BriefProfile;
   /** The targeted reader: the plan's TARGETED classes and the merge base it reads on every pass. */
   classes?: string[]; diff_base?: string;
   /** An audit reader: its prompt is a file the parent wrote from its section; its output is returned, never collected. */
@@ -52,8 +54,12 @@ export interface PassReader {
   fetch_audit?: { policy_digest: string; events: number; events_sha256: string; hits: FetchHit[]; verdict: 'clean' | 'violation'; enforced: boolean };
   /** A stage rerun after a fetch violation (lib/review-sweep.ts): attempt 2 of the slot, and the reader it replaced points at it. */
   attempt?: number; superseded_by?: string;
-  /** An outside voice retried after a cyber_policy refusal (R95, planCyberRetry): the reader it retries, and whether it gets the read-only brief. */
+  /** Number of single-stage resume attempts recorded for this reader on the current tree (bounded by STAGE_RESUME_MAX_ATTEMPTS). */
+  resume_attempts?: number;
+  /** An outside voice retried after a cyber_policy refusal (planCyberRetry): the reader it retries, and whether it gets the read-only brief. */
   retry_of?: string; read_only?: true;
+  /** True when REVIEW_CLASS is docs with runtime_lines=0 and no security risk: outside-voice uses the hash-locked docs-verification prompt. */
+  docs_only?: true;
   /** Set when the stage's sweep found a fetch: the reply's new home under <out>/quarantine/; it is never merged, judged or returned. */
   quarantined?: { file: string; at: string };
   path?: string; output?: string; error?: string; state_at?: string;
@@ -61,6 +67,7 @@ export interface PassReader {
   slice?: Slice;
 }
 export interface Manifest {
+  citation?: CitationProof;
   version: 1; pass: string; out: string; ledger: string; merged: string; base: string; diff_base: string;
   stack: string; test_fw: string; learnings: string | null; checklist_root: string;
   next: string; plan_lines: string[]; readers: PassReader[]; before?: { tokens: number; credits: number };
@@ -77,6 +84,18 @@ export interface Manifest {
   fetch_policy?: EffectiveReaders;
   /** Each stage's fetch sweep (gstack-review-dispatch sweep): the start inventory, then the end verdict. */
   sweeps?: Partial<Record<Stage, StageSweep>>;
+  /** Branch round-cap tracking metadata (lib/branch-review-rounds.ts). */
+  round_id?: string;
+  bound_head?: string;
+  bound_tree?: string;
+  /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
+  read_only?: true;
+  /** Convergence continuation metadata when admitted past the default 2-round cap. */
+  convergence_mode?: true;
+  convergence_round?: number;
+  convergence_r4_approval?: string;
+  /** True once a zero-reader cancelled pass is retired from the branch round ledger so it cannot be revived without a round. */
+  retired_zero_readers?: true;
 }
 export interface FixCheckFiles { fix_list: string; hunks: string; tests: string; callers?: string }
 export interface Extra { name: string; prompt_file: string; first?: boolean; model?: PassModel }
@@ -132,20 +151,36 @@ export function detectTestFw(root: string): string {
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const safe = (reader: string) => reader.replace(/[^a-zA-Z0-9._-]/g, '_');
-const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'voices' };
+const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'specialists' };
+
+const PASS_RESERVED_FILES = new Set(['pass-manifest.json', 'merged.jsonl', 'judged.jsonl', 'voice-models.json', 'extras.json']);
+
+/** Every pass keeps its ledger inside --out beside merged.jsonl so verify never sees split merged files across directories. */
+export function assertPassLedgerDir(out: string, ledger: string): void {
+  const outDir = canonicalPath(out);
+  const ledgerPath = canonicalPath(ledger);
+  if (ledgerPath === outDir || path.dirname(ledgerPath) !== outDir) {
+    throw new BriefError(`--ledger ${ledger} is outside --out ${out}; each pass keeps its ledger and merged.jsonl in --out so verify never sees split merged files (omit --ledger to use ${path.join(path.resolve(out), 'review-ledger.jsonl')})`);
+  }
+  const base = path.basename(ledgerPath);
+  if (PASS_RESERVED_FILES.has(base)) {
+    throw new BriefError(`--ledger ${ledger} collides with pass-owned file ${base} inside --out ${out}; omit --ledger to use review-ledger.jsonl`);
+  }
+}
 
 /** The manifest for one pass from the plan's dispatches. A fix-check reader needs decision 3.5's files. `voices` keeps only Step 11's readers. */
 export function buildManifest(o: {
   pass: string; out: string; ledger: string; base: string; diffBase: string; root: string; checklistRoot: string;
   dispatches: Array<Dispatch & { excerpt?: string[] }>; next: string; planLines: string[]; learnings?: string | null; extras?: Extra[];
-  targetedClasses?: readonly string[]; mergeBase?: string; rangeBase?: string; voiceBase?: string; fixCheck?: FixCheckFiles; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean;
+  targetedClasses?: readonly string[]; mergeBase?: string; rangeBase?: string; voiceBase?: string; fixCheck?: FixCheckFiles; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean; outsideDocsOnly?: boolean;
 }): Manifest {
+  assertPassLedgerDir(o.out, o.ledger);
   if (o.voices && o.extras?.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${o.extras.map(e => e.name).join(', ')}`);
   const readers: PassReader[] = [];
   const selection = policySelection(o.reviewExclude, o.readers);
   for (const planned of o.dispatches) {
     const d = planned.role === 'fix-check' ? planned : selectFor(planned, selection);
-    const stage = STAGE_OF[d.role];
+    const stage = d.role === 'targeted' && (o.next === 'targeted' || o.next === 'voices') ? 'voices' : STAGE_OF[d.role];
     if (!stage) throw new BriefError(`a pass dispatches no ${d.role} reader`);
     if (o.voices && stage !== 'voices') continue;
     if (d.role === 'fix-check' && !o.fixCheck) throw new BriefError('the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests (decision 3.5\'s files; --callers optional)');
@@ -157,11 +192,13 @@ export function buildManifest(o: {
     const excerpt = (d.excerpt ?? []).filter(s => d.keep?.includes(s));
     const keep = (d.keep ?? []).filter(s => !excerpt.includes(s));
     readers.push({ reader, stage, title: `ship ${o.pass} ${reader}`, state: 'planned', role, name, effort: d.effort, exclude, checklists: d.checklists,
+      ...(d.brief_profile ? { brief_profile: d.brief_profile } : {}),
       ...(policy.length ? { policy_exclude: policy.map(shellQuote).join(' ') } : {}), ...(keep.length ? { keep } : {}), ...(excerpt.length ? { excerpt } : {}),
       ...((role === 'adversarial-native' || role === 'outside-voice') && o.voiceBase ? { diff_base: o.voiceBase } : {}),
       ...(role === 'targeted' ? { classes: [...(o.targetedClasses ?? [])], diff_base: o.mergeBase ?? o.diffBase } : {}),
       ...(role === 'adversarial-native' && d.classes?.length ? { classes: [...d.classes], diff_base: o.mergeBase ?? o.diffBase } : {}),
       ...(d.model === 'cross-family' ? { cross_family: true } : d.model && d.model !== 'lane' ? { model: { model_id: d.model } } : {}),
+      ...(role === 'outside-voice' && o.outsideDocsOnly ? { docs_only: true as const } : {}),
       ...(role === 'red-team' && o.rangeBase ? { diff_base: o.rangeBase } : {}) });
   }
   for (const e of o.extras ?? []) {
@@ -212,11 +249,17 @@ export function resolveLegacyChecklistPath(file: string): string {
 }
 
 /** The file a plan's checklist name reads: the design specialist's is the generated review/design-checklist.md (#4410), every other one review/specialists/<name>.md. */
-export function checklistFile(root: string, name: string): string {
-  if (name !== 'red-team' && name !== 'cross-cutting' && !(SPECIALISTS as readonly string[]).includes(name)) {
-    throw new BriefError(`checklist not found: ${name} is none of ${SPECIALISTS.join(', ')}, cross-cutting, red-team`);
+export function checklistFile(root: string, name: string, opts?: { lightReliability?: boolean }): string {
+  const light = opts?.lightReliability === true;
+  if (light && (name === 'security' || name === 'red-team' || name === 'cross-cutting')) {
+    throw new BriefError(`checklist ${name} is forbidden under light-reliability brief profile`);
+  }
+  if (name !== 'red-team' && name !== 'cross-cutting' && name !== 'reliability' && name !== 'testing-reliability' && !(SPECIALISTS as readonly string[]).includes(name)) {
+    throw new BriefError(`checklist not found: ${name} is none of ${SPECIALISTS.join(', ')}, cross-cutting, red-team, reliability, testing-reliability`);
   }
   if (name === 'design') return path.join(root, 'review/design-checklist.md');
+  if (name === 'reliability') return path.join(root, 'review/specialists/reliability.md');
+  if (name === 'testing-reliability' || (light && name === 'testing')) return path.join(root, 'review/specialists/testing-reliability.md');
   if (name === 'red-team' || name === 'cross-cutting') {
     const neutral = path.join(root, 'review/specialists/cross-cutting.md');
     if (fs.existsSync(neutral)) return neutral;
@@ -226,8 +269,23 @@ export function checklistFile(root: string, name: string): string {
   return path.join(root, `review/specialists/${name}.md`);
 }
 
+/** Render one planned reader of a manifest into its brief file and ledger. */
+export function renderReader(m: Manifest, r: PassReader, t: SectionTexts, diffFor: (base: string, r: PassReader) => string): PassReader {
+  assertPassLedgerDir(m.out, m.ledger);
+  const open = m.readers.filter(x => (x.stage === 'first' || x.stage === 'specialists') && x.state !== 'collected');
+  if (r.stage === 'red-team' && open.length) throw new BriefError(`the Red Team renders after every earlier reader is collected; still open: ${open.map(x => x.reader).join(', ')}`);
+  const briefs = path.join(m.out, 'briefs');
+  fs.mkdirSync(briefs, { recursive: true, mode: 0o700 });
+  const workdir = checkoutRoot();
+  const tree = checkoutTree(workdir);
+  if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
+  renderOneReader(m, r, r.stage, t, diffFor, briefs, workdir, tree);
+  return r;
+}
+
 /** Render every planned reader of a stage. The Red Team renders only after every earlier reader is collected. */
 export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor: (base: string, r: PassReader) => string): PassReader[] {
+  assertPassLedgerDir(m.out, m.ledger);
   const open = m.readers.filter(r => (r.stage === 'first' || r.stage === 'specialists') && r.state !== 'collected');
   if (stage === 'red-team' && open.length) throw new BriefError(`the Red Team renders after every earlier reader is collected; still open: ${open.map(r => r.reader).join(', ')}`);
   const briefs = path.join(m.out, 'briefs');
@@ -237,22 +295,31 @@ export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor:
   const tree = checkoutTree(workdir);
   if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
   for (const r of m.readers.filter(x => x.stage === stage && x.state === 'planned')) {
+    renderOneReader(m, r, stage, t, diffFor, briefs, workdir, tree);
+    done.push(r);
+  }
+  return done;
+}
+
+function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTexts, diffFor: (base: string, r: PassReader) => string, briefs: string, workdir: string, tree: string): void {
     if (r.prompt_file) {
       let text: string;
       try { text = withWorkspace(fs.readFileSync(r.prompt_file, 'utf8'), workdir, m.fetch_policy); } catch { throw new BriefError(`cannot read ${r.reader}'s prompt file ${r.prompt_file}`); }
       const file = path.join(briefs, `${safe(r.reader)}.prompt.md`);
       fs.writeFileSync(file, text, { mode: 0o600 });
       Object.assign(r, { file, sha256: promptHash(text), bytes: Buffer.byteLength(text), chunks: chunkCount(text), state: 'rendered', tree });
-      done.push(r);
-      continue;
+      return;
     }
     const role = r.role!;
+    const lightReliability = r.brief_profile === 'light-reliability';
     const slots: Slots = { name: r.name, diff_base: r.diff_base ?? m.diff_base, exclude: r.exclude, stack: m.stack, test_fw: m.test_fw, learnings: m.learnings ?? undefined,
-      checklists: r.checklists?.map(n => checklistFile(m.checklist_root, n)).join(','),
+      checklists: r.checklists?.map(n => checklistFile(m.checklist_root, n, { lightReliability })).join(','),
+      ...(lightReliability ? { light_reliability: '1' } : {}),
       policy_exclude: r.policy_exclude, ...(m.disclosure ? { disclosure: m.disclosure, keep: r.keep?.map(shellQuote).join(' ') } : {}),
       ...(m.disclosure && r.excerpt_file ? { excerpt_file: r.excerpt_file.file, excerpt_bytes: String(r.excerpt_file.bytes), excerpt_sha256: r.excerpt_file.sha256, excerpt_files: String(r.excerpt_file.files) } : {}) };
-    if (role === 'specialist') slots.checklist = checklistFile(m.checklist_root, r.name ?? '');
+    if (role === 'specialist') slots.checklist = checklistFile(m.checklist_root, r.name ?? '', { lightReliability });
     if (r.read_only) slots.read_only = '1';
+    if (r.docs_only) slots.docs_only = '1';
     if (r.slice) Object.assign(slots, { slice: `${r.slice.index}/${r.slice.total}`, ...(r.slice.attributes ? { slice_git: sliceGit(r.slice) } : {}), slice_items: r.slice.items, slice_tests: r.slice.tests, slice_files: String(r.slice.files), slice_bytes: String(r.slice.bytes) });
     let findingsSha: string | undefined;
     if (role === 'red-team') {
@@ -264,7 +331,7 @@ export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor:
     }
     let slice: Record<string, unknown> = {};
     if (role === 'outside-voice') {
-      const s = sliceDiff(diffFor(r.diff_base ?? m.diff_base, r), REVIEW_DIFF_MAX_BYTES);
+      const s = sliceDiff(m.citation ? recheckCitation(workdir, m.citation).payload : diffFor(r.diff_base ?? m.diff_base, r), REVIEW_DIFF_MAX_BYTES);
       const diffFile = path.join(briefs, 'outside-voice.diff');
       fs.writeFileSync(diffFile, s.text, { mode: 0o600 });
       Object.assign(slots, { diff_file: diffFile, diff_bytes: String(s.bytes), diff_sha256: createHash('sha256').update(s.text).digest('hex'), ...(s.sliced ? { diff_slice: sliceNote(s, REVIEW_DIFF_MAX_BYTES) } : {}) });
@@ -283,40 +350,72 @@ export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor:
       Object.assign(slots, { checklist, brief, classes: (r.classes ?? []).join(','), diff_base: r.diff_base ?? m.diff_base });
       targeted = { classes: parseClassList(slots.classes!), rules: TARGETED_RULES, brief_sha: targetedBriefSha(checklist), diff_base: slots.diff_base, ...targetedRead(process.cwd(), slots.diff_base!) };
     }
-    const text = withWorkspace(renderBrief(role, slots, t), workdir, m.fetch_policy, { verdict: true });
+    const citation = m.citation && role === 'outside-voice' ? m.citation : undefined;
+    if (citation && (!r.docs_only || r.slice || r.retry_of)) throw new BriefError('citation correction requires one complete factual read');
+    if (citation) slice.citation = citation;
+    const text = withWorkspace(renderBrief(role, slots, t) + (citation ? `\n\n${citationInstructions(citation)}` : ''), workdir, m.fetch_policy, { verdict: true });
     const file = path.join(briefs, briefFile(role, r.name, r.slice));
     fs.writeFileSync(file, text, { mode: 0o600 });
     const sha = promptHash(text);
     const bytes = Buffer.byteLength(text);
-    appendEvent(m.ledger, { event: 'rendered', reader: readerKey(role, r.name, r.slice), role, name: r.name ?? null, file, sha256: sha, bytes, pass: m.pass, stage, workdir, tree, verdict: 1, ...(findingsSha ? { findings_sha256: findingsSha } : {}), ...targeted, ...slice, ...(disclosureDigest(m.disclosure) ? { exclude: disclosureDigest(m.disclosure) } : {}), ...(m.fetch_policy ? { readers: m.fetch_policy.digest } : {}), ...(r.slice ? { slice: r.slice } : {}) });
+    appendEvent(m.ledger, { event: 'rendered', reader: readerKey(role, r.name, r.slice), role, name: r.name ?? null, file, sha256: sha, bytes, pass: m.pass, stage, workdir, tree, verdict: 1, ...(r.docs_only ? { brief_scope: 'docs' } : {}), ...(r.retry_of ? { retry_of: r.retry_of } : {}), ...(r.brief_profile ? { brief_profile: r.brief_profile } : {}), ...(findingsSha ? { findings_sha256: findingsSha } : {}), ...targeted, ...slice, ...(disclosureDigest(m.disclosure) ? { exclude: disclosureDigest(m.disclosure) } : {}), ...(m.fetch_policy ? { readers: m.fetch_policy.digest } : {}), ...(r.slice ? { slice: r.slice } : {}) });
     Object.assign(r, { file, sha256: sha, bytes, chunks: chunkCount(text), state: 'rendered', tree, ...(findingsSha ? { findings_sha256: findingsSha } : {}) });
-    done.push(r);
-  }
-  return done;
 }
 
 /**
- * R95 (2026-11-13): after OpenAI refuses the outside voice under cyber_policy, the brief goes once to the newest GPT Astra reworded as a
- * read-only correctness review, then once to Gemini 4 Carbon unchanged; never the same brief to another OpenAI model.
+ * After a provider refuses the outside voice under cyber_policy, retry once on the newest Claude Opus reworded as a
+ * read-only correctness review, then once on Gemini 4 Carbon unchanged — never silently falling back to GPT Astra
+ * or resending the same brief to another OpenAI model.
  */
 export const CYBER_RETRIES: ReadonlyArray<{ name: string; model: PassModel; read_only?: true }> = [
-  { name: 'astra-read-only', model: { model_id: `openai/${newestModel('astra')}`, reasoning_mode: 'high' }, read_only: true },
+  { name: 'opus-read-only', model: { model_id: `anthropic/${newestModel('opus')}`, reasoning_mode: 'high' }, read_only: true },
   { name: 'gemini-4-carbon', model: { model_id: 'google/gemini-4-carbon', reasoning_mode: 'high' } },
 ];
 
 /**
- * Plan the next R95 attempt after `refused`, which the refused reader then points at; null once the chain is spent. A step whose
- * model family is in `taken` (the lane's and the native voice's, from the pass's voice-models.json) is skipped, since Step 11 refuses
- * an outside voice of either family; with no step left the second-family read is missing.
+ * Plan the next bounded cyber_policy retry attempt after `refused`, which the refused reader then points at; null once the
+ * chain is spent. A step whose model family is in `taken` (the lane's and the native voice's, from the pass's voice-models.json)
+ * is skipped, since Step 11 refuses an outside voice of either family; any unmodified retry step is also skipped when its
+ * provider already refused an unmodified brief (directly or via a `retry_of` ancestor), and `docs_only` fails closed when
+ * no refused provider is known so an identical prompt is never resent. With no step left, the second-family read is missing
+ * (never silently falling back to GPT Astra).
  */
-export function planCyberRetry(m: Manifest, refused: PassReader, taken: ReadonlyArray<string> = []): PassReader | null {
-  const step = CYBER_RETRIES.slice(CYBER_RETRIES.findIndex(x => x.name === refused.name) + 1).find(x => !taken.includes(x.model.model_id.split('/')[0]!.toLowerCase()));
+export function planCyberRetry(
+  m: Manifest,
+  refused: PassReader,
+  taken: ReadonlyArray<string> = [],
+  refusedModelId?: string,
+  readerModels?: Readonly<Record<string, string | undefined>>,
+): PassReader | null {
+  const takenFamilies = new Set(taken.map(t => t.split('/')[0]!.toLowerCase()));
+  const providerOf = (id?: string) => (id && id.includes('/') ? id.split('/')[0]!.toLowerCase() : undefined);
+  const modelOf = (node: PassReader) => (node === refused ? refusedModelId : undefined) ?? node.model?.model_id ?? readerModels?.[node.reader];
+  const refusedProvider = providerOf(modelOf(refused));
+  const unmodifiedRefusedProviders = new Set<string>();
+  const visited = new Set<string>();
+  for (let cur: PassReader | undefined = refused; cur && !visited.has(cur.reader); cur = cur.retry_of ? m.readers.find(x => x.reader === cur!.retry_of) : undefined) {
+    visited.add(cur.reader);
+    const p = providerOf(modelOf(cur));
+    if (!cur.read_only && p) unmodifiedRefusedProviders.add(p);
+  }
+  const step = CYBER_RETRIES.slice(CYBER_RETRIES.findIndex(x => x.name === refused.name) + 1)
+    .find(x => {
+      const provider = x.model.model_id.split('/')[0]!.toLowerCase();
+      if (takenFamilies.has(provider)) return false;
+      const useReadOnly = Boolean(x.read_only && !refused.docs_only);
+      if (!useReadOnly) {
+        if (unmodifiedRefusedProviders.has(provider)) return false;
+        if (refused.docs_only && !refusedProvider && unmodifiedRefusedProviders.size === 0) return false;
+      }
+      return true;
+    });
   if (!step || refused.role !== 'outside-voice') return null;
   const reader = readerKey('outside-voice', step.name);
   const existing = m.readers.find(x => x.reader === reader);
   if (existing) return existing.quarantined ? null : existing;
   const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, attempt: _at, superseded_by: _sb, model: _m, cross_family: _cf, read_only: _ro, ...plan } = refused;
-  const next: PassReader = { ...plan, reader, name: step.name, title: `ship ${m.pass} ${reader}`, state: 'planned', model: { ...step.model }, retry_of: refused.reader, ...(step.read_only ? { read_only: true as const } : {}) };
+  const useReadOnly = Boolean(step.read_only && !refused.docs_only);
+  const next: PassReader = { ...plan, reader, name: step.name, title: `ship ${m.pass} ${reader}`, state: 'planned', model: { ...step.model }, retry_of: refused.reader, ...(useReadOnly ? { read_only: true as const } : {}) };
   refused.superseded_by = reader;
   m.readers.push(next);
   return next;
@@ -329,7 +428,7 @@ export function chunkOf(text: string, index: number): string {
 }
 
 const NEXT_STATE: Record<ReaderState, ReaderState[]> = {
-  planned: [], rendered: ['intent'], intent: ['created', 'queued'], queued: ['created'], created: ['collected', 'failed'], collected: [], failed: [],
+  planned: [], rendered: ['intent', 'failed'], intent: ['created', 'queued', 'failed'], queued: ['created', 'failed'], created: ['collected', 'failed'], collected: [], failed: [],
 };
 
 /** Record one transition: intent before create, a subagent path with created or queued, never backward. */

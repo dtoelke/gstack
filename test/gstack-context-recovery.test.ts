@@ -65,4 +65,128 @@ describe('gstack-context-recovery', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('lists artifacts and latest checkpoint when state dir and filenames have spaces, quotes, or leading dashes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-'));
+    try {
+      const stateDir = path.join(tmp, "Jane Doe's Home", '.gstack');
+      const proj = path.join(stateDir, 'projects', 'proj');
+      fs.mkdirSync(path.join(proj, 'checkpoints'), { recursive: true });
+      fs.mkdirSync(path.join(proj, 'ceo-plans'), { recursive: true });
+
+      const olderCp = path.join(proj, 'checkpoints', 'older checkpoint.md');
+      const plan = path.join(proj, 'ceo-plans', 'my plan.md');
+      const newestCp = path.join(proj, 'checkpoints', '-newest checkpoint.md');
+      fs.writeFileSync(olderCp, '# older\n');
+      fs.writeFileSync(plan, '# plan\n');
+      fs.writeFileSync(newestCp, '# newest\n');
+      fs.utimesSync(olderCp, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+      fs.utimesSync(plan, new Date('2026-01-02T00:00:00Z'), new Date('2026-01-02T00:00:00Z'));
+      fs.utimesSync(newestCp, new Date('2026-01-03T00:00:00Z'), new Date('2026-01-03T00:00:00Z'));
+
+      const result = recover(tmp, { HOME: tmp, GSTACK_HOME: stateDir, GSTACK_PROJECT_SLUG: 'proj' });
+      expect(result.status, result.stderr).toBe(0);
+      const lines = result.stdout.trim().split('\n');
+      expect(lines[0]).toBe('--- RECENT ARTIFACTS ---');
+      expect(lines.slice(1, 4)).toEqual([newestCp, plan, olderCp]);
+      expect(result.stdout).toContain(`LATEST_CHECKPOINT: ${newestCp}`);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  if (process.platform !== 'win32') {
+    test('preserves literal backslashes in POSIX state paths', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-'));
+      try {
+        const stateDir = path.join(tmp, 'dir with \\ backslash', '.gstack');
+        const proj = path.join(stateDir, 'projects', 'proj');
+        fs.mkdirSync(path.join(proj, 'checkpoints'), { recursive: true });
+        const cp = path.join(proj, 'checkpoints', 'saved state.md');
+        fs.writeFileSync(cp, '# saved\n');
+
+        const result = recover(tmp, { HOME: tmp, GSTACK_HOME: stateDir, GSTACK_PROJECT_SLUG: 'proj' });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain(cp);
+        expect(result.stdout).toContain(`LATEST_CHECKPOINT: ${cp}`);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test('loads committed .gstack/decisions.jsonl even when no private state exists', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-'));
+    try {
+      const repo = path.join(tmp, 'team-repo');
+      const state = path.join(tmp, 'state');
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(state, { recursive: true });
+      expect(spawnSync('git', ['init', '-q', '-b', 'main', repo], { timeout: 30_000 }).status).toBe(0);
+      const logBin = path.join(path.resolve(import.meta.dir, '..'), 'bin', 'gstack-decision-log');
+      const logRes = spawnSync(
+        'bun',
+        [logBin, '--repo', JSON.stringify({ decision: 'Use Postgres JSONB for settings', scope: 'repo', source: 'user' })],
+        { cwd: repo, encoding: 'utf-8', timeout: 30_000, env: { PATH: process.env.PATH ?? '', HOME: tmp, GSTACK_HOME: state } },
+      );
+      expect(logRes.status, logRes.stderr).toBe(0);
+
+      // Fresh checkout: zero private project artifacts in state root before recovery runs.
+      expect(fs.existsSync(path.join(state, 'projects'))).toBe(false);
+
+      const result = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('--- RECENT ARTIFACTS ---');
+      expect(result.stdout).toContain('--- ACTIVE DECISIONS (recent, scope-relevant) ---');
+      expect(result.stdout).toContain('Use Postgres JSONB for settings');
+      expect(result.stdout).toContain('[repo]');
+      expect(result.stdout).toContain('--- END DECISIONS ---');
+      expect(result.stdout).toContain('--- END ARTIFACTS ---');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('empty-state control: fresh repo without committed decisions or private state prints nothing even after .repo-identity is created', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-empty-'));
+    try {
+      const repo = path.join(tmp, 'clean-repo');
+      const state = path.join(tmp, 'state');
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(state, { recursive: true });
+      expect(spawnSync('git', ['init', '-q', '-b', 'main', repo], { timeout: 30_000 }).status).toBe(0);
+
+      // No GSTACK_PROJECT_SLUG override: gstack-slug creates projects/clean-repo/.repo-identity,
+      // yet context-recovery must still treat the project as having no state and print nothing.
+      const first = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(first.status, first.stderr).toBe(0);
+      expect(first.stdout).toBe('');
+      expect(fs.existsSync(path.join(state, 'projects', 'clean-repo', '.repo-identity'))).toBe(true);
+
+      // Second run (warm v3 cache hit with .repo-identity present) also prints nothing.
+      const second = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(second.status, second.stderr).toBe(0);
+      expect(second.stdout).toBe('');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('committed .gstack/decisions.jsonl with only invalid lines and no private state prints nothing', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-bad-'));
+    try {
+      const repo = path.join(tmp, 'bad-dec-repo');
+      const state = path.join(tmp, 'state');
+      fs.mkdirSync(path.join(repo, '.gstack'), { recursive: true });
+      fs.mkdirSync(state, { recursive: true });
+      expect(spawnSync('git', ['init', '-q', '-b', 'main', repo], { timeout: 30_000 }).status).toBe(0);
+      fs.writeFileSync(path.join(repo, '.gstack', 'decisions.jsonl'), 'not valid json\n');
+
+      const result = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe('');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

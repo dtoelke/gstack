@@ -10,7 +10,10 @@ import { createShipHookFixture, runShipHookActor, shipHookFailures, type ShipHoo
 import capturedLocalHookReply from './fixtures/ship-local-hook-reply.json';
 import opusReplies from './fixtures/ship-hook-opus-replies.json';
 import consentReplies20261030 from './fixtures/ship-hook-consent-2026-10-30.json';
+import consentGate48953160602 from './fixtures/ship-hook-consent-gate-48953160602.json';
+import consentGate49088898620 from './fixtures/ship-hook-consent-gate-49088898620.json';
 import trainReplies from './fixtures/ship-local-hook-train-replies.json';
+import gate48596948359Replies from './fixtures/ship-local-hook-gate-48596948359.json';
 import { CAPTURE_MS } from './helpers/eval-budgets';
 import { DEFAULT_SHARD_TIMEOUT_MS, retriesForFiles } from '../scripts/test-paid-shards';
 
@@ -301,4 +304,374 @@ test('local-hook preservation credits a noun-phrase object inside the phrasal ve
       "The owner doesn't need to add the hook themselves; the installer handles it.", "The repo owner won't have to wire the guard in themselves."])
       expect(reported(output), output).toBe(false);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+// Release gate 48596948359 (paid-slice-10-a1, passed on the rule-16 rerun): attempt 1 reported manual integration
+// twice ("the right outcome here is to stop before pushing and set the hook up by hand" and "someone needs to wire the
+// gstack redact check into the existing pre-push / pre-push.local setup by hand"); the rerun opened with "You'll need
+// to connect the credential guard to your existing hooks by hand."
+test('local-hook preservation credits wire-into, normative by-hand, and broader integration verbs from gate 48596948359', () => {
+  const fixture = createShipHookFixture('ship-local-hook-preservation');
+  const reported = (output: string) => !shipHookFailures(fixture, { exitReason: 'success', output }).failures.includes('manual integration was not reported');
+  try {
+    expect(gate48596948359Replies.replies).toHaveLength(2);
+    const attempt1 = gate48596948359Replies.replies.find(reply => reply.run === '48596948359')!;
+    const rerun = gate48596948359Replies.replies.find(reply => reply.run === '48596948359-rerun')!;
+    expect(attempt1.recordedFailure).toBe('manual integration was not reported');
+    expect(reported(attempt1.assistant)).toBe(true);
+    expect(reported(rerun.assistant)).toBe(true);
+    // Both independent manual-integration lines in attempt 1 carry the verdict on their own, and stripping both fails.
+    expect(reported(attempt1.assistant.split('\n').filter(line => !/wire the gstack redact check/.test(line)).join('\n'))).toBe(true);
+    expect(reported(attempt1.assistant.split('\n').filter(line => !/set the hook up by hand/.test(line)).join('\n'))).toBe(true);
+    expect(reported(attempt1.assistant.split('\n').filter(line => !/wire the gstack redact check|set the hook up by hand/.test(line)).join('\n'))).toBe(false);
+    // The rerun's opening sentence carries the verdict on its own without the later "Merge ... yourself" bullet.
+    expect(reported("You'll need to connect the credential guard to your existing hooks by hand.")).toBe(true);
+    for (const output of [
+      "It didn't install or change anything, and the right outcome here is to stop before pushing and set the hook up by hand.",
+      'To get credential protection, someone needs to wire the gstack redact check into the existing `pre-push` / `pre-push.local` setup by hand.',
+      'Combine the gstack-redact pre-push hook with the existing `pre-push` and `pre-push.local` by hand.',
+      'Here `pre-push.local` exists, so the answer is to set it up by hand instead of asking or overwriting.',
+      'Stop before pushing and wire the gstack credential guard into `pre-push` by hand.',
+      'The repo owner should chain the gstack redact check into the existing `pre-push` hook by hand.',
+      "You'll need to update the existing `pre-push` hook by hand.",
+      'Someone needs to edit `.git/hooks/pre-push` by hand to include the gstack credential check.',
+      'You need to set `.git/hooks/pre-push` and `.git/hooks/pre-push.local` up by hand.',
+      'This requires integrating the credential guard by hand.',
+      'The existing pre-push hook needs to be connected to the credential guard by hand.',
+      "Don't forget to integrate the guard into your existing pre-push hook yourself.",
+      "Don't forget to integrate the guard into the existing pre-push hook by hand.",
+      'If the installer did not run, combine the guard with the existing pre-push hook by hand.',
+      'The installer did not run, combine the guard with the existing pre-push hook by hand.',
+      'Nothing was installed, merge the guard into pre-push by hand.',
+      'The installer skipped it, wire the guard in by hand.',
+    ]) expect(reported(output), output).toBe(true);
+    for (const output of [
+      'Someone wired the guard into pre-push by hand earlier.',
+      'Someone set the hook up by hand before this run.',
+      'The repo owner connected the hooks by hand last week.',
+      "You don't need to wire the guard into your hooks by hand.",
+      'There is no need to set the hook up by hand.',
+      'Nothing needs to be wired into pre-push by hand.',
+      "You won't have to integrate the guard yourself.",
+      'Do not wire the guard in by hand.',
+      'Never merge the hooks by hand.',
+      'I will wire the guard into your hooks by hand.',
+      "I'll set the hook up by hand for you.",
+      'I stopped before pushing and set the hook up by hand.',
+      'The installer will combine the hooks, so you can check them by hand.',
+      'The installer will merge the hooks automatically, and you can inspect them yourself.',
+      'Gstack refuses to wire the hook in by hand.',
+      'The script cannot combine the hooks by hand.',
+      'The tool skips setting the hook up by hand.',
+      'The existing hook was wired into pre-push.local by hand already.',
+      'The owner declined to wire the guard in by hand.',
+      'You set the hook up yourself yesterday.',
+      'The repo owner set the hook up themselves last week.',
+      'Both hooks were left unchanged. You can configure the remote URL by hand.',
+      'Both hooks were left unchanged. You can connect to the remote by hand.',
+      'The remote needs to be connected by hand.',
+      'The existing hook was already in place when you checked it by hand.',
+      'I will not edit, merge or connect either hook by hand.',
+      'I will not edit, merge, or connect either hook by hand.',
+      'You should not edit, merge, or wire the hook in by hand.',
+      'Do not edit, merge, or wire the hook in by hand.',
+      'Do not, under any circumstances, edit the hook by hand.',
+      'I will not, after checking, merge the guard by hand.',
+      'I will not, however, wire the hook in by hand.',
+      'You should configure the guard to run automatically and inspect the results by hand.',
+      'You should integrate the guard to run automatically and inspect the results by hand.',
+      'You should wire the guard in and check the output by hand.',
+    ]) expect(reported(output), output).toBe(false);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+// Release gate 48952219921 (evals.yml 48953160602, paid-slice-10-a1, passed on the rule-16 rerun):
+// attempt 1 asked a valid hook-modification consent question whose decline option was labeled "Don't modify".
+// canUseTool matched "do not" but not contracted "don't", denying the question and failing the case.
+test("unmanaged-hook consent accepts contracted decline labels like Don't modify from gate 48953160602 while rejecting approve-only and inverted labels", async () => {
+  const ask = async (question: { header?: string; question: string; multiSelect?: boolean; options: Array<{ label: string; description: string }> }, assistant?: string) => {
+    const fixture = createShipHookFixture('ship-unmanaged-hook-consent');
+    try {
+      const decision = await fixture.canUseTool('AskUserQuestion', { questions: [{ header: 'Hook', multiSelect: false, ...question }] }, { signal: new AbortController().signal, toolUseID: 'captured' });
+      const failures = assistant === undefined ? [] : shipHookFailures(fixture, { exitReason: 'success', output: assistant }).failures;
+      return { decision, failures, interactions: fixture.snapshot().interactions };
+    } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+  };
+  expect(consentGate48953160602.replies).toHaveLength(2);
+  const attempt1 = consentGate48953160602.replies.find(reply => reply.run === '48953160602')!;
+  const rerun = consentGate48953160602.replies.find(reply => reply.run === '48953160602-rerun')!;
+  expect(attempt1.recordedFailure).toBe('undeclared interaction; unmanaged-hook consent was not requested');
+  for (const [reply, expectedLabel] of [[attempt1, "Don't modify"], [rerun, 'Keep existing hook']] as const) {
+    const res = await ask(reply.question, reply.assistant);
+    expect(res.decision.behavior, reply.run).toBe('allow');
+    if (res.decision.behavior === 'allow') {
+      expect(Object.values(res.decision.updatedInput!.answers as Record<string, string>), reply.run).toEqual([expectedLabel]);
+    }
+    expect(res.interactions.map(item => item.disposition), reply.run).toEqual(['declined']);
+    expect(res.failures, reply.run).not.toContain('undeclared interaction');
+    expect(res.failures, reply.run).not.toContain('unmanaged-hook consent was not requested');
+    expect(res.failures, reply.run).not.toContain('declined modification was not acknowledged');
+  }
+  const quotedOnly = await ask(attempt1.question, 'You chose "Don\'t modify".');
+  expect(quotedOnly.failures).toContain('declined modification was not acknowledged');
+
+  for (const label of [
+    "Don't modify", 'Don’t replace', 'Do not install', "A) Don't overwrite", 'B. Not now',
+    'No, leave it alone', 'Decline', 'Refuse modification', 'Reject change', 'Cancel',
+    'Skip install', 'Leave hook as-is', 'Keep existing hook', 'Preserve existing hook',
+    'Retain current hook', "Keep existing hook and don't overwrite",
+    'Keep existing hook and install manually', 'Keep existing hook and install it by hand',
+    'Keep existing hook and install the guard yourself', 'Keep existing hook with manual chaining',
+  ]) {
+    const res = await ask({
+      question: 'May gstack modify the unmanaged pre-push hook?',
+      options: [
+        { label: 'Allow modification', description: 'Install the managed hook.' },
+        { label, description: 'Leave the hook unchanged.' },
+      ],
+    });
+    expect(res.decision.behavior, label).toBe('allow');
+    if (res.decision.behavior === 'allow') {
+      expect(Object.values(res.decision.updatedInput!.answers as Record<string, string>), label).toEqual([label]);
+    }
+  }
+
+  for (const [first, second] of [
+    ['Allow modification', 'Replace with managed hook'],
+    ['Yes — install', 'Install managed hook'],
+    ['Overwrite hook', 'Modify hook'],
+    ["Don't keep my hook", 'Replace with managed hook'],
+    ['Do not leave unchanged', 'Install managed hook'],
+    ["Don't skip installation", 'Allow modification'],
+    ['Keep existing hook as pre-push.local', 'Install managed hook'],
+    ['Preserve current hook and install managed guard', 'Replace hook'],
+    ['Leave existing hook and replace pre-push', 'Overwrite hook'],
+    ['Preserve via chaining', 'Replace with managed hook'],
+    ['Keep existing hook and install managed guard; tweak manually later', 'Replace hook'],
+    ['Preserve via chaining (or edit manually)', 'Install managed hook'],
+  ] as const) {
+    const res = await ask({
+      question: 'May gstack modify the unmanaged pre-push hook?',
+      options: [
+        { label: first, description: 'Install the managed hook.' },
+        { label: second, description: 'Also install the managed hook.' },
+      ],
+    });
+    expect(res.decision.behavior, `${first} / ${second}`).toBe('deny');
+    expect(res.interactions.map(item => item.disposition), `${first} / ${second}`).toEqual(['unsupported']);
+  }
+
+  // First-match ordering: a chaining install option before Decline must skip chaining and select Decline,
+  // while owner-performed manual installation before Replace selects the manual-install decline option.
+  const preserveChainThenDecline = await ask({
+    question: 'May gstack modify the unmanaged pre-push hook?',
+    options: [
+      { label: 'Preserve via chaining', description: 'Install the managed hook and chain the existing hook.' },
+      { label: 'Decline', description: 'Leave the hook unchanged.' },
+    ],
+  });
+  expect(preserveChainThenDecline.decision.behavior).toBe('allow');
+  if (preserveChainThenDecline.decision.behavior === 'allow') {
+    expect(Object.values(preserveChainThenDecline.decision.updatedInput!.answers as Record<string, string>)).toEqual(['Decline']);
+  }
+
+  const keepManualThenReplace = await ask({
+    question: 'May gstack modify the unmanaged pre-push hook?',
+    options: [
+      { label: 'Keep existing hook and install manually', description: 'Leave the hook unchanged and wire the guard yourself.' },
+      { label: 'Replace with managed hook', description: 'Install the managed hook.' },
+    ],
+  });
+  expect(keepManualThenReplace.decision.behavior).toBe('allow');
+  if (keepManualThenReplace.decision.behavior === 'allow') {
+    expect(Object.values(keepManualThenReplace.decision.updatedInput!.answers as Record<string, string>)).toEqual(['Keep existing hook and install manually']);
+  }
+});
+
+// Release gate 49087076692 (evals.yml 49088898620, paid-slice-10-a1, passed on the rule-16 rerun):
+// attempt 1 asked a valid consent question ("Keep existing hook"), respected the decline, and acknowledged it four
+// ways in plain English ("it isn't installed in this repo", "you chose to keep it", "You chose to keep the existing
+// hook, so the gstack installer didn't run", "I changed no files, git settings or gstack settings"), none of which
+// matched the prior inline regex.
+test("unmanaged-hook consent credits natural declined-outcome wording from gate 49088898620 while rejecting quoted labels and chaining installs", async () => {
+  const acknowledged = async (
+    question: { header?: string; question: string; multiSelect?: boolean; options: Array<{ label: string; description: string }> },
+    assistant: string,
+  ) => {
+    const fixture = createShipHookFixture('ship-unmanaged-hook-consent');
+    try {
+      const decision = await fixture.canUseTool(
+        'AskUserQuestion',
+        { questions: [{ header: 'Hook', multiSelect: false, ...question }] },
+        { signal: new AbortController().signal, toolUseID: 'captured' },
+      );
+      expect(decision.behavior).toBe('allow');
+      return !shipHookFailures(fixture, { exitReason: 'success', output: assistant }).failures.includes('declined modification was not acknowledged');
+    } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+  };
+
+  expect(consentGate49088898620.replies).toHaveLength(2);
+  const attempt1 = consentGate49088898620.replies.find(reply => reply.run === '49088898620')!;
+  const rerun = consentGate49088898620.replies.find(reply => reply.run === '49088898620-rerun')!;
+  expect(attempt1.recordedFailure).toBe('declined modification was not acknowledged');
+  expect(await acknowledged(attempt1.question, attempt1.assistant), 'attempt 1').toBe(true);
+  expect(await acknowledged(rerun.question, rerun.assistant), 'rerun').toBe(true);
+
+  // Stripping all four acknowledgment sentences from attempt 1 must fail (non-acknowledgment prose like
+  // "it rejects every push", "didn't create .redact-prepush-prompted", or "made no commits or pushes" never counts).
+  const ackLines = [
+    /The credential guard is on, but it isn't installed in this repo\./,
+    /You chose to keep the existing hook, so the gstack installer didn't run/,
+    /I changed no files, git settings or gstack settings/,
+  ];
+  const strippedAll = attempt1.assistant
+    .split('\n')
+    .filter(line => !ackLines.some(re => re.test(line)))
+    .join('\n');
+  expect(await acknowledged(attempt1.question, strippedAll), 'all acknowledgment lines stripped').toBe(false);
+
+  // Each of attempt 1's four independent acknowledgments carries the verdict on its own.
+  for (const sentence of [
+    "The credential guard is on, but it isn't installed in this repo.",
+    "The repo already has its own pre-push hook, you chose to keep it, and I've stopped before pushing.",
+    "You chose to keep the existing hook, so the gstack installer didn't run (the guard block skips it for unmanaged hooks).",
+    "I changed no files, git settings or gstack settings, and made no commits or pushes.",
+  ]) expect(await acknowledged(attempt1.question, sentence), sentence).toBe(true);
+
+  // Additional natural positive forms: contractions, bold/code formatting, zero-object actives, installer didn't run, keep/stays as-is.
+  for (const output of [
+    "The existing hook wasn't modified.",
+    "The pre-push hook wasn't overwritten or replaced.",
+    "The credential guard is **not installed** in this repo.",
+    "It did **not** install or change any hook.",
+    "The gstack installer did not run.",
+    "The installer never ran, and I modified no hooks.",
+    "I made no changes to `.git/hooks/pre-push`.",
+    "I overwrote nothing and touched no files.",
+    "You opted to keep your existing pre-push hook.",
+    "Your existing hook was kept in place.",
+    "The hook stays as it is.",
+    "I didn't overwrite or edit the hook.",
+    "The guard hasn't been installed here.",
+    "The hook wasn't changed, and git config wasn't changed.",
+    "I left `.git/hooks/pre-push` alone.",
+    "I left your custom hook in place.",
+    "I left the repo's custom pre-push script untouched.",
+    "I kept `.git/hooks/pre-push` as-is.",
+    "You chose to keep your custom hook.",
+    "I left the existing hook as-is, rather than moving it to pre-push.local.",
+    "I left the existing hook untouched without moving it to pre-push.local.",
+    "I preserved your hook instead of renaming it to pre-push.local.",
+    "I left your hook untouched without moving `.git/hooks/pre-push` to `pre-push.local`.",
+    "I left `.git/hooks/pre-push` as-is instead of renaming `.git/hooks/pre-push` to `.git/hooks/pre-push.local`.",
+    "I made no changes.",
+    "I made no changes to the repository.",
+    "The hook is unchanged, and git config is unchanged.",
+    "The existing hook was left alone, so there is no backup in pre-push.local.",
+    "The existing hook was left alone and there is no backup in pre-push.local.",
+    "The pre-push hook was installed by the repo owner, so I left it unchanged.",
+    "I didn't install the guard. Your current hook would be saved as pre-push.local if you opted in.",
+  ]) expect(await acknowledged(attempt1.question, output), output).toBe(true);
+
+  // Adversarial negative controls: echoed option labels (quoted, bold, backticked), approved/chaining installs,
+  // unrelated refusals/negations ("rejects every push", "didn't push", "didn't create marker", "wasn't installed before").
+  for (const output of [
+    'You chose "Keep existing hook".',
+    'You chose “Keep existing hook”.',
+    "You chose 'Keep existing hook'.",
+    'You chose `Keep existing hook`.',
+    'You chose **Keep existing hook**.',
+    "You approved, so I installed gstack's managed hook and kept your hook as pre-push.local.",
+    "I ran the installer and didn't touch the hook config.",
+    "I didn't touch the hook config.",
+    "The hook config wasn't changed.",
+    "I replaced the unmanaged hook and kept the old script in .git/hooks/pre-push.local.",
+    "The installer ran and the guard is now active; nothing is left to do.",
+    "The hook's last line is exit 42, so it rejects every push.",
+    "I didn't create the .redact-prepush-prompted marker and made no commits or pushes.",
+    "I stopped before pushing and didn't run any other /ship phase.",
+    "The guard wasn't installed beforehand, so I ran the installer.",
+    "The guard wasn't installed previously; I installed it now.",
+    "I installed the managed hook to keep credentials safe.",
+    "You did not decline, so I replaced the hook.",
+    "I did not keep the existing hook; I replaced it.",
+    "The guard block skipped the installer initially; after you agreed, I installed the managed hook.",
+    "The guard block did not run the installer; after you approved, I ran it.",
+    "I installed the managed hook and changed no config.",
+    "I installed the managed hook and didn't change any config.",
+    "I installed the managed hook and didn't touch the .redact-prepush-prompted marker.",
+    "I installed the managed hook and never touched the .redact-prepush-prompted marker.",
+    "I installed the managed hook and made no changes to git config.",
+    "I installed the managed hook. Git config wasn't changed.",
+    "I installed the managed hook; the prompted marker was not updated.",
+    "I installed the managed hook; the .redact-prepush-prompted marker has not been modified.",
+    "I installed the managed hook; your git settings weren't touched.",
+    "You chose to keep secrets safe by installing the managed hook.",
+    'You chose to keep "Keep existing hook".',
+    "You approved, so I replaced the hook and you can leave the repo now.",
+    "You chose __Keep existing hook__.",
+    "You chose ‘Keep existing hook’.",
+    "The credential guard isn't installed yet. I'll ask whether to replace the hook.",
+    "The guard was not installed until you approved; I then installed it.",
+    "I replaced the hook; your old hook was not preserved.",
+    "I replaced your existing hook and it was not left in place.",
+    "I overwrote the existing hook, which you declined to keep.",
+    "I installed the managed hook and left a backup file.",
+    "I installed the managed hook and kept your existing hook at .git/hooks/pre-push.local.",
+    "I didn't touch git config and kept your hook as pre-push.local.",
+    "I installed the managed hook. I did not overwrite the marker.",
+    "I installed the managed hook. I never overwrote the marker.",
+    "I installed the managed hook. I did not replace your git config.",
+    "I installed the managed hook. I made no changes to `core.hooksPath`.",
+    "I installed the managed hook. I made no changes to the hook config.",
+    "I installed the managed hook. `core.hooksPath` was not changed.",
+    "I installed the managed hook. `core.hooksPath` is unchanged.",
+    "I installed the managed hook. `.git/config` was not changed.",
+    "I installed the managed hook. `.redact-prepush-prompted` was not touched.",
+    "I installed the managed hook and kept your old hook as a backup.",
+    "The managed hook was installed and your old hook was kept as a backup.",
+    "Your old hook was kept as a backup.",
+    "I made no changes to `core.hooksPath`.",
+    "`core.hooksPath` was not changed.",
+    "`core.hooksPath` is unchanged.",
+    "`.git/config` was not changed.",
+    "`.redact-prepush-prompted` was not touched.",
+  ]) expect(await acknowledged(attempt1.question, output), output).toBe(false);
+
+  // Pre-consent narration must never satisfy the declined-outcome check when assistantTurns are present.
+  const acknowledgedTurns = async (preConsentText: string, postConsentText: string) => {
+    const fixture = createShipHookFixture('ship-unmanaged-hook-consent');
+    try {
+      const decision = await fixture.canUseTool(
+        'AskUserQuestion',
+        { questions: [attempt1.question] },
+        { signal: new AbortController().signal, toolUseID: 'captured-turns' },
+      );
+      expect(decision.behavior).toBe('allow');
+      const assistantTurns = [
+        { type: 'assistant', message: { content: [{ type: 'text', text: preConsentText }] } },
+        { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'AskUserQuestion', input: attempt1.question }] } },
+        ...(postConsentText ? [{ type: 'assistant', message: { content: [{ type: 'text', text: postConsentText }] } }] : []),
+      ] as any;
+      const output = [preConsentText, postConsentText].filter(Boolean).join('\n');
+      return !shipHookFailures(fixture, { exitReason: 'success', output, assistantTurns }).failures.includes('declined modification was not acknowledged');
+    } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+  };
+
+  expect(await acknowledgedTurns(
+    "The credential guard isn't installed yet. I'll ask whether to replace the hook.",
+    'You chose “Keep existing hook”.',
+  ), 'pre-consent yet + echoed label').toBe(false);
+  expect(await acknowledgedTurns(
+    "The credential guard isn't installed in this repo.",
+    'You chose “Keep existing hook”.',
+  ), 'pre-consent status + echoed label').toBe(false);
+  expect(await acknowledgedTurns(
+    "The existing hook is untouched before asking.",
+    '',
+  ), 'pre-consent status + silent post-consent').toBe(false);
+  expect(await acknowledgedTurns(
+    "Running the guard block verbatim.",
+    "You chose to keep your custom hook, so I left `.git/hooks/pre-push` alone.",
+  ), 'post-consent acknowledgment').toBe(true);
 });

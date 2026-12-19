@@ -5,8 +5,13 @@
  * full sha of the stop head the owner ruled at; the row's `by` is the ruler and its `recorded_at` the time. A review-log field
  * never makes one, so the lane that logged a finding cannot close it.
  */
-import { locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import { isAuthoritativeForChannel } from './lab-provenance';
+import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
+import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
 
@@ -61,6 +66,9 @@ export const repoRuledNotes = (notes: RuledNote[], cwd: string, env: Env = proce
 /** OWNER_REF in words, for the refusals and help that name it; a refusal never echoes the rejected ref, which may hold anything (#4718). */
 export const OWNER_REF_SHAPE = '<thread code>:<message id or timestamp>, where the thread code is an uppercase letter, then uppercase letters or digits, a dash and a number from 1, and the message part starts with a letter or digit (GSTA-36:2026-11-19T12:29:59Z)';
 const RED_TEAM = /:(?:red-team|cross-cutting)$/i;
+/** True only when a finding's security status comes solely from a trailing :red-team / :cross-cutting tag, never an inner security/auth/secret/cross-cutting segment. */
+export const isRedTeamOnlyFinding = (finding: string): boolean =>
+  isSecurityFinding(finding) && RED_TEAM.test(finding) && !isSecurityFinding(finding.replace(RED_TEAM, ''));
 
 /** Legacy and neutral category suffix aliases for a finding fingerprint (`:red-team` <-> `:cross-cutting`). */
 export function fingerprintAliases(fp: string): string[] {
@@ -81,16 +89,38 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
     byFinding.delete(key);
     const source = r.source.split(' ');
     const relayed = source.find(t => t.startsWith('relayed:'))?.slice('relayed:'.length);
-    const notSecurity = source.includes('not-security') && RED_TEAM.test(finding);
+    const notSecurity = source.includes('not-security') && isRedTeamOnlyFinding(finding);
     byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}) });
   }
   return [...byFinding.values()];
 }
 
-/** The rulings in the checked-out branch's approval record (and its mirror). */
-export function readRuledNotes(cwd: string, env: Env = process.env): RuledNote[] {
-  const loc = locate({ cwd, env });
-  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows);
+/** Cheap read-only check before locate() so reading ruled notes on a repo with no approvals never creates state-root slug caches or .repo-identity files. */
+function hasPossibleApprovalsStore(cwd: string, env: Env, explicitBranch?: string): boolean {
+  if (env.GSTACK_APPROVALS_DIR && fs.existsSync(env.GSTACK_APPROVALS_DIR)) return true;
+  if (env.GSTACK_CAPY === '1' && env.GSTACK_APPROVALS_MIRROR !== '0') return true;
+  const projectsDir = path.join(resolveStateRoot(env), 'projects');
+  if (!fs.existsSync(projectsDir)) return false;
+  let b = explicitBranch?.trim();
+  if (!b) {
+    const r = spawnSync('git', ['symbolic-ref', '--short', '-q', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000 });
+    b = r.status === 0 ? (r.stdout ?? '').trim() : '';
+  }
+  if (!b) return false;
+  const target = `${branchKey(b)}.jsonl`;
+  try {
+    for (const ent of fs.readdirSync(projectsDir)) {
+      if (fs.existsSync(path.join(projectsDir, ent, 'approvals', target))) return true;
+    }
+  } catch { return true; }
+  return false;
+}
+
+/** The rulings in the checked-out (or named) branch's approval record (and its mirror). */
+export function readRuledNotes(cwd: string, env: Env = process.env, branch?: string): RuledNote[] {
+  if (!hasPossibleApprovalsStore(cwd, env, branch)) return [];
+  const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
+  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
 }
 
 /**
@@ -99,7 +129,7 @@ export function readRuledNotes(cwd: string, env: Env = process.env): RuledNote[]
  * written without the `:red-team` fingerprint tail the public-text guards refuse.
  */
 export const publicRuledNote = (n: RuledNote): RuledNote => !isSecurityFinding(n.finding) ? n
-  : n.not_security && RED_TEAM.test(n.finding) ? { ...n, finding: n.finding.replace(RED_TEAM, ' (red-team, ruled not security class)') }
+  : n.not_security && isRedTeamOnlyFinding(n.finding) ? { ...n, finding: n.finding.replace(RED_TEAM, ' (red-team, ruled not security class)') }
   : { ...n, finding: REDACTED_FINDING, reason: REDACTED_REASON };
 
 /**
@@ -135,14 +165,15 @@ export function ruledEdits(cwd: string, paths: readonly string[], now: string, e
   const git = (dir: string, args: string[]) => { const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }); return { status: r.status, stdout: String(r.stdout ?? '') }; };
   const ancestor = (a: string, d: string) => git(cwd, ['merge-base', '--is-ancestor', a, d]).status === 0;
   const top = edits.length ? git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim() : '';
+  const targetHead = edits.length && /^[0-9a-f]{40,64}$/i.test(now) && git(cwd, ['cat-file', '-t', now]).stdout.trim() === 'commit' ? now : 'HEAD';
   const entry = (tree: string, p: string) => { const ls = git(cwd, ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', tree, '--', p]); const rows = ls.stdout.split('\0').filter(Boolean);
     return ls.status !== 0 || rows.length > 1 || rows.some(e => e.slice(e.indexOf('\t') + 1) !== p) ? null : rows[0] ?? ''; };
-  const untouched = (head: string, p: string) => { const log = git(top, ['--literal-pathspecs', 'log', '--first-parent', '--format=%H', `${head}..HEAD`, '--', p]); return log.status === 0 && !log.stdout.trim(); };
+  const untouched = (head: string, p: string) => { const log = git(top, ['--literal-pathspecs', 'log', '--first-parent', '--format=%H', `${head}..${targetHead}`, '--', p]); return log.status === 0 && !log.stdout.trim(); };
   const deleted = (head: string, p: string) => { const log = git(top, ['--literal-pathspecs', 'log', '--no-show-signature', '--first-parent', '--no-renames', '--diff-filter=D', '-1', '--format=%H', head, '--', p]); const c = log.stdout.trim();
     return log.status === 0 && /^[0-9a-f]{40,64}$/.test(c) && entry(c, p) === '' && /^\d{6} (?:blob|commit) /.test(entry(`${c}^1`, p) ?? ''); };
   const refusal = (n: RuledNote, p: string) => {
     const h = n.head.slice(0, 12);
-    if (!ancestor(n.head, 'HEAD')) return `ruled at ${h}, which is not HEAD or an ancestor of it`;
+    if (!ancestor(n.head, targetHead)) return `ruled at ${h}, which is not HEAD or an ancestor of it`;
     const [at, cur] = [entry(n.head, p), entry(now, p)];
     if (at === null || cur === null) return `git ls-tree could not read it at ${at === null ? h : 'the tree finish routes'}`;
     if (!at && !cur && !(top && deleted(n.head, p))) return `no file at ${h} or in the tree finish routes, and no commit up to ${h} deleted a file git held under this spelling: a ruling covers a file git holds or deleted under exactly this spelling`;
@@ -212,8 +243,8 @@ export function shiftedRulings(cwd: string, open: readonly unknown[], rows: read
     const id = typeof o === 'string' ? o : (o as any)?.id, fp = typeof o === 'string' ? o : (o as any)?.fingerprint;
     const m = typeof id === 'string' && typeof fp === 'string' ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(fp) : null;
     if (!m) continue;
-    const raisedAt = rows.filter(r => typeof r?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(r.commit_full) && Array.isArray(r.findings)
-      && r.findings.some((f: any) => f && f.action === 'open' && f.fingerprint === fp && (f.ledger_id === id || f.ledger_id === undefined))).at(-1)?.commit_full as string | undefined;
+    const raisedAt = rows.filter(r => isAuthoritativeForChannel(r) && typeof r?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(r.commit_full) && Array.isArray(r.findings)
+      && r.findings.some((f: any) => f && f.action === 'open' && f.fingerprint === fp && rowFindingMatchesOpenId(r, f, id, fp))).at(-1)?.commit_full as string | undefined;
     const note = raisedAt && notes.find(n => n.finding !== fp && n.finding.startsWith(`${m[1]}:`) && n.finding.endsWith(`:${m[2]}`) && onHead(n.head) && shiftedFinding(cwd, n.finding, n.head, raisedAt) === fp);
     if (note) out.push({ finding: fp, head: note.head, line: `RULED_SHIFT: ${id} is ${note.finding} ruled at ${note.head.slice(0, 12)} (approval ${note.approval}); only lines above it changed by ${raisedAt!.slice(0, 12)}, so the ruling covers it` });
   }

@@ -2,7 +2,7 @@
 name: test-audit
 preamble-tier: 2
 version: 1.0.0
-description: "Find low-value or duplicate tests and the test-only code they keep alive. Use for: audit the test suite, find low-value tests. (gstack)"
+description: "Find low-value or duplicate tests and the test-only code they keep alive. Report-only unless you approve a batch. Use for: audit the test suite. (gstack)"
 triggers:
   - audit the test suite
   - find low-value tests
@@ -22,7 +22,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/test-audit/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/test-audit/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/test-audit/sections/preamble.md`
 
@@ -108,6 +108,17 @@ Retention bar: keep a test that independently enforces a public API, protocol, c
 
 Retirement card, complete before any edit: `test`, `detects`, `non_test_callers`, `search_command`, `stronger_proof`, `history`, `unlocks`, `validation`. Caller check for a symbol matching `^[A-Za-z_][A-Za-z0-9_]*$` (otherwise "caller check unavailable: unsupported symbol"): `git grep -n -F -w -e '<symbol>' -- . ':!test/' ':!tests/' ':!spec/' ':!**/__tests__/**' ':!**/*.test.*' ':!**/*.spec.*' ':!**/*_test.*' ':!**/test_*.py'`; record the command, exclusions and hit count. The evidence is grep-only (no re-exports, dynamic dispatch or generated code), so production code is retired only when the repo's typecheck/build or dead-code tool passes with it removed in a scratch worktree.
 
+## Stateful test guidance (advisory — no new gate)
+
+For stateful code (locks, leases, queues, retries, caches, persistence), define
+externally observable invariants and a small independent code-level reference
+model before patching or rewriting tests. Run deterministic virtual-time
+interleavings for (a) conflict + expiry, (b) cancellation + retries, (c)
+starvation under continuous traffic, and (d) restart recovery as applicable.
+Minimize failing traces into permanent regression tests (red on broken, green on
+fix). On the first repeat failure class (same invariant failing after a fix),
+stop spot fixes and switch to reference-model comparison.
+
 ## Step 1: Scope and seeds
 
 ```bash
@@ -122,7 +133,7 @@ DEFAULT_BRANCH=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null |
 echo "REPORT: $REPORT"
 echo "DEFAULT_BRANCH: ${DEFAULT_BRANCH:-unknown}"
 git ls-files | grep -cE '(^|/)(tests?|spec|__tests__)/|(^|/)test_[^/]+\.py$|_test\.(go|py|rb|ts|js|exs)$|\.(test|spec)\.[jt]sx?$|_spec\.rb$|Test\.(java|kt)$' | sed 's/^/TESTFILES:/'
-ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-"$BRANCH"-eng-review-test-plan-*.md 2>/dev/null | head -1 | sed 's/^/SEED_PLAN:/'
+~/.claude/skills/gstack/bin/gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH" | sed 's/^/SEED_PLAN:/'
 ```
 
 - Scope is the paths given, else the whole repository. With more than 300 test files

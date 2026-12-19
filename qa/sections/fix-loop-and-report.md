@@ -11,8 +11,8 @@ Load this section for standalone `/qa` context lookups (prior learnings, test pl
 Search for relevant learnings from previous sessions:
 
 ```bash
-_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || echo "unset")
-echo "CROSS_PROJECT: $_CROSS_PROJ"
+_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || :)
+echo "CROSS_PROJECT: ${_CROSS_PROJ:-unset}"
 if [ "$_CROSS_PROJ" = "true" ]; then
   { _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --limit 10 --query "qa testing bug regression flake fixture" --cross-project 2>&1 >&3 3>&-); _LR=$?; } 3>&1
 else
@@ -47,17 +47,18 @@ smarter on their codebase over time.
 
 ### Test Plan Context
 
-Prefer the richer of recent project test plans and plans in conversation over git diff:
+Prefer a matching-branch project test plan or plan in conversation over git diff:
 
-1. **Project-scoped test plans:** Find the latest for this repo:
+1. **Project-scoped test plans:** Find the best plan for this repo and branch:
    ```bash
-   GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-   setopt +o nomatch 2>/dev/null || true  # zsh compat
    SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
-   ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-test-plan-*.md 2>/dev/null | head -1
+   BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
+   TEST_PLAN=$(~/.claude/skills/gstack/bin/gstack-test-plan-find -- "$SLUG" "$BRANCH")
+   [ -n "$TEST_PLAN" ] && echo "TEST_PLAN: $TEST_PLAN" || echo "TEST_PLAN: none"
    ```
+   If stderr labels the returned plan as from another branch or an ambiguous legacy fallback, treat it as off-branch context only — do not let it override the requested scope or git diff unless it fits what you are testing.
 2. **Conversation context:** Prior `/plan-eng-review` or `/plan-ceo-review` test plans.
-3. Fall back to git diff only if neither exists.
+3. Fall back to git diff if neither exists or fits the requested scope.
 
 ### Report Artifacts Directory Setup
 
@@ -105,6 +106,16 @@ CSS-only defects may use browser evidence. Missing infrastructure stays coverage
 Use the component's name and native extension in auto-incrementing `{name}.regression-N.test.{ext}`.
 Set N to max number + 1, starting at 1; never replace an existing file.
 Keep valid red regressions; narrowly correct a proved fixture/test error or report the unresolved bug.
+
+### Re-test & Failure-as-Lead Rule (8c)
+
+Re-run the failing regression test, original failing probe, and adjacent happy path.
+On failure, treat it as an engineering lead: diagnose whether the implementation,
+probe/test, assumption, or missing evidence failed, then apply the smallest in-scope
+fix or simplification without weakening valid regressions. Revert and mark deferred
+only on non-progressing churn (failing check/test count fails to shrink, or the same
+root cause recurs after testing its premise) or an unresolved blocker; never override
+an explicit user hold.
 
 ### Commit Template (8d)
 

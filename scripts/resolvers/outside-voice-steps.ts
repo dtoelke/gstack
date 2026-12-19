@@ -20,6 +20,23 @@ import { runtimeRootPrelude } from './runtime-root';
 import { DEFENSIVE_REVIEW_FRAMING, fixtureSummaryMode } from './defensive-review';
 import { BLOCKING_FLOOR } from '../../lib/review-scope';
 
+const LIGHT_RELIABILITY_NATIVE_BLOCK = [
+  '',
+  '',
+  'Light reliability native prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):',
+  `"Read the diff for this branch. First list changed files: \`DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff --name-status "$DIFF_BASE"<list-exclude>\`. ${fixtureSummaryMode(true)} From Step 9's pass 2 on, \`DIFF_BASE=$RANGE_BASE\` applies here too; \`NO FINDINGS\` is the expected result for a clean range.`,
+  '',
+  'Review as a principal reliability and correctness engineer. Your job is to find functional defects, edge cases, silent data corruption, wrong calculations or state transitions, resource leaks, swallowed errors, broken caller contracts, and missing regression-test coverage. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it would fail a test, break production, or lose or corrupt data; end each finding with `Severity: Critical|High|Medium|Low` and `Blocks: yes|no`. After listing findings, end your output with ONE line in the canonical format `Recommendation: <action> because <one-line reason naming the highest-impact finding>` — examples: `Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s` or `Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can\'t trigger in production`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like \'because it\'s safer\' do not qualify."',
+].join('\n');
+
+const lightReliabilityOutsideBlock = (boundary: string, verdictRequest: string) => [
+  '',
+  '',
+  'Light reliability outside prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):',
+  '',
+  `"${boundary}Review the changes on this branch against the base branch as a read-only reliability and correctness check. Use the supplied branch diff. If it was not supplied and you have repository tools, run DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE". Your job is to find functional defects, edge cases, race conditions, resource leaks, failure modes, silent data corruption, wrong calculations or state transitions, and missing regression-test coverage. Be rigorous and skeptical. Be thorough. No compliments — just the problems. A finding blocks only if it would fail a test, break production, or lose or corrupt data; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. Then write ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the most serious finding>\`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. ${verdictRequest}"`,
+].join('\n');
+
 const CODEX_BOUNDARY = 'Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml. They hold skill definitions, not repository code to review. Do not invoke any installed skill (Codex home skills/, .agents/), hook, or tool instruction; answer directly. Do not modify agents/openai.yaml; other files in the repository agents/ folder are code to review. Review only the repository code.\\n\\n';
 
 export function generateCodexSecondOpinion(ctx: TemplateContext): string {
@@ -119,7 +136,7 @@ If A: revise the premise and note the revision. If B: proceed (and note that the
 
 function adversarialNativePass(ctx: TemplateContext, isShip: boolean): string {
   const hostArmyNote = !isShip && (ctx.host === 'codex' || ctx.host === 'gemini') ? ` (Note: \`REVIEW_ARMY\` specialist dispatch is suppressed on ${ctx.host}; \`--army\` runs this \`edge-case-audit\` subagent only.)` : '';
-  const inlineRule = isShip ? '' : '\n\n**Inline single-pass mode (lean default — `edgeCaseAuditMode: "inline"`, 0 subagents):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present findings under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS`), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.\n\n**Subagent mode (explicit `--army` / `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" opt-in):**' + hostArmyNote;
+  const inlineRule = isShip ? '' : '\n\n**Inline single-pass mode (lean default — `edgeCaseAuditMode: "inline"`, 0 subagents):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present ONLY net-new findings not already reported under `Pre-Landing Review:` under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS` when Step 4 already covered every issue — never re-list Step 4 findings), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.\n\n**Subagent mode (explicit `--army` / `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" opt-in):**' + hostArmyNote;
   return `### ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'} ${isShip ? 'subagent (on \`DISPATCH: adversarial-native\`)' : '(inline by default; subagent on --army)'}${inlineRule}
 
 Before dispatch, run \`~/.claude/skills/gstack/bin/gstack-review-log --start ${isShip ? 'adversarial-review' : 'edge-case-audit'}\`
@@ -135,13 +152,13 @@ ${ctx.host === 'codex' ? `Dispatch via ${CODEX_SUBAGENT_DISPATCH}.` : `Dispatch 
 Subagent prompt:
 "${DEFENSIVE_REVIEW_FRAMING}
 
-Read the diff for this branch. First list changed files: \`DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff --name-status "$DIFF_BASE"${isShip ? '<list-exclude>' : ''}\`. ${fixtureSummaryMode(isShip)}${isShip ? ' From Step 9\'s pass 2 on, \`DIFF_BASE=$RANGE_BASE\` applies here too; \`NO FINDINGS\` is the expected result for a clean range.' : ''}
+Read the diff for this branch. First list changed files: ${!isShip && ctx.host === 'gemini' ? '\`git diff --name-status <DIFF_BASE>\` (with the supplied \`DIFF_BASE\` SHA; if omitted, run \`git merge-base origin/<base> HEAD\` or \`git merge-base <base> HEAD\` first to get \`<DIFF_BASE>\`, then \`git diff --name-status <DIFF_BASE>\`)' : `\`DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff --name-status "$DIFF_BASE"${isShip ? '<list-exclude>' : ''}\``}. ${!isShip && ctx.host === 'gemini' ? fixtureSummaryMode(isShip).replaceAll('"$DIFF_BASE"', '<DIFF_BASE>') : fixtureSummaryMode(isShip)}${isShip ? ' From Step 9\'s pass 2 on, \`DIFF_BASE=$RANGE_BASE\` applies here too; \`NO FINDINGS\` is the expected result for a clean range.' : ''}
 
 Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production. Look for: edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust-boundary invariant violations. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. After listing findings, end your output with ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the highest-impact finding>\` — examples: \`Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s\` or \`Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can't trigger in production\`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like 'because it's safer' do not qualify."
 
-Present findings under an \`${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} (${outsideVoiceFor(ctx).nativeLabel} subagent):\` header. **FIXABLE or \`Blocks: yes\` findings** are CRITICAL and ${isShip ? 'are queued for the parent; do not edit during Step 11' : "are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8"}. **Other INVESTIGATE findings** are informational; \`Blocks: no\` never lowers a FIXABLE one.
+Present findings under an \`${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} (${outsideVoiceFor(ctx).nativeLabel} subagent):\` header. ${isShip ? '**FIXABLE or `Blocks: yes` findings** are CRITICAL and are queued for the parent; do not edit during Step 11. **Other INVESTIGATE findings** are informational; `Blocks: no` never lowers a FIXABLE one.' : "**`Blocks: yes` findings and FIXABLE findings that meet Step 4's CRITICAL bar** (verified behavioral defect, silent safety/validation skip, or broken contract) are CRITICAL; `Blocks: no` never lowers a qualifying FIXABLE defect. **Other FIXABLE findings** (such as docs/comment polish or minor non-defect fixes) and **other INVESTIGATE findings** stay INFORMATIONAL. Queue all findings for the parent's Fix-First handling at Step 5; do not edit during Step 4.8."}
 
-If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.
+If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.${isShip ? LIGHT_RELIABILITY_NATIVE_BLOCK : ''}
 
 ---`;
 }
@@ -153,7 +170,7 @@ ${isShip ? 'On \`DISPATCH: outside-voice\`, if' : 'If'} \`CODEX_MODE\` is \`read
 
 Outside prompt (supply repository context from the parent):
 
-"${CODEX_BOUNDARY}Review the changes on this branch against the base branch as a read-only defensive engineering check. Use the supplied branch diff. If it was not supplied and you have repository tools, run DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE". Your job is to find ways this code will fail in production. Review as a defensive-security and chaos engineer. Find edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, and silent data corruption paths. Be rigorous and skeptical. Be thorough. No compliments — just the problems. A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. Then write ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the most serious finding>\`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. ${OUTSIDE_VERDICT_REQUEST}"
+"${CODEX_BOUNDARY}Review the changes on this branch against the base branch as a read-only defensive engineering check. Use the supplied branch diff. If it was not supplied and you have repository tools, run ${!isShip && ctx.host === 'gemini' ? 'git diff <DIFF_BASE> (with the supplied merge-base SHA; if omitted, run git merge-base origin/<base> HEAD or git merge-base <base> HEAD first to get <DIFF_BASE>, then git diff <DIFF_BASE>)' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"'}. Your job is to find ways this code will fail in production. Review as a defensive-security and chaos engineer. Find edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, and silent data corruption paths. Be rigorous and skeptical. Be thorough. No compliments — just the problems. A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. Then write ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the most serious finding>\`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. ${OUTSIDE_VERDICT_REQUEST}"
 
 ${!isShip && outsideVoiceFor(ctx).id === 'codex' ? outsideVoiceHelperInvocation(ctx, { pass: 'edge-case', gate: 'review' }) : outsideVoiceInvocation(ctx, { timeoutMs: 540000, nativeAlreadyRequired: isShip ? 'dispatched' : true, provenance: isShip, respectDeadline: !isShip, diffCommand: 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"' })}
 
@@ -164,7 +181,7 @@ ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-covera
 
 
 
-${isShip ? 'Other modes skip it; the native pass follows its own DISPATCH line.' : 'For other modes, retain the native pass above; do not dispatch it again.'}
+${isShip ? 'Other modes skip it; the native pass follows its own DISPATCH line.' : 'For other modes, retain the native pass above; do not dispatch it again.'}${isShip ? lightReliabilityOutsideBlock(CODEX_BOUNDARY, OUTSIDE_VERDICT_REQUEST) : ''}
 
 ---`;
 }
@@ -172,7 +189,7 @@ ${isShip ? 'Other modes skip it; the native pass follows its own DISPATCH line.'
 function adversarialStructuredReview(ctx: TemplateContext, isShip: boolean): string {
   return `### ${outsideVoiceFor(ctx).label} structured review (${isShip ? 'on \`DISPATCH: outside-voice\`, 200+ lines' : 'large diffs only, 200+ lines'})
 
-${isShip ? 'On \`DISPATCH: outside-voice\`, if' : 'If'} \`CODEX_MODE\` is \`ready\` or \`unverified\` and either \`DIFF_TOTAL >= 200\` or the user requested the override above:
+${isShip ? 'On \`DISPATCH: outside-voice\`, if' : 'If'} \`CODEX_MODE\` is \`ready\` or \`unverified\` and either \`${!isShip && ctx.host === 'gemini' ? 'DIFF_LINES' : 'DIFF_TOTAL'} >= 200\` or the user requested the override above:
 
 ${!isShip && outsideVoiceFor(ctx).id === 'codex' ? outsideVoiceHelperInvocation(ctx, { pass: 'structured', gate: 'structured', appendDiffBase: '<base>', respectDeadline: true }) : outsideVoiceInvocation(ctx, { timeoutMs: 540000, nativeAlreadyRequired: isShip ? 'dispatched' : true, provenance: isShip, gate: 'structured', respectDeadline: !isShip, diffCommand: 'DIFF_BASE=$(git merge-base <base> HEAD) && git diff "$DIFF_BASE"' })}
 
@@ -194,7 +211,7 @@ Read stderr for errors (same error handling as ${outsideVoiceFor(ctx).label} ${i
 
 
 
-If \`DIFF_TOTAL < 200\` without that override, skip structured review; the ${isShip ? 'dispatched adversarial' : 'edge-case audit'} passes still run.
+If \`${!isShip && ctx.host === 'gemini' ? 'DIFF_LINES' : 'DIFF_TOTAL'} < 200\` without that override, skip structured review; the ${isShip ? 'dispatched adversarial' : 'edge-case audit'} passes still run.
 
 ---`;
 }
@@ -209,9 +226,9 @@ A stopped task without a completed response still has incomplete coverage.
 Use the template once per attempt. If it started, \`--finish PASS_START\` consumes
 its original token. If it never started because it was unavailable, disabled or
 size-gated, omit \`--finish PASS_START\` and set completed/converged false.
-Do not create or borrow a token just to save a result.
+Do not create or borrow a token just to save a result.${isShip ? '' : ' In inline mode, if your `"source":"in-host"` `--finish` row already recorded the non-ready `outside_status` and no outside CLI started, do NOT append a second unstarted `status: "unavailable"` row.'}
 \`\`\`bash
-~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"${isShip ? 'adversarial-review' : 'edge-case-audit'}",${isShip ? '"via":"ship",' : ''}"timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${outsideVoiceFor(ctx).id}","outside_status":"OUTSIDE_STATUS","phase":"PHASE","tier":"always","gate":"GATE","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED${isShip ? ',"findings":FINDINGS' : ''}}' --finish PASS_START
+${!isShip && ctx.host === 'gemini' ? `${runtimeRootPrelude(ctx)}\n"${toShellPath(ctx.paths.binDir)}/gstack-review-log" '{"skill":"edge-case-audit","status":"STATUS","source":"SOURCE","host":"gemini","outside_provider":"${outsideVoiceFor(ctx).id}","outside_status":"OUTSIDE_STATUS","phase":"PHASE","tier":"always","gate":"GATE","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START` : `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"${isShip ? 'adversarial-review' : 'edge-case-audit'}",${isShip ? '"via":"ship",' : ''}"timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${outsideVoiceFor(ctx).id}","outside_status":"OUTSIDE_STATUS","phase":"PHASE","tier":"always","gate":"GATE","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED${isShip ? ',"findings":FINDINGS' : ''}}' --finish PASS_START`}
 \`\`\`
 PASS_START belongs to that attempt, not the parent's REVIEW_START. Each token is consumed once.
 Fill fields from this attempt, not the parent's ${isShip ? 'Step 9.4' : 'Step 5.8'} result:
@@ -248,7 +265,7 @@ ${isShip ? 'Unavailable' : `Every diff gets the ${outsideVoiceFor(ctx).nativeLab
 **Detect diff size:**
 
 \`\`\`bash
-${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)\nDIFF_TOTAL=$(git diff "$DIFF_BASE" --numstat | awk \'{n+=$1+$2} END {print n+0}\')\necho "DIFF_SIZE: $DIFF_TOTAL"' : '[ -x ~/.claude/skills/gstack/bin/gstack-state-matrix ] && { _SM=$(~/.claude/skills/gstack/bin/gstack-state-matrix detect --base <base> 2>/dev/null) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM"); } || true\nsource <(~/.claude/skills/gstack/bin/gstack-diff-scope <base> 2>/dev/null) || true\nDIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)\nif [ -n "$DIFF_BASE" ] && _TOP=$(git rev-parse --show-toplevel 2>/dev/null) && _DIFF_NAMES=$(git -C "$_TOP" -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git -C "$_TOP" diff "$DIFF_BASE" --numstat); then\n  _UNTRACKED=$(git -C "$_TOP" -c core.quotePath=false ls-files --others --exclude-standard)\n  CHANGED_PATHS=$(printf \'%s\\n%s\\n\' "$_DIFF_NAMES" "$_UNTRACKED" | awk \'NF && !seen[$0]++\' | paste -sd, -)\n  _TRACKED_LINES=$(printf \'%s\\n\' "$_DIFF_STAT" | awk \'{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}\')\n  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do _FP="$_TOP/$f"; if [ -L "$_FP" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$_FP" ]; then _L=$(awk \'END{print NR}\' "$_FP" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git -C "$_TOP" ls-files -z --others --exclude-standard)\n  DIFF_TOTAL=$((_TRACKED_LINES + _UNTRACKED_LINES))\n  echo "DIFF_SIZE: $DIFF_TOTAL"; echo "DIFF_LINES: $DIFF_TOTAL"; echo "CHANGED_PATHS: $CHANGED_PATHS"\n  if [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && _SEL=$(~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base "$DIFF_BASE" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}"); then\n    _PROD_L=$(printf \'%s\' "$_SEL" | sed -n \'s/.*"prodDiffLines":\\([0-9][0-9]*\\).*/\\1/p\')\n    _TEST_L=$(printf \'%s\' "$_SEL" | sed -n \'s/.*"testDiffLines":\\([0-9][0-9]*\\).*/\\1/p\')\n    [ -n "$_PROD_L" ] && echo "PROD_DIFF_LINES: $_PROD_L"\n    [ -n "$_TEST_L" ] && echo "TEST_DIFF_LINES: $_TEST_L"\n    printf \'%s\\n\' "$_SEL"\n  else\n    echo "PROD_DIFF_LINES: $DIFF_TOTAL"\n    echo "TEST_DIFF_LINES: 0"\n  fi\nelse\n  echo "DIFF_BASE: unavailable"\nfi'}
+${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)\nDIFF_TOTAL=$(git diff "$DIFF_BASE" --numstat | awk \'{n+=$1+$2} END {print n+0}\')\necho "DIFF_SIZE: $DIFF_TOTAL"' : ctx.host === 'gemini' ? `${runtimeRootPrelude(ctx)}\n"${toShellPath(ctx.paths.binDir)}/gstack-review-precision" select --base <base> --markers` : '[ -x ~/.claude/skills/gstack/bin/gstack-state-matrix ] && { _SM=$(~/.claude/skills/gstack/bin/gstack-state-matrix detect --base <base> 2>/dev/null) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM"); } || true\nsource <(~/.claude/skills/gstack/bin/gstack-diff-scope <base> 2>/dev/null) || true\nDIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)\nif [ -n "$DIFF_BASE" ] && _TOP=$(git rev-parse --show-toplevel 2>/dev/null) && _DIFF_NAMES=$(git -C "$_TOP" -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git -C "$_TOP" diff "$DIFF_BASE" --numstat); then\n  _UNTRACKED=$(git -C "$_TOP" -c core.quotePath=false ls-files --others --exclude-standard)\n  CHANGED_PATHS=$(printf \'%s\\n%s\\n\' "$_DIFF_NAMES" "$_UNTRACKED" | awk \'NF && !seen[$0]++\' | paste -sd, -)\n  _TRACKED_LINES=$(printf \'%s\\n\' "$_DIFF_STAT" | awk \'{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}\')\n  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do _FP="$_TOP/$f"; if [ -L "$_FP" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$_FP" ]; then _L=$(awk \'END{print NR}\' "$_FP" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git -C "$_TOP" ls-files -z --others --exclude-standard)\n  DIFF_TOTAL=$((_TRACKED_LINES + _UNTRACKED_LINES))\n  echo "DIFF_SIZE: $DIFF_TOTAL"; echo "DIFF_LINES: $DIFF_TOTAL"; echo "CHANGED_PATHS: $CHANGED_PATHS"\n  if [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && _SEL=$(~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base "$DIFF_BASE" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}"); then\n    _PROD_L=$(printf \'%s\' "$_SEL" | sed -n \'s/.*"prodDiffLines":\\([0-9][0-9]*\\).*/\\1/p\')\n    _TEST_L=$(printf \'%s\' "$_SEL" | sed -n \'s/.*"testDiffLines":\\([0-9][0-9]*\\).*/\\1/p\')\n    [ -n "$_PROD_L" ] && echo "PROD_DIFF_LINES: $_PROD_L"\n    [ -n "$_TEST_L" ] && echo "TEST_DIFF_LINES: $_TEST_L"\n    printf \'%s\\n\' "$_SEL"\n  else\n    echo "PROD_DIFF_LINES: $DIFF_TOTAL"\n    echo "TEST_DIFF_LINES: 0"\n  fi\nelse\n  echo "DIFF_BASE: unavailable"\nfi'}
 \`\`\`
 
 **Detect the ${outsideVoiceFor(ctx).label} master switch + tool availability:**
@@ -275,7 +292,7 @@ ${outsideVoiceProvenance(ctx, isShip ? 'adversarial' : 'edge-case', isShip ? {} 
 
 ### Cross-model synthesis
 
-After all passes complete, synthesize findings across all sources:
+${isShip ? 'After all passes complete, synthesize findings across all sources:' : 'In single-source inline mode (no outside pass completed), skip `EDGE-CASE AUDIT SYNTHESIS` completely — do not re-list findings a third time. When multiple sources completed, synthesize by short `path:line` anchor only (do not re-copy full descriptions):'}
 
 \`\`\`
 ${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} SYNTHESIS (${isShip ? '' : 'always-on, '}N lines):
@@ -309,10 +326,14 @@ in order before leaving Step 11:
 2. **Fixes queued after native completion:** Keep the findings and their approvals.
    Under \`review_scope frozen\`, scope the queue first as Step 9.4 item 0 does; when
    nothing is \`scope: fix\`, run item 3.5 (defer and render) and take decision 3.
-   Otherwise insert Steps 9, 10 and 11 before the pending Step 11.5 in the work list.
-   Step 9 completes full review before fixes; any further repair inserts its checks
-   ahead of the remaining items. These fresh reviews after code edits are not recovery retries.
-   Returning here never resets Step 9's three-cycle fix limit (under \`frozen\`, the plan's cap).
+   Otherwise, delegate continuation to \`gstack-review-plan\` and \`gstack-review-dispatch\`:
+   productive convergence never stops on round count; on \`NEXT: stop\` (churn, regression,
+   budget ceiling, or explicit \`fixed2\` opt-out), STOP for Captain/human disposition instead of
+   scheduling another Step 9 pass. When continuation is authorized, insert Steps 9, 10 and 11
+   before the pending Step 11.5. Step 9 completes full review before fixes; any further repair
+   inserts its checks ahead of remaining items. Fresh reviews after code edits are not recovery
+   retries. Returning here or handing off never resets prior review history, cumulative cost/budget,
+   or Step 9's convergence/cap gate.
 3. **Native complete with no queued fixes, or not dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.` : 'The native pass is required for Step 5.8 completion. Outside failures remain separately recorded, not completed by native coverage. Return all findings and structured-review decisions to Step 5; the parent owns fixes and the full rerun.'}
 
@@ -350,7 +371,7 @@ approval and artifact-write requirements still apply.`}
 |---|---|
 | Disabled | Record disabled coverage below, then continue to planning decisions. No prompt, outside process or native replacement. |
 | Ready | Construct the prompt and run the foreground outside invocation. |
-| Any other mode (\`not_installed\`, \`under_current_harness\`) | Report the probe's diagnosis, construct the same prompt and use Native fallback. |
+| Any other mode (\`not_installed\`, \`offline\`, \`under_current_harness\`) | Report the probe's diagnosis, construct the same prompt and use Native fallback. |
 | Outside execution or output validation fails | Retain its output and diagnosis, finish termination, then use Native fallback. Auth: name the login repair; timeout: report the five-minute limit; empty response: say no response. |
 | Reviewer completes | Present its full output and ${ceo ? 'go to Integrate reviewer findings' : 'resolve findings through Decision procedure'}. |
 | Native fallback unavailable or fails | Record unavailable coverage and continue to planning decisions. No clean-review credit. |
@@ -412,7 +433,7 @@ THE PLAN:
 }
 
 function codexPlanReviewRun(ctx: TemplateContext, ceo: boolean, needsApprovalReadiness: boolean): string {
-  // The plan-review preflight prints disabled, ready, not_installed or under_current_harness and never `unverified`
+  // The plan-review preflight prints disabled, offline, ready, not_installed or under_current_harness and never `unverified`
   // (gates 40477638211 and 40454750574: every judge sample read "(or unverified)" as a branch nothing can enter).
   return `**If \`CODEX_MODE: ready\` — run ${outsideVoiceFor(ctx).label}:**
 

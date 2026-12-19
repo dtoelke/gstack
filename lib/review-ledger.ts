@@ -17,11 +17,36 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief';
+import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief-check';
+import { isStateMatrixRecord } from './state-matrix';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
+import { GATE_OUTCOMES } from './gate-outcomes';
+import { detectReturnedRefusal } from './outside-review-result';
 
-export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep'; [k: string]: unknown }
+export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
+export interface ReviewBlockedRecord {
+  kind: ReviewBlockedKind;
+  reader: string;
+  role: string;
+  pass: string;
+  brief_sha: string;
+  reason: string;
+  review_complete: false;
+  next_action: string;
+  tree?: string;
+  code?: string;
+}
+export const DEFAULT_BLOCKED_NEXT_ACTION: Record<ReviewBlockedKind, string> = {
+  pre_dispatch_incompatible: GATE_OUTCOMES.pre_dispatch_incompatible.next_action ?? 'escalate_to_owner_for_brief_or_scope_repair',
+  returned_refusal: GATE_OUTCOMES.review_refused.next_action ?? 'escalate_to_owner_for_refused_review',
+};
+export function formatReviewBlockedLine(r: Pick<ReviewBlockedRecord, 'kind' | 'role' | 'pass' | 'brief_sha' | 'next_action' | 'reason'>): string {
+  const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
+  return `REVIEW_BLOCKED: kind=${r.kind} role=${r.role} pass=${r.pass} brief_sha=${r.brief_sha} review_complete=false next_action=${oneLine(r.next_action)} reason=${JSON.stringify(oneLine(r.reason))}`;
+}
+
+export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep' | 'cancelled' | 'blocked' | 'stage-resumed'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
 /** A reader key's role: its first segment before a name (`/`) or a slice of an over-ceiling diff (`#i/k`, lib/review-slices.ts). */
 export const roleOf = (reader: string) => reader.split(/[/#]/)[0]!;
@@ -44,6 +69,105 @@ export function recordSent(ledger: string, reader: string, sentText: string): { 
   const ok = rendered === sent;
   appendEvent(ledger, { event: 'sent', reader, sha256: sent, rendered, match: ok });
   return { ok, rendered, sent };
+}
+
+/** Whether a reader's latest rendered episode was validly cancelled (terminal until a replacement render). */
+export function activeCancel(events: LedgerEvent[], reader: string): { reason: string; rendered: string } | null {
+  const at = events.reduce((last, e, i) => (e.event === 'rendered' && e.reader === reader ? i : last), -1);
+  if (at < 0) return null;
+  const rendered = typeof events[at]!.sha256 === 'string' ? events[at]!.sha256 : '';
+  if (!rendered) return null;
+  const inside = events.slice(at + 1).filter(e => e.reader === reader);
+  const idx = inside.findIndex(e => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === rendered);
+  if (idx < 0) return null;
+  if (inside.slice(0, idx).some(e => e.event === 'output' || e.event === 'quarantined')) return null;
+  return { reason: String(inside[idx]!.reason).trim(), rendered };
+}
+
+/** Record an intentionally stopped brief before collection; refuses missing renders, collected outputs, duplicates and open prompt mismatches. */
+export function recordCancelled(ledger: string, reader: string, reason: string): { ok: true; rendered: string } | { ok: false; error: string } {
+  const why = reason.trim();
+  if (!why) return { ok: false, error: 'cancel requires a non-empty reason' };
+  const events = readLedger(ledger);
+  const at = events.reduce((last, e, i) => (e.event === 'rendered' && e.reader === reader ? i : last), -1);
+  if (at < 0) return { ok: false, error: `no rendered brief for ${reader} in ${ledger}` };
+  const r = events[at]!;
+  const rendered = typeof r.sha256 === 'string' ? r.sha256 : '';
+  if (!rendered) return { ok: false, error: `rendered brief for ${reader} has no sha256` };
+  const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > at && e.reader === reader);
+  if (inside.some(({ e }) => e.event === 'output')) return { ok: false, error: `${reader} already has a collected output in this episode; cancelling cannot discard outputs` };
+  if (inside.some(({ e }) => e.event === 'quarantined')) return { ok: false, error: `${reader} is already quarantined in this episode` };
+  if (inside.some(({ e }) => e.event === 'cancelled')) return { ok: false, error: `${reader} is already cancelled in this episode` };
+  const sent = inside.filter(({ e }) => e.event === 'sent');
+  const mismatched = sent.some(s => s.e.sha256 !== r.sha256 && !inside.some(({ e, i }) => i > s.i && e.event === 'sent' && e.sha256 === r.sha256));
+  if (mismatched) return { ok: false, error: `${reader} has an unvoided prompt mismatch in this episode; re-send verbatim or start a fresh pass` };
+  appendEvent(ledger, { event: 'cancelled', reader, reason: why, rendered });
+  return { ok: true, rendered };
+}
+
+/** Whether a reader's latest rendered episode was blocked before dispatch (pre_dispatch_incompatible). */
+export function activeBlocked(events: LedgerEvent[], reader: string): ReviewBlockedRecord | null {
+  const at = events.reduce((last, e, i) => (e.event === 'rendered' && e.reader === reader ? i : last), -1);
+  if (at < 0) return null;
+  const r = events[at]!;
+  const rendered = typeof r.sha256 === 'string' ? r.sha256 : '';
+  if (!rendered) return null;
+  const inside = events.slice(at + 1).filter(e => e.reader === reader);
+  const idx = inside.findIndex(e => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.brief_sha === rendered);
+  if (idx < 0) return null;
+  if (inside.slice(0, idx).some(e => e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled')) return null;
+  const b = inside[idx]!;
+  return {
+    kind: 'pre_dispatch_incompatible',
+    reader,
+    role: roleOf(reader),
+    pass: typeof b.pass === 'string' && b.pass.trim() ? b.pass.trim() : (typeof r.pass === 'string' && r.pass.trim() ? r.pass.trim() : 'none'),
+    brief_sha: rendered,
+    reason: String(b.reason).trim(),
+    review_complete: false,
+    next_action: typeof b.next_action === 'string' && b.next_action.trim() ? b.next_action.trim() : DEFAULT_BLOCKED_NEXT_ACTION.pre_dispatch_incompatible,
+  };
+}
+
+/**
+ * Record a fail-closed pre-dispatch prompt incompatibility for a rendered brief that was never sent.
+ * Refuses unrendered readers, briefs already sent or collected, duplicates, and invalid actions.
+ */
+export function recordPreDispatchIncompatible(
+  ledger: string,
+  reader: string,
+  opts: { pass?: string; reason: string; nextAction?: string },
+): { ok: true; record: ReviewBlockedRecord } | { ok: false; error: string } {
+  const why = opts.reason.trim();
+  if (!why) return { ok: false, error: 'incompatible requires a non-empty reason' };
+  const nextAction = opts.nextAction?.trim() || DEFAULT_BLOCKED_NEXT_ACTION.pre_dispatch_incompatible;
+  if (!/^[^\s\x00-\x1f]+$/.test(nextAction)) return { ok: false, error: 'next_action must be a single non-whitespace token' };
+  const events = readLedger(ledger);
+  const at = events.reduce((last, e, i) => (e.event === 'rendered' && e.reader === reader ? i : last), -1);
+  if (at < 0) return { ok: false, error: `no rendered brief for ${reader} in ${ledger}` };
+  const r = events[at]!;
+  const rendered = typeof r.sha256 === 'string' ? r.sha256 : '';
+  if (!rendered) return { ok: false, error: `rendered brief for ${reader} has no sha256` };
+  const inside = events.slice(at + 1).filter(e => e.reader === reader);
+  if (inside.some(e => e.event === 'sent')) return { ok: false, error: `${reader} was already sent in this episode; post-dispatch refusals are recorded via collect (returned_refusal), not incompatible (pre_dispatch_incompatible)` };
+  if (inside.some(e => e.event === 'output')) return { ok: false, error: `${reader} already has a collected output in this episode` };
+  if (inside.some(e => e.event === 'quarantined')) return { ok: false, error: `${reader} is already quarantined in this episode` };
+  if (inside.some(e => e.event === 'cancelled')) return { ok: false, error: `${reader} is already cancelled in this episode` };
+  if (inside.some(e => e.event === 'blocked')) return { ok: false, error: `${reader} is already recorded blocked in this episode` };
+  const pass = opts.pass?.trim() || (typeof r.pass === 'string' && r.pass.trim() ? r.pass.trim() : 'none');
+  if (!/^[^\s\x00-\x1f]+$/.test(pass)) return { ok: false, error: 'pass must be a single non-whitespace token' };
+  const record: ReviewBlockedRecord = {
+    kind: 'pre_dispatch_incompatible',
+    reader,
+    role: roleOf(reader),
+    pass,
+    brief_sha: rendered,
+    reason: why,
+    review_complete: false,
+    next_action: nextAction,
+  };
+  appendEvent(ledger, { event: 'blocked', ...record });
+  return { ok: true, record };
 }
 
 /** Severity ranks across the voices' vocabularies; a label with no severity (FIXABLE, INVESTIGATE) ranks 0. */
@@ -103,7 +227,8 @@ const STATED_SEVERITY = new RegExp(`(?<![A-Za-z0-9])Severity\\**\\s*:?\\s*\\**\\
  * ("1. Drops rows (q.ts:7). Severity: Low", "(t.md:3) Severity: Low", "- Severity: P0"), its label closing the clause. With one present a severity word in the body never raises the label (GST-976); prose that mentions a
  * severity ("pass 1 had Severity: Low", "filed at severity low", "(Severity: Low in pass 1)") is not a field.
  */
-const SEVERITY_FIELD = new RegExp(`(?:^(?:[-*+>]\\s+|\\d+[.)]\\s+)?\\**\\s*Severity\\**\\s*:?\\s*\\**\\s*((?:${LABELS})(?:\\s*[/→]\\s*\\**\\s*(?:${LABELS}))*)(?![A-Za-z0-9])|(?:[.;,|()]["'”’\`]*\\s*|\\s[—–-]\\s*)\\**\\s*Severity\\**\\s*:\\s*\\**\\s*((?:${LABELS})(?:\\s*[/→]\\s*\\**\\s*(?:${LABELS}))*)(?![A-Za-z0-9])(?=\\**\\s*(?:$|[.;,|()*—–]|-\\s|Blocks)))`, 'gi');
+const LEGACY_SEVERITY_FIELD = new RegExp(`(?:^(?:[-*+>]\\s+|\\d+[.)]\\s+)?\\**\\s*Severity\\**\\s*:?\\s*\\**\\s*((?:${LABELS})(?:\\s*[/→]\\s*\\**\\s*(?:${LABELS}))*)(?![A-Za-z0-9])|(?:[.;,|()]["'”’\`]*\\s*|\\s[—–-]\\s*)\\**\\s*Severity\\**\\s*:\\s*\\**\\s*((?:${LABELS})(?:\\s*[/→]\\s*\\**\\s*(?:${LABELS}))*)(?![A-Za-z0-9])(?=\\**\\s*(?:$|[.;,|()*—–]|-\\s|Blocks)))`, 'gi');
+const SEVERITY_FIELD = new RegExp(`(?:(?:^|\\| )(?:[-*+>]\\s+|\\d+[.)]\\s+)?\\**\\s*Severity\\**\\s*:?\\s*\\**\\s*((?:${LABELS})(?:\\s*[/→]\\s*\\**\\s*(?:${LABELS}))*)(?![A-Za-z0-9])|(?:[.;,|()]["'”’\`]*\\s*|\\s[—–-]\\s*)\\**\\s*Severity\\**\\s*:\\s*\\**\\s*((?:${LABELS})(?:\\s*[/→]\\s*\\**\\s*(?:${LABELS}))*)(?![A-Za-z0-9])(?=\\**\\s*(?:$|[.;,|()*—–]|-\\s|Blocks)))`, 'gi');
 /**
  * A label leading its line past list, quote, heading, emphasis and emoji marks (one mark per step, so a long divider stays linear)
  * and an optional file:line, closed by a mark or a separator, or by a space, comma or parenthesis after an all-caps word ("[P0] …",
@@ -221,8 +346,25 @@ export interface MergedLine { id: string; reader: string; label: string; stated?
  * there only by a field, lead label, heading or JSON: a file:line, a list item or the FIXABLE or INVESTIGATE tag does not (GST-2972: a
  * reader confirming code names its lines). Elsewhere it collects as above. A line led by a bold, unlabelled lead ("**1. Coverage:** …") is read for a closing summary after it.
  */
-function parseLabelled(reader: string, output: string, fixableRaises: boolean): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
-  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string };
+/** A bulleted key-value attribute line (`- **Classification:** FIXABLE`, `- **Location:** a.ts:4`, `- Fix: clamp to 0`). */
+const KEY_BULLET = /^[-*+]\s+(?:\*\*([A-Za-z][A-Za-z0-9 _/()-]{0,30})(?::\*\*|\*\*:)|([A-Za-z][A-Za-z0-9 _/()-]{0,30}):)(?:\s|$)/;
+const CLASSIFICATION_BULLET_KEYS = new Set(['classification', 'category', 'class', 'type', 'tag', 'disposition']);
+const FIELD_BULLET_KEYS = new Set([
+  'location', 'file', 'files', 'line', 'lines', 'where', 'path', 'locus', 'symbol', 'function',
+  'problem', 'issue', 'finding', 'bug', 'defect', 'detail', 'details', 'description', 'summary', 'what', 'why', 'cause', 'root cause', 'mechanism', 'behavior', 'observed', 'expected', 'trigger', 'repro', 'reproduction', 'scenario', 'failure mode',
+  'impact', 'risk', 'effect', 'consequence', 'blast radius', 'confidence', 'scope', 'affected', 'reachability',
+  'fix', 'remediation', 'resolution', 'suggestion', 'recommendation', 'mitigation', 'action', 'change', 'patch', 'workaround', 'verification', 'test', 'tests',
+  'evidence', 'proof', 'notes', 'note', 'context', 'rationale', 'tradeoff', 'status', 'reference', 'references',
+]);
+const bulletKeyOf = (t: string): string | null => {
+  const m = KEY_BULLET.exec(t);
+  if (!m) return null;
+  const key = (m[1] ?? m[2]!).trim().toLowerCase().replace(/\s+/g, ' ');
+  return rank(key) === null ? key : null;
+};
+
+function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupFieldBullets = true): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
+  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; bulletKeys?: Set<string> };
   const out: Finding[] = [];
   let section: string | null = null;
   let sound = false;
@@ -231,12 +373,14 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean): 
   let gap = false;
   let prev = '';
   let treeSeen = false;
+  let prevBulletKeys: string[] | null = null;
   const role = roleOf(reader);
   const named = (l: string) => (role === 'adversarial-native' && l.toUpperCase() === 'FIXABLE' ? 'CRITICAL' : l);
   const strongestOf = (labels: Array<string | undefined>) => labels.reduce<string | undefined>((a, b) => (a === undefined ? b : b === undefined ? a : stronger(a, b)), undefined);
   const strongest = (t: string) => strongestOf([...t.matchAll(ALL_LABELS)].map(m => named(m[1]!)));
   const namesOnly = (t: string) => { const at = nameUses(t); const ms = [...t.matchAll(ALL_LABELS)]; return ms.length > 0 && ms.every(m => at.has(m.index!)); };
-  const fieldOf = (t: string) => { const ls = [...t.matchAll(SEVERITY_FIELD)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && (fixableRaises || role !== 'adversarial-native' || rank(ls[0]!)) ? ls[0] : undefined; };
+  const severityFieldRe = groupFieldBullets ? SEVERITY_FIELD : LEGACY_SEVERITY_FIELD;
+  const fieldOf = (t: string) => { const ls = [...t.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && (fixableRaises || role !== 'adversarial-native' || rank(ls[0]!)) ? ls[0] : undefined; };
   const critical = (t: string) => BLOCKS_YES.test(t) || (fixableRaises && role === 'adversarial-native' && /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(t));
   const leadOf = (t: string) => { const l = LEAD_LABEL.exec(t)?.[1]; return l === undefined || !fixableRaises ? l : named(l); };
   const labelOf = (t: string, continued: boolean) => {
@@ -251,14 +395,14 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean): 
   const push = (label: string, raw: string, fields: string[] = [], lead?: string): Finding => { const f = { label, raw, fields: new Set(fields), list: LIST_ITEM.test(raw), lead }; out.push(f); return f; };
   for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
     const t = line.trim();
-    if (!t) { gap = true; prev = ''; continue; }
+    if (!t) { gap = true; prev = ''; prevBulletKeys = null; continue; }
     if (!treeSeen && isReviewedTreeLine(t)) { treeSeen = true; continue; }
     const afterGap = gap;
     const continued = !!prev && !HEADING.test(prev) && (EXCEPTION.test(prev) || !/[.!?…}]["'”’)\]*_`]*$/.test(prev));
     const before = prev;
     prev = t;
     gap = false;
-    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; continue; }
+    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevBulletKeys = null; continue; }
     const indented = line !== line.trimStart();
     const label = labelOf(t, continued);
     const blocks = BLOCKS_YES.test(t);
@@ -267,8 +411,10 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean): 
     const meta = listItem && locus ? null : META.exec(t);
     if (meta) {
       const field = meta[1]!.toLowerCase();
+      prevBulletKeys = null;
       if (current && !current.fields.has(field)) {
         current.fields.add(field);
+        if (field === 'severity' && (blocks || t.match(BLOCKS_FIELD))) current.fields.add('blocks');
         if (blocks) current.label = 'CRITICAL';
         else if (field === 'severity' && fieldOf(t) !== undefined && !critical(current.raw)) current.label = strongestOf([current.lead, label])!;
         else if (label) current.label = stronger(current.label, label);
@@ -278,12 +424,12 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean): 
       continue;
     }
     const heading = LABEL_HEADING.exec(t);
-    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; continue; }
-    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; continue; }
+    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; prevBulletKeys = null; continue; }
+    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; prevBulletKeys = null; continue; }
     if (sound && !indented && !/^[-*+]\s/.test(t)) sound = false;
     if (sound && !(LEAD_LABEL.test(t) || SEVERITY_TAG.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t) || t.startsWith('{'))) { current = null; head = t; continue; }
     const field = fieldOf(t);
-    if (!afterGap && current?.heading && !current.fields.size && (field !== undefined || t.match(BLOCKS_FIELD)) && !ANY_LABEL.test(t.replace(SEVERITY_FIELD, ' '))
+    if (!afterGap && current?.heading && !current.fields.size && (field !== undefined || t.match(BLOCKS_FIELD)) && !ANY_LABEL.test(t.replace(severityFieldRe, ' '))
       && !LIST_ITEM.test(t) && !LOCUS.test(t) && !HEADING.test(t) && !NUMBERED_HEAD.test(t) && !t.startsWith('{')
       && ![...current.raw.split(' | ')[0]!.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4)) {
       current.raw += ` | ${t}`;
@@ -298,10 +444,22 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean): 
       try {
         const o = JSON.parse(t) as Record<string, unknown>;
         if (typeof o.severity === 'string') { current = push(o.severity, t, [], o.severity); continue; }
+        if ((role === 'specialist' || role === 'specialist-batched' || role === 'adversarial-native') && isStateMatrixRecord(o)) { current = null; continue; }
       } catch { /* prose that starts with a brace */ }
     }
     const detail = listItem && /^[-*+]\s/.test(t) && !locus && !label && !section && !!current && !current.list && !current.fields.size;
     if (detail && !blocks) { current!.raw += ` | ${t}`; continue; }
+    const bKey = groupFieldBullets && /^[-*+]\s/.test(t) ? bulletKeyOf(t) : null;
+    const knownFieldBullet = bKey !== null && FIELD_BULLET_KEYS.has(bKey) && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD);
+    const fieldBullet = groupFieldBullets && !afterGap && /^[-*+]\s/.test(t) && !blocks && !section
+      && !!current?.bulletKeys && !current.fields.size
+      && (bKey !== null ? !current.bulletKeys.has(bKey) && (knownFieldBullet || (!label && !locus)) : !label && !locus);
+    if (fieldBullet) {
+      if (bKey !== null) current!.bulletKeys!.add(bKey);
+      current!.raw += ` | ${t}`;
+      if (label) current!.label = stronger(current!.label, label);
+      continue;
+    }
     if (afterGap && current?.heading && !current.fields.size && !LIST_ITEM.test(t) && !HEADING.test(t) && !NUMBERED_HEAD.test(t) && !LEAD_LABEL.test(t) && !LOCUS.test(t)) {
       current.raw += ` | ${t}`;
       if (blocks) current.label = 'CRITICAL';
@@ -334,19 +492,32 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean): 
       if (continued) current.context = before;
       current.heading = !indented && NUMBERED_HEAD.test(t);
       current.item = role === 'adversarial-native' && !indented && /^\d+[.)]\s/.test(t) && field === undefined && !t.match(BLOCKS_FIELD);
+      const hasCritWord = [...t.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
+      if (bKey && CLASSIFICATION_BULLET_KEYS.has(bKey) && !blocks && !locus && !hasCritWord && field === undefined && !t.match(BLOCKS_FIELD)) {
+        current.bulletKeys = new Set([bKey, ...(!afterGap && prevBulletKeys ? prevBulletKeys : [])]);
+      }
+      prevBulletKeys = null;
       if (!indented) head = t;
       continue;
     }
     if (blocks && !t.startsWith('{')) {
+      prevBulletKeys = null;
       if (current) { current.label = 'CRITICAL'; current.raw += ` | ${t}`; continue; }
       current = push('CRITICAL', head && head !== t ? `${head} | ${t}` : t);
       continue;
     }
+    if (!current && bKey !== null && !afterGap) {
+      (prevBulletKeys ??= []).push(bKey);
+    } else if (!current && bKey !== null) {
+      prevBulletKeys = [bKey];
+    } else if (!current) {
+      prevBulletKeys = null;
+    }
     if (!fresh && !current && (!LIST_ITEM.test(head) || locus)) head = t;
   }
   const unblocked = (f: Finding) => fixableRaises || role !== 'adversarial-native' || !(f.fixable || f.label.toUpperCase() === 'FIXABLE' || /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(f.raw)) || statesNoBlocks(f.raw);
-  const relaxed = fixableRaises && role === 'adversarial-native' ? parseLabelled(reader, output, false) : undefined;
-  const statesSeverity = (raw: string) => { const ls = [...raw.matchAll(SEVERITY_FIELD)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && !!rank(ls[0]); };
+  const relaxed = fixableRaises && role === 'adversarial-native' ? parseLabelled(reader, output, false, groupFieldBullets) : undefined;
+  const statesSeverity = (raw: string) => { const ls = [...raw.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && !!rank(ls[0]); };
   const shaped = (f: Finding, tag = true, loci = true) => f.section || f.heading || [...f.raw.split(' | '), f.context ?? ''].some(t => t.startsWith('{') || LEAD_LABEL.test(t) || META.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t)
     || (loci && (LOCUS.test(t) || PATH_LOCUS.test(t))) || (tag && role === 'adversarial-native' && /(?<![A-Za-z0-9])(?:FIXABLE|INVESTIGATE)(?![A-Za-z0-9])/i.test(t)));
   return out.map((f, i) => {
@@ -377,11 +548,11 @@ const blockingRow = (f: { label: string; raw: string }) => (rank(f.label) ?? 0) 
  * status a finding already has (`noted CRITICAL duplicates`, `a deferred CRITICAL`, #4553): a scope list or passed check the lead
  * may lower with a reason, though `- Two P0 findings remain unfixed.` has the same shape, so it still blocks until judged.
  */
-export function parseReply(reader: string, output: string, fixableRaises = true, asked = false): { findings: ReplyFinding[]; verdict?: VerdictCheck } {
+function parseReplyWithMode(reader: string, output: string, fixableRaises = true, asked = false, groupFieldBullets = true): { findings: ReplyFinding[]; verdict?: VerdictCheck } {
   const verdict = asked ? parseVerdict(output) : undefined;
   const text = asked ? withoutVerdictLines(output) : output;
   const clean = text.split('\n').some(l => /^NO FINDINGS\.?$/.test(l.trim()));
-  const rows = parseLabelled(reader, text, fixableRaises).filter(r => r.shaped || !clean).map(r => clean ? { ...r, anchored: r.fielded } : r);
+  const rows = parseLabelled(reader, text, fixableRaises, groupFieldBullets).filter(r => r.shaped || !clean).map(r => clean ? { ...r, anchored: r.fielded } : r);
   if (verdict?.state !== 'valid') {
     const findings = rows.map(({ label, raw }) => ({ label, raw }));
     return { findings, ...(verdict ? { verdict: { state: verdict.state, parsed: findings.filter(blockingRow).length, ...(verdict.state === 'malformed' ? { why: verdict.why } : {}) } } : {}) };
@@ -399,6 +570,91 @@ export function parseReply(reader: string, output: string, fixableRaises = true,
     if (rest > 0) findings.push({ label: 'CRITICAL', raw: `${note}; ${rest} declared blocker${rest === 1 ? '' : 's'} with no location named`, synthetic: true });
   }
   return { findings, verdict: { state: 'valid', parsed, declared: n, agrees: n === parsed } };
+}
+
+export function parseReply(reader: string, output: string, fixableRaises = true, asked = false): { findings: ReplyFinding[]; verdict?: VerdictCheck } {
+  return parseReplyWithMode(reader, output, fixableRaises, asked, true);
+}
+
+const advanceParts = (mParts: readonly string[], startPos: number, parts: readonly string[]): number => {
+  let pos = startPos;
+  for (const tp of parts) {
+    const found = mParts.indexOf(tp, pos);
+    if (found < 0) return -1;
+    pos = found + 1;
+  }
+  return pos;
+};
+
+interface LegacySplitReconciliation {
+  ghosts: Map<string, { label: string; raw: string; legacyRank: number }>;
+}
+
+/**
+ * Verify whether an already-written merged.jsonl for an untampered (SHA-256 verified) output file matches the
+ * exact byte-for-byte pre-grouping field-bullet split, and align its split rows with the current grouped parse.
+ * Fails closed (returns null) on any mismatch, tampering, or non-split discrepancy; never waives genuine blockers.
+ */
+function matchLegacyFieldBulletSplit(
+  reader: string,
+  text: string,
+  raises: boolean,
+  asked: boolean,
+  ids: readonly string[],
+  lines: readonly MergedLine[],
+  current: readonly ReplyFinding[],
+): LegacySplitReconciliation | null {
+  const legacy = parseReplyWithMode(reader, text, raises, asked, false).findings;
+  if (legacy.length !== ids.length) return null;
+  for (let k = 0; k < ids.length; k++) {
+    const m = lines.find(l => l.id === ids[k]);
+    const l = legacy[k]!;
+    if (!m || m.reader !== reader || l.label !== m.label || l.raw !== m.raw
+      || !!(l.summary || summaryCandidate(m.raw)) !== (m.summary_candidate === true)) {
+      return null;
+    }
+  }
+  const ghosts = new Map<string, { label: string; raw: string; legacyRank: number }>();
+  let li = 0, ci = 0, mergedAny = false;
+  while (li < legacy.length && ci < current.length) {
+    const l = legacy[li]!;
+    const c = current[ci]!;
+    if (l.raw === c.raw) {
+      if (l.label !== c.label) {
+        mergedAny = true;
+        if (blockingRow(l) && !blockingRow(c)) {
+          ghosts.set(ids[li]!, { label: c.label, raw: c.raw, legacyRank: rank(l.label) ?? 0 });
+        }
+      }
+      li++; ci++;
+      continue;
+    }
+    const mParts = c.raw.split(' | ');
+    const hParts = l.raw.split(' | ');
+    if (mParts.length <= hParts.length || hParts.some((hp, idx) => mParts[idx] !== hp)) return null;
+    let pos = hParts.length;
+    let end = li + 1;
+    while (end < legacy.length) {
+      const nextParts = legacy[end]!.raw.split(' | ');
+      const nextPos = advanceParts(mParts, pos, nextParts);
+      if (nextPos < 0) break;
+      pos = nextPos;
+      end++;
+    }
+    mergedAny = true;
+    if (!blockingRow(c)) {
+      for (let k = li; k < end; k++) {
+        const row = legacy[k]!;
+        if (blockingRow(row)) {
+          ghosts.set(ids[k]!, { label: c.label, raw: c.raw, legacyRank: rank(row.label) ?? 0 });
+        }
+      }
+    }
+    li = end;
+    ci++;
+  }
+  if (!mergedAny || li !== legacy.length || ci !== current.length) return null;
+  return { ghosts };
 }
 
 /**
@@ -428,34 +684,40 @@ const CLEAN_MARKERS: Record<string, Array<[string, RegExp]>> = {
 };
 /** The markers a reader's zero-finding reply may carry; a role outside the brief roles takes either. */
 export const cleanMarkers = (reader: string) => CLEAN_MARKERS[roleOf(reader)] ?? [NO_FINDINGS, RECOMMENDATION];
-const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/g, '\n').split('\n').some(l => cleanMarkers(reader).some(([, re]) => re.test(l.trim())));
+export const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/g, '\n').split('\n').some(l => cleanMarkers(reader).some(([, re]) => re.test(l.trim())));
 
 /**
  * collect: hash the raw output, append its findings to merged.jsonl and record both; a reply with no finding and no clean marker records
  * review: false. With unavailable (the outside voice only) the output is its failure text, recorded as missing coverage. With a
  * failed tree check (GST-482: the reply reviewed another checkout, or names none) nothing is merged and the output is no review.
  */
-export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true, outside?: OutsideProvenance): { sha: string; lines: MergedLine[]; review: boolean; verdict?: VerdictCheck } {
+export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true, outside?: OutsideProvenance): { sha: string; lines: MergedLine[]; review: boolean; verdict?: VerdictCheck; incompleteInput?: string; returnedRefusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string } } {
   const sha = promptHash(output);
   const events = readLedger(ledger);
   const prior = events.filter(e => e.event === 'output' && e.reader === reader).length;
   const wrongTree = !unavailable && tree !== undefined && !tree.ok;
-  const reply = unavailable || wrongTree ? { findings: [] } : parseReply(reader, output, raises, lastRendered(events, reader)?.verdict === 1);
+  const inputCheck = unavailable ? { ok: true } : checkRequiredInput(output);
+  const explicitIncomplete = !inputCheck.ok && !!inputCheck.explicit;
+  const parsedReply = unavailable || wrongTree || explicitIncomplete ? { findings: [] } : parseReply(reader, output, raises, lastRendered(events, reader)?.verdict === 1);
+  const policyRefusal = !unavailable && !wrongTree && !explicitIncomplete && parsedReply.findings.length === 0 ? detectReturnedRefusal(output) : null;
+  const incomplete = !unavailable && !wrongTree && !inputCheck.ok && !policyRefusal;
+  const reply = incomplete ? { findings: [] } : parsedReply;
   let parsedNo = 0, addedNo = 0;
   const lines = reply.findings.map(f => {
     const s = stated(f.raw);
     const id = `${reader}#${prior ? `${prior + 1}.` : ''}${f.synthetic ? `v${++addedNo}` : ++parsedNo}`;
     return { id, reader, label: f.label, ...(s ? { stated: s } : {}), ...(f.summary || summaryCandidate(f.raw) ? { summary_candidate: true as const } : {}), raw: f.raw, output_sha256: sha };
   });
-  const review = !unavailable && !wrongTree && (lines.length > 0 || hasCleanMarker(reader, output));
+  const review = !unavailable && !wrongTree && !incomplete && !policyRefusal && (lines.length > 0 || hasCleanMarker(reader, output));
+  const returnedRefusal = !unavailable && !wrongTree && !incomplete && !review ? policyRefusal ?? undefined : undefined;
   fs.appendFileSync(mergedFile, lines.map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 });
-  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unavailable ? { unavailable } : {}), ...(raises ? {} : { fixable_raises: false }),
+  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unavailable ? { unavailable } : {}), ...(incomplete ? { incomplete_input: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { blocked_kind: 'returned_refusal', refusal_code: returnedRefusal.code, refusal_reason: returnedRefusal.reason, review_complete: false, next_action: DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal } : {}), ...(raises ? {} : { fixable_raises: false }),
     ...(tree && !unavailable ? { tree: tree.expected, reported_tree: tree.reported, tree_ok: tree.ok } : {}), ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(outside ? { outside } : {}) });
-  return { sha, lines, review, ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}) };
+  return { sha, lines, review, ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(incomplete ? { incompleteInput: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { returnedRefusal } : {}) };
 }
 /** The outside voice may fail without blocking (ship/sections/adversarial.md): its failure is recorded as unavailable coverage, never as a review. */
 export const mayBeUnavailable = (reader: string) => roleOf(reader) === 'outside-voice';
-const unavailableOutput = (o: LedgerEvent) => typeof o.unavailable === 'string' && mayBeUnavailable(String(o.reader));
+const unavailableOutput = (o: LedgerEvent) => typeof o.unavailable === 'string' && o.unavailable.trim().length > 0 && mayBeUnavailable(String(o.reader));
 const provenance = (o: LedgerEvent) => (o.outside && typeof o.outside === 'object' ? o.outside as OutsideProvenance : undefined);
 /** A collected read by the lane's own family (GST-4140): never outside coverage, so verify fails it. */
 const sameFamilyOutput = (o: LedgerEvent) => { const p = provenance(o); return !unavailableOutput(o) && !!p?.native_family && p.native_family !== 'unknown' && p.family !== 'unknown' && p.family === p.native_family; };
@@ -537,8 +799,20 @@ function unchangedOutput(o: LedgerEvent): string | undefined {
 const treeHolds = (render: LedgerEvent | undefined, reply: string | undefined) => !render || !('tree' in render)
   || (reply !== undefined && checkReviewedTree(reply, typeof render.tree === 'string' ? render.tree : null).ok);
 
-/** One file however its path is spelled: collect and judge may reach a run directory through a symlink. */
-const realPath = (f: string) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+/** One file however its path is spelled, resolving existing ancestor symlinks even before the leaf exists. */
+export function canonicalPath(f: string): string {
+  const abs = path.resolve(f);
+  try { return fs.realpathSync(abs); } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(canonicalPath(parent), path.basename(abs));
+  }
+}
+
+/** The merged.jsonl path this ledger's collected findings live in, if any output recorded findings. */
+export function collectedMergedPath(events: readonly LedgerEvent[]): string | null {
+  const hit = events.find(e => e.event === 'output' && Array.isArray(e.ids) && e.ids.length > 0 && typeof e.merged === 'string');
+  return hit ? String(hit.merged) : null;
+}
 
 /**
  * The blocking findings a run's ledger holds (GST-951): every collected line whose label ranks CRITICAL and whose reader did not state
@@ -572,15 +846,46 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const loci = new Map<string, string | null>();
   const candidates = new Set<string>();
   const gone = quarantinedIds(events);
-  for (const o of events.filter(e => e.event === 'output' && idsOf(e).some(id => !gone.has(id)))) {
+  const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
+  for (const [oi, o] of events.entries()) {
+    if (o.event !== 'output' || !idsOf(o).some(id => !gone.has(id))) continue;
     const lines = jsonLines(read(o.merged, `merged file of ${String(o.reader)}`), String(o.merged)) as MergedLine[];
-    for (const id of idsOf(o).filter(id => !gone.has(id))) {
+    const oIds = idsOf(o);
+    const reader = String(o.reader);
+    const renderIdx = renders.filter(ri => ri < oi && String(events[ri]!.reader) === reader).at(-1);
+    const render = renderIdx !== undefined ? events[renderIdx] : undefined;
+    const text = unchangedOutput(o);
+    let ghosts: LegacySplitReconciliation['ghosts'] | undefined;
+    if (text !== undefined) {
+      const asked = render?.verdict === 1;
+      const raises = o.fixable_raises !== false;
+      const current = parseReplyWithMode(reader, text, raises, asked, true).findings;
+      const exactCurrent = current.length === oIds.length && oIds.every((id, k) => {
+        const m = lines.find(l => l.id === id);
+        const c = current[k]!;
+        return !!m && m.reader === reader && c.label === m.label && c.raw === m.raw
+          && !!(c.summary || summaryCandidate(m.raw)) === (m.summary_candidate === true);
+      });
+      if (!exactCurrent) {
+        ghosts = matchLegacyFieldBulletSplit(reader, text, raises, asked, oIds, lines, current)?.ghosts;
+      }
+    }
+    for (const id of oIds.filter(id => !gone.has(id))) {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
+      const ghost = ghosts?.get(id);
+      if (ghost) {
+        ranks.set(id, rank(ghost.label) ?? 0);
+        unblocking.set(id, ghost.legacyRank);
+        raws.set(id, ghost.raw);
+        readers.set(id, reader);
+        loci.set(id, lineLocus(ghost.raw));
+        continue;
+      }
       ranks.set(id, rank(line.label) ?? 0);
       if (statesNoBlocks(line.raw)) unblocking.set(id, rank(line.label) ?? 0);
       raws.set(id, line.raw);
       if (line.summary_candidate === true) candidates.add(id);
-      readers.set(id, String(o.reader));
+      readers.set(id, reader);
       loci.set(id, lineLocus(line.raw));
     }
   }
@@ -604,11 +909,13 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
  * review field.
  */
 function reviewed(o: LedgerEvent, render?: LedgerEvent): boolean {
-  if (o.tree_ok === false || unavailableOutput(o)) return false;
+  if (o.tree_ok === false || typeof o.incomplete_input === 'string' || unavailableOutput(o)) return false;
   const text = unchangedOutput(o);
   if (!treeHolds(render, text)) return false;
+  if (text !== undefined && !checkRequiredInput(text).ok) return false;
   if (Array.isArray(o.ids) && o.ids.length) return true;
-  return text !== undefined ? hasCleanMarker(String(o.reader), text) : o.review === true;
+  if (text !== undefined) return hasCleanMarker(String(o.reader), text) && !detectReturnedRefusal(text);
+  return o.review === true && o.blocked_kind !== 'returned_refusal';
 }
 
 /** Every id collect recorded, in order. */
@@ -623,62 +930,429 @@ const collectedIds = (events: LedgerEvent[]) => {
 
 export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
 
+export type ClassifiedOutputKind =
+  | 'reviewed'
+  | 'voided_replaced'
+  | 'superseded_unavailable'
+  | 'superseded_refusal'
+  | 'superseded_quarantined'
+  | 'unavailable'
+  | 'refusal'
+  | 'quarantined'
+  | 'not_reviewed'
+  | 'invalid';
+
+export interface ClassifiedEpisode {
+  at: number;
+  next: number;
+  reader: string;
+  label: string;
+  clean: boolean;
+  quarantined: boolean;
+  retriedClean: boolean;
+  refusalRetried: boolean;
+  collected: boolean;
+  unavailable: boolean;
+  mismatched: number;
+  voided: number;
+  blockedValid: boolean;
+  lateAfterBlocked: boolean;
+  cancelValid: boolean;
+  lateAfterCancel: boolean;
+  firstBlocked?: LedgerEvent;
+  firstCancel?: LedgerEvent;
+  sent: Array<{ e: LedgerEvent; i: number }>;
+  outputs: Array<{ e: LedgerEvent; i: number }>;
+  retryOf?: string;
+}
+
+export interface ClassifiedOutput {
+  index: number;
+  reader: string;
+  episodeAt: number;
+  kind: ClassifiedOutputKind;
+  replacedSameEpisode: boolean;
+  cyberPolicy: boolean;
+  quarantined: boolean;
+  renderAtIso?: string;
+  refusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string };
+}
+
+export interface ClassifiedLedger {
+  episodes: ClassifiedEpisode[];
+  outputs: Map<number, ClassifiedOutput>;
+}
+
+const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
+const hasUnavailableFlag = (o: LedgerEvent) => o.unavailable !== undefined && o.unavailable !== null && o.unavailable !== false;
+const hasEmptyIds = (o: LedgerEvent) => o.ids === undefined || (Array.isArray(o.ids) && o.ids.length === 0);
+export function renderTreeSha(e: LedgerEvent | undefined): string | undefined {
+  if (typeof e?.tree !== 'string') return undefined;
+  const m = /^([0-9a-f]{40,64})(?:\s|$)/i.exec(e.tree.trim());
+  return m ? m[1]!.toLowerCase() : undefined;
+}
+function compatibleTrees(a: LedgerEvent | undefined, b: LedgerEvent | undefined): boolean {
+  const ta = renderTreeSha(a), tb = renderTreeSha(b);
+  return !ta || !tb || ta === tb;
+}
+
+/** Unique recorded render tree strings from verified BRIEF MATCH episodes (preserving episode @N labels). */
+export function matchedEpisodeTrees(events: readonly LedgerEvent[], rows: readonly VerifyRow[]): string[] {
+  const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
+  const byLabel = new Map<string, LedgerEvent>();
+  const counts = new Map<string, number>();
+  for (const at of renders) {
+    const r = events[at]!;
+    const reader = String(r.reader);
+    const nth = (counts.get(reader) ?? 0) + 1;
+    counts.set(reader, nth);
+    byLabel.set(nth > 1 ? `${reader}@${nth}` : reader, r);
+  }
+  const trees = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== 'BRIEF' || row.status !== 'MATCH') continue;
+    const tree = byLabel.get(row.reader)?.tree;
+    if (typeof tree === 'string' && renderTreeSha(byLabel.get(row.reader))) trees.add(tree.trim());
+  }
+  return [...trees];
+}
+
+/** Whether any verified BRIEF MATCH episode in events/rows was rendered for the exact target tree SHA (never stripping @N episode suffixes). */
+export function hasMatchedEpisodeAtTree(events: readonly LedgerEvent[], rows: readonly VerifyRow[], treeSha: string): boolean {
+  const want = treeSha.toLowerCase();
+  if (!/^[0-9a-f]{40,64}$/.test(want)) return false;
+  return matchedEpisodeTrees(events, rows).some(t => /^([0-9a-f]{40,64})(?:\s|$)/i.exec(t)?.[1]?.toLowerCase() === want);
+}
+
+function isEventReviewed(o: LedgerEvent, render?: LedgerEvent): boolean {
+  if (o.event !== 'output' || typeof o.reader !== 'string') return false;
+  if (o.review !== true || o.tree_ok === false || hasUnavailableFlag(o) || sameFamilyOutput(o)) return false;
+  if (o.incomplete_input !== undefined || o.blocked_kind !== undefined) return false;
+  if (o.ids !== undefined && !Array.isArray(o.ids)) return false;
+  if (render && 'tree' in render) {
+    const rt = renderTreeSha(render), ot = renderTreeSha(o);
+    if (!rt || !ot || ot !== rt || o.reported_tree !== o.tree) return false;
+    if (typeof render.tree === 'string' && typeof o.tree === 'string' && o.tree.trim() !== render.tree.trim()) return false;
+  } else if (o.tree !== undefined || o.reported_tree !== undefined) {
+    if (!renderTreeSha(o) || o.reported_tree !== o.tree) return false;
+  }
+  return true;
+}
+
+function eventRefusal(o: LedgerEvent): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
+  if (o.incomplete_input !== undefined || o.blocked_kind !== 'returned_refusal') return null;
+  const code = o.refusal_code === 'cyber_policy_refused' ? 'cyber_policy_refused' : 'review_refused';
+  const reason = typeof o.refusal_reason === 'string' && o.refusal_reason.trim() ? o.refusal_reason.trim() : code;
+  return { code, reason };
+}
+
+function outputRefusal(reader: string, o: LedgerEvent, text: string | undefined, explicitIncomplete: boolean, render?: LedgerEvent): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
+  if (explicitIncomplete) return null;
+  if (text !== undefined) {
+    if (parseReply(reader, text, o.fixable_raises !== false, render?.verdict === 1).findings.length > 0) return null;
+    return detectReturnedRefusal(text);
+  }
+  if (typeof o.incomplete_input === 'string') return null;
+  if (o.blocked_kind === 'returned_refusal' && typeof o.refusal_reason === 'string') {
+    return { code: o.refusal_code === 'cyber_policy_refused' ? 'cyber_policy_refused' : 'review_refused', reason: o.refusal_reason };
+  }
+  return null;
+}
+
+export function normalizeRetryParent(parentReader: string, targetSuffix: string): string | null {
+  const stripped = parentReader.replace(/#[2-9]\d*$/, '');
+  if (!mayBeUnavailable(stripped)) return null;
+  const suffix = sliceSuffix(stripped);
+  if (targetSuffix) {
+    if (suffix) return suffix === targetSuffix ? stripped : null;
+    return `${stripped}${targetSuffix}`;
+  }
+  return suffix === '' ? stripped : null;
+}
+
+function chainsToEpisode(
+  episodes: readonly ClassifiedEpisode[],
+  events: readonly LedgerEvent[],
+  candidate: ClassifiedEpisode,
+  target: ClassifiedEpisode,
+): boolean {
+  const suffix = sliceSuffix(target.reader);
+  const seen = new Set<number>([candidate.at]);
+  let cur: ClassifiedEpisode | undefined = candidate;
+  while (cur?.retryOf) {
+    const parentReader = normalizeRetryParent(cur.retryOf, suffix);
+    if (!parentReader) return false;
+    if (parentReader === target.reader) return true;
+    let parentEp: ClassifiedEpisode | undefined;
+    for (let k = episodes.length - 1; k >= 0; k--) {
+      const ep = episodes[k]!;
+      if (ep.at < cur.at && ep.reader === parentReader) { parentEp = ep; break; }
+    }
+    if (!parentEp || parentEp.at <= target.at || seen.has(parentEp.at)) return false;
+    if (!compatibleTrees(events[target.at], events[parentEp.at])) return false;
+    seen.add(parentEp.at);
+    cur = parentEp;
+  }
+  return false;
+}
+
+function episodeOutputsClean(
+  inside: ReadonlyArray<{ e: LedgerEvent; i: number }>,
+  r: LedgerEvent,
+  hasRenderSha: boolean,
+  hooks: ClassifyHooks,
+): boolean {
+  return inside.filter(({ e }) => e.event === 'output').every(({ e, i: oi }) => {
+    const before = inside.filter(({ i }) => i < oi);
+    if (before.some(({ e: be }) => be.event === 'blocked' || be.event === 'cancelled' || be.event === 'quarantined')) return false;
+    const last = before.filter(({ e: be }) => be.event === 'sent').at(-1);
+    if (!hasRenderSha || !last || last.e.sha256 !== r.sha256) return false;
+    if (sameFamilyOutput(e)) return false;
+    if (hooks.isReviewed(e, r)) return true;
+    const after = inside.filter(({ i }) => i > oi);
+    const nextReviewPos = after.findIndex(({ e: ae }) => ae.event === 'output' && hooks.isReviewed(ae, r));
+    if (nextReviewPos < 0) return false;
+    if (hasUnavailableFlag(e)) {
+      return unavailableOutput(e) && e.review === false && hasEmptyIds(e) && e.blocked_kind === undefined && !/cyber_policy/i.test(String(e.unavailable));
+    }
+    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && ae.sha256 === r.sha256);
+  });
+}
+
+interface ClassifyHooks {
+  isReviewed: (o: LedgerEvent, render?: LedgerEvent) => boolean;
+  refusalOf: (reader: string, o: LedgerEvent, render?: LedgerEvent) => { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null;
+}
+
+const PURE_CLASSIFY_HOOKS: ClassifyHooks = {
+  isReviewed: isEventReviewed,
+  refusalOf: (_reader, o) => eventRefusal(o),
+};
+
+function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: ClassifyHooks): ClassifiedLedger {
+  const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
+  const episodes: ClassifiedEpisode[] = renders.map((at, n) => {
+    const r = events[at]!;
+    const reader = String(r.reader);
+    const next = renders.slice(n + 1).find(j => events[j]!.reader === reader) ?? events.length;
+    const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
+    const label = nth > 1 ? `${reader}@${nth}` : reader;
+    const hasRenderSha = typeof r.sha256 === 'string' && r.sha256.length > 0;
+    const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > at && i < next && e.reader === reader);
+    const sent = inside.filter(({ e }) => e.event === 'sent');
+    let mismatched = 0, epVoided = 0;
+    for (const s of sent.filter(({ e }) => !hasRenderSha || e.sha256 !== r.sha256)) {
+      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && hasRenderSha && e.sha256 === r.sha256)));
+      if (after?.e.event === 'sent') epVoided++; else mismatched++;
+    }
+    const lastMatch = hasRenderSha ? [...sent].reverse().find(({ e }) => e.sha256 === r.sha256) : undefined;
+    const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
+    const collected = outputs.some(({ e }) => hooks.isReviewed(e, r));
+    const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
+    const firstBlocked = inside.find(({ e }) => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && hasRenderSha && e.brief_sha === r.sha256);
+    const blockedValid = firstBlocked !== undefined && !inside.some(({ e, i }) => i < firstBlocked.i && (e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled'));
+    const lateAfterBlocked = blockedValid && inside.some(({ e, i }) => i > firstBlocked!.i && (e.event === 'sent' || e.event === 'output'));
+    const firstCancel = inside.find(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && hasRenderSha && e.rendered === r.sha256);
+    const cancelValid = !blockedValid && firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined' || e.event === 'blocked'));
+    const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
+    const quarantined = inside.some(({ e }) => e.event === 'quarantined');
+    const clean = hasRenderSha && !quarantined && mismatched === 0 && !blockedValid && !cancelValid && collected && episodeOutputsClean(inside, r, hasRenderSha, hooks);
+    const retryOf = typeof r.retry_of === 'string' && r.retry_of.trim() ? r.retry_of.trim() : undefined;
+    return {
+      at, next, reader, label, clean, quarantined, retriedClean: false, refusalRetried: false,
+      collected, unavailable, mismatched, voided: epVoided,
+      blockedValid, lateAfterBlocked, cancelValid, lateAfterCancel,
+      ...(firstBlocked ? { firstBlocked: firstBlocked.e } : {}),
+      ...(firstCancel ? { firstCancel: firstCancel.e } : {}),
+      sent, outputs, ...(retryOf ? { retryOf } : {}),
+    };
+  });
+
+  for (const p of episodes) {
+    if (!mayBeUnavailable(p.reader)) continue;
+    const suffix = sliceSuffix(p.reader);
+    p.retriedClean = episodes.some(q =>
+      q.at > p.at && q.reader !== p.reader && q.clean
+      && mayBeUnavailable(q.reader) && sliceSuffix(q.reader) === suffix
+      && compatibleTrees(events[p.at], events[q.at])
+      && (q.retryOf ? chainsToEpisode(episodes, events, q, p) : true),
+    );
+    if (!p.collected && !p.unavailable && p.retriedClean) {
+      p.refusalRetried = p.outputs.some(({ e }) =>
+        !sameFamilyOutput(e) && e.review === false && hasEmptyIds(e) && !hasUnavailableFlag(e)
+        && hooks.refusalOf(p.reader, e, events[p.at])?.code === 'cyber_policy_refused',
+      );
+    }
+  }
+
+  const outputs = new Map<number, ClassifiedOutput>();
+  for (let i = 0; i < events.length; i++) {
+    const o = events[i]!;
+    if (o.event !== 'output') continue;
+    const reader = typeof o.reader === 'string' ? o.reader : '';
+    const p = reader ? episodes.find(q => q.reader === reader && q.at < i && i < q.next) : undefined;
+    const render = p ? events[p.at]! : undefined;
+    const renderAtIso = typeof render?.at === 'string' ? render.at : undefined;
+    const base = { index: i, reader, episodeAt: p?.at ?? -1, replacedSameEpisode: false, cyberPolicy: false, quarantined: false, ...(renderAtIso ? { renderAtIso } : {}) };
+    if (!p || !render) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+
+    const hasRenderSha = typeof render.sha256 === 'string' && render.sha256.length > 0;
+    const epBefore = events.slice(p.at + 1, i).filter(e => e.reader === reader);
+    const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
+    const disqualifiedBefore = epBefore.some(e => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined');
+    const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && lastSent.sha256 === render.sha256 && p.mismatched === 0;
+    const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
+    const hasUnavail = hasUnavailableFlag(o);
+    const validUnavail = unavailableOutput(o) && o.review === false && hasEmptyIds(o) && o.blocked_kind === undefined;
+
+    if (quarantinedAfter) {
+      const malformed = sameFamilyOutput(o) || (o.ids !== undefined && !Array.isArray(o.ids)) || (hasUnavail && !validUnavail);
+      if (!sendOk || malformed) { outputs.set(i, { ...base, kind: 'invalid', quarantined: true }); continue; }
+      const laterCleanSame = episodes.some(q =>
+        q.at >= p.next && q.reader === p.reader && compatibleTrees(render, events[q.at])
+        && (q.clean || q.refusalRetried || (q.unavailable && q.retriedClean)),
+      );
+      outputs.set(i, { ...base, kind: laterCleanSame ? 'superseded_quarantined' : 'quarantined', quarantined: true });
+      continue;
+    }
+
+    if (!sendOk) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+    if (hooks.isReviewed(o, render)) { outputs.set(i, { ...base, kind: 'reviewed' }); continue; }
+
+    const later = events.slice(i + 1, p.next);
+    const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
+    const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === render.sha256);
+    const refusal = hooks.refusalOf(reader, o, render);
+    const validRefusal = !!refusal && !sameFamilyOutput(o) && o.review === false && hasEmptyIds(o) && !hasUnavail;
+
+    if (hasUnavail) {
+      if (!validUnavail || refusal) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+      const cyberPolicy = /cyber_policy/i.test(String(o.unavailable));
+      const sameEpClean = !cyberPolicy && p.clean && later.some(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
+      const laterSameClean = !cyberPolicy && episodes.some(q => q.at > p.at && q.reader === p.reader && q.clean && compatibleTrees(render, events[q.at]));
+      const superseded = p.retriedClean || sameEpClean || laterSameClean;
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_unavailable' : 'unavailable', replacedSameEpisode, cyberPolicy });
+      continue;
+    }
+
+    if (replacedSameEpisode && p.clean && o.review === false && hasEmptyIds(o)) {
+      outputs.set(i, { ...base, kind: 'voided_replaced', replacedSameEpisode: true, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+      continue;
+    }
+
+    if (validRefusal && refusal) {
+      const cyberPolicy = refusal.code === 'cyber_policy_refused';
+      const superseded = cyberPolicy && mayBeUnavailable(reader) && p.retriedClean;
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_refusal' : 'refusal', replacedSameEpisode, cyberPolicy, refusal });
+      continue;
+    }
+
+    const validNotReviewed = o.review === false && hasEmptyIds(o) && !hasUnavail && !validRefusal && !sameFamilyOutput(o)
+      && o.blocked_kind === undefined && o.tree_ok !== false
+      && ('tree' in render
+        ? (!!renderTreeSha(render) && renderTreeSha(o) === renderTreeSha(render) && o.reported_tree === o.tree)
+        : (o.tree === undefined && o.reported_tree === undefined) || (!!renderTreeSha(o) && o.reported_tree === o.tree));
+    if (validNotReviewed) {
+      outputs.set(i, { ...base, kind: 'not_reviewed', replacedSameEpisode });
+      continue;
+    }
+
+    outputs.set(i, { ...base, kind: 'invalid', replacedSameEpisode, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+  }
+  return { episodes, outputs };
+}
+
+/** Pure event-array episode and supersession classifier (zero disk reads) sharing verify()'s exact state machine. */
+export function classifyLedgerEvents(events: readonly LedgerEvent[]): ClassifiedLedger {
+  return classifyLedgerEventsWithHooks(events, PURE_CLASSIFY_HOOKS);
+}
+
 /** Replay every check from a finished run's ledger: briefs dispatched as rendered, outputs merged as returned, judgment without loss. */
-export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; briefs: number; voided: number; unavailable: number; verdicts: { asked: number; agree: number } } {
+export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; briefs: number; voided: number; unavailable: number; cancelled: number; blocked: ReviewBlockedRecord[]; verdicts: { asked: number; agree: number } } {
   const events = readLedger(ledger);
   const rows: VerifyRow[] = [];
   const verdicts: VerifyRow[] = [];
+  const blocked: ReviewBlockedRecord[] = [];
   const short = (s: unknown) => (typeof s === 'string' ? s.slice(0, 12) : '-');
-  // Each render opens one dispatch of its reader (a pass); its sends and outputs run until that reader's next render.
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
-  const episodes = renders.map((at, n) => {
-    const reader = String(events[at]!.reader);
-    const next = renders.slice(n + 1).find(j => events[j]!.reader === reader) ?? events.length;
-    const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
-    return { at, next, reader, label: nth > 1 ? `${reader}@${nth}` : reader };
+  const classified = classifyLedgerEventsWithHooks(events, {
+    isReviewed: (o, render) => !sameFamilyOutput(o) && reviewed(o, render),
+    refusalOf: (reader, o, render) => {
+      const txt = unchangedOutput(o);
+      const ic = txt !== undefined ? checkRequiredInput(txt) : { ok: true };
+      return outputRefusal(reader, o, txt, !ic.ok && !!ic.explicit, render);
+    },
   });
-  let voided = 0;
+  const { episodes } = classified;
+  let voided = 0, cancelled = 0;
   const differs: string[] = [];
   for (const p of episodes) {
     const r = events[p.at]!;
-    const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > p.at && i < p.next && e.reader === p.reader);
-    const sent = inside.filter(({ e }) => e.event === 'sent');
     // A later render into the same path overwrote this one's file by design; only the newest render of a path can check it.
     const overwritten = renders.some(j => j > p.at && events[j]!.file === r.file);
     let fileNow = '';
     try { fileNow = !overwritten && typeof r.file === 'string' && fs.existsSync(r.file) ? promptHash(fs.readFileSync(r.file, 'utf8')) : ''; } catch { /* unreadable */ }
-    // A mismatched send is void when the reader was re-sent byte-exact before anything was collected from it.
-    let mismatched = 0, epVoided = 0;
-    for (const s of sent.filter(({ e }) => e.sha256 !== r.sha256)) {
-      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && e.sha256 === r.sha256)));
-      if (after?.e.event === 'sent') epVoided++; else mismatched++;
-    }
-    voided += epVoided;
-    const lastMatch = [...sent].reverse().find(({ e }) => e.sha256 === r.sha256);
-    const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
-    const collected = outputs.some(({ e }) => reviewed(e, r));
-    const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
-    const status = !sent.length ? 'NOT_SENT' : mismatched ? 'MISMATCH' : collected ? 'MATCH' : unavailable ? 'UNAVAILABLE' : 'NOT_COLLECTED';
+    voided += p.voided;
+    const blockedSupersededClean = p.blockedValid && !p.lateAfterBlocked
+      && episodes.some(q => q.at > p.at && q.reader === p.reader && q.clean && compatibleTrees(r, events[q.at]));
+    const status = p.mismatched ? 'MISMATCH'
+      : p.blockedValid ? (blockedSupersededClean ? 'SUPERSEDED' : 'BLOCKED')
+      : p.cancelValid ? (p.lateAfterCancel ? 'CANCELLED' : (p.next < events.length ? 'SUPERSEDED' : 'CANCELLED'))
+      : p.collected ? 'MATCH'
+      : p.refusalRetried ? 'SUPERSEDED'
+      : p.unavailable ? 'UNAVAILABLE'
+      : !p.sent.length ? 'NOT_SENT'
+      : 'NOT_COLLECTED';
     const payload = r.payload as { file?: unknown; sha256?: unknown } | undefined;
     let payloadNow: string | null = null;
     if (!overwritten && payload && typeof payload.file === 'string') { try { payloadNow = createHash('sha256').update(fs.readFileSync(payload.file)).digest('hex'); } catch { payloadNow = ''; } }
     const tampered = (fileNow && fileNow !== r.sha256 ? ' file_changed_since_render' : '') + (payloadNow !== null && payloadNow !== payload!.sha256 ? ' payload_changed_since_render' : '');
     // A fetch violation quarantined this dispatch; it counts only once a later render of the same reader replaced it.
-    const quarantine = inside.some(({ e }) => e.event === 'quarantined') ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
-    rows.push({ kind: 'BRIEF', reader: p.label, status: quarantine ?? (tampered ? 'MISMATCH' : status), detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${tampered}${quarantine ? ' quarantined' : ''}` });
+    const quarantine = p.quarantined ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
+    const finalStatus = quarantine ?? (tampered ? 'MISMATCH' : status);
+    const cancelDetail = p.cancelValid && !quarantine && !tampered && !p.mismatched
+      ? `${finalStatus === 'SUPERSEDED' ? ' cancelled' : ''} reason=${JSON.stringify(String(p.firstCancel!.reason).trim())}${p.lateAfterCancel ? ' late_after_cancel' : ''}`
+      : '';
+    if (cancelDetail) cancelled++;
+    let blockedDetail = '';
+    if (p.blockedValid && !quarantine && !tampered && !p.mismatched) {
+      const b = p.firstBlocked!;
+      const rec: ReviewBlockedRecord = {
+        kind: 'pre_dispatch_incompatible',
+        reader: p.reader,
+        role: roleOf(p.reader),
+        pass: typeof b.pass === 'string' && b.pass.trim() ? b.pass.trim() : (typeof r.pass === 'string' && r.pass.trim() ? r.pass.trim() : 'none'),
+        brief_sha: String(r.sha256),
+        reason: String(b.reason).trim(),
+        review_complete: false,
+        next_action: typeof b.next_action === 'string' && b.next_action.trim() ? b.next_action.trim() : DEFAULT_BLOCKED_NEXT_ACTION.pre_dispatch_incompatible,
+        ...(renderTreeSha(r) ? { tree: renderTreeSha(r) } : {}),
+      };
+      if (finalStatus !== 'SUPERSEDED') blocked.push(rec);
+      blockedDetail = `${finalStatus === 'SUPERSEDED' ? ' blocked' : ''} kind=${rec.kind} review_complete=false next_action=${rec.next_action} reason=${JSON.stringify(rec.reason)}${p.lateAfterBlocked ? ' late_after_blocked' : ''}`;
+    }
+    rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${p.sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${p.voided ? ` voided=${p.voided}` : ''}${!p.cancelValid && !p.blockedValid && p.outputs.length && !p.collected && !p.unavailable ? ' not_reviewed' : ''}${cancelDetail}${blockedDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
   }
   for (const [i, o] of events.entries()) {
     if (o.event !== 'output') continue;
     const reader = String(o.reader);
     const p = episodes.find(q => q.reader === reader && q.at < i && i < q.next);
+    const co = classified.outputs.get(i);
     if (p && events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader)) {
       rows.push({ kind: 'OUTPUT', reader: p.label, status: p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED', detail: `sha=${short(o.sha256)} findings=${idsOf(o).length} quarantined` });
       continue;
     }
     let status = 'MATCH';
     const notes: string[] = [];
-    const lastSent = p ? events.slice(p.at + 1, i).filter(e => e.event === 'sent' && e.reader === reader).at(-1) : undefined;
+    const epBefore = p ? events.slice(p.at + 1, i).filter(e => e.reader === reader) : [];
+    const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
+    const blockedIdx = p ? epBefore.findIndex(e => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.brief_sha === events[p.at]!.sha256) : -1;
+    const blockedBefore = blockedIdx >= 0 && !epBefore.slice(0, blockedIdx).some(e => e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled');
+    const cancelIdx = p ? epBefore.findIndex(e => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === events[p.at]!.sha256) : -1;
+    const cancelledBefore = !blockedBefore && cancelIdx >= 0 && !epBefore.slice(0, cancelIdx).some(e => e.event === 'output' || e.event === 'quarantined');
     if (!p) { status = 'MISMATCH'; notes.push('brief_not_rendered'); }
+    else if (blockedBefore) { status = 'MISMATCH'; notes.push('output_after_blocked'); }
+    else if (cancelledBefore) { status = 'MISMATCH'; notes.push('output_after_cancel'); }
     else if (!lastSent || lastSent.sha256 !== events[p.at]!.sha256) { status = 'MISMATCH'; notes.push('brief_not_sent_verbatim'); }
     let text: string | undefined;
     try { text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined; } catch { /* missing or unreadable */ }
@@ -696,7 +1370,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
       differs.push(...ids);
     } else if (promptHash(text) === o.sha256) {
       const asked = render?.verdict === 1;
-      const reply = parseReply(reader, text, o.fixable_raises !== false, asked);
+      const raises = o.fixable_raises !== false;
+      const reply = parseReply(reader, text, raises, asked);
       const parsed = reply.findings;
       const off = ids.filter((id, k) => { const m = lines.find(l => l.id === id); return !m || m.reader !== reader || parsed[k]?.label !== m.label || parsed[k]?.raw !== m.raw
         || !!(parsed[k]!.summary || summaryCandidate(m.raw)) !== (m.summary_candidate === true); });
@@ -704,19 +1379,46 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
         detail: `declared=${reply.verdict.declared ?? reply.verdict.state} parsed=${reply.verdict.parsed}${reply.verdict.why ? ` why=${JSON.stringify(reply.verdict.why)}` : ''}` });
       if (unavailableOutput(o) && parsed.length) { status = 'MISMATCH'; notes.push('unavailable_output_has_findings'); }
       else if (!unavailableOutput(o)) {
-        if (off.length) { status = 'MISMATCH'; notes.push(`merged_line_differs=${JSON.stringify(off)}`); differs.push(...off); }
-        // A reply collect refused for its tree (GST-482) records no ids whatever it holds; the refusal is re-derived from the reply.
-        if (parsed.length !== ids.length && !(o.tree_ok === false && !ids.length && !treeHolds(render, text))) { status = 'MISMATCH'; notes.push(`merged_count_differs=${parsed.length}/${ids.length}`); }
+        const legacySplit = (off.length || parsed.length !== ids.length)
+          ? matchLegacyFieldBulletSplit(reader, text, raises, asked, ids, lines, parsed)
+          : null;
+        if (!legacySplit) {
+          if (off.length) { status = 'MISMATCH'; notes.push(`merged_line_differs=${JSON.stringify(off)}`); differs.push(...off); }
+          const inputCheck = checkRequiredInput(text);
+          // A reply collect refused for its tree or missing required input records no ids whatever it holds; the refusal is re-derived from the reply.
+          if (parsed.length !== ids.length && !(o.tree_ok === false && !ids.length && !treeHolds(render, text)) && !(!inputCheck.ok && !ids.length)) { status = 'MISMATCH'; notes.push(`merged_count_differs=${parsed.length}/${ids.length}`); }
+        }
       }
     }
     if (status === 'MATCH' && !reviewed(o, render)) {
-      // A non-review the same dispatch later replaced with a review (the brief re-sent verbatim, then answered) is void, counted like a voided send.
-      const later = p ? events.slice(i + 1, p.next) : [];
-      const review = later.findIndex(e => e.event === 'output' && e.reader === reader && reviewed(e, render));
-      const replaced = review > 0 && later.slice(0, review).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === events[p!.at]!.sha256);
+      const inputCheck = text !== undefined ? checkRequiredInput(text) : { ok: true };
+      const explicitIncomplete = !inputCheck.ok && !!inputCheck.explicit;
+      const refusal = outputRefusal(reader, o, text, explicitIncomplete, render);
+      const treeMissingOrOk = treeHolds(render, text) || (text !== undefined && checkReviewedTree(text, typeof render?.tree === 'string' ? render.tree : null).reported === 'none');
       if (unavailableOutput(o)) { status = 'UNAVAILABLE'; notes.push(`reason=${JSON.stringify(o.unavailable)}`); }
-      else if (replaced) { status = 'VOIDED'; voided++; notes.push('replaced_by_a_review'); }
+      else if (co?.replacedSameEpisode) { status = 'VOIDED'; voided++; notes.push('replaced_by_a_review'); }
+      else if (refusal?.code === 'cyber_policy_refused' && p && p.retriedClean) { status = 'VOIDED'; voided++; notes.push('replaced_by_retry'); }
+      else if (explicitIncomplete) { status = 'NOT_REVIEWED'; notes.push(`missing_required_input=${JSON.stringify(inputCheck.reason)}`); }
+      else if (refusal && treeMissingOrOk && o.tree_ok !== false) {
+        const nextAction = typeof o.next_action === 'string' && o.next_action.trim() ? o.next_action.trim() : DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal;
+        const rec: ReviewBlockedRecord = {
+          kind: 'returned_refusal',
+          reader,
+          role: roleOf(reader),
+          pass: typeof render?.pass === 'string' && render.pass.trim() ? render.pass.trim() : 'none',
+          brief_sha: typeof render?.sha256 === 'string' ? render.sha256 : 'none',
+          reason: refusal.reason,
+          review_complete: false,
+          next_action: nextAction,
+          ...(renderTreeSha(render) ? { tree: renderTreeSha(render) } : {}),
+          code: refusal.code,
+        };
+        blocked.push(rec);
+        status = 'NOT_REVIEWED';
+        notes.push('no_finding_no_clean_marker', `kind=${rec.kind}`, 'review_complete=false', `next_action=${rec.next_action}`, `reason=${JSON.stringify(rec.reason)}`);
+      }
       else if (o.tree_ok === false || !treeHolds(render, text)) { status = 'NOT_REVIEWED'; notes.push(`wrong_tree reported=${JSON.stringify(o.reported_tree)} expected=${JSON.stringify(o.tree)}`); }
+      else if (typeof o.incomplete_input === 'string' || !inputCheck.ok) { status = 'NOT_REVIEWED'; notes.push(`missing_required_input=${JSON.stringify(!inputCheck.ok ? inputCheck.reason : o.incomplete_input)}`); }
       else { status = 'NOT_REVIEWED'; notes.push('no_finding_no_clean_marker'); }
     }
     rows.push({ kind: 'OUTPUT', reader: p?.label ?? reader, status, detail: `sha=${short(o.sha256)} findings=${ids.length}${notes.length ? ' ' + notes.join(' ') : ''}` });
@@ -732,7 +1434,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     if (missing.length) notes.push(`merged_ids_missing=${missing.join(',')}`);
     // The judged set must come from the merged file collect wrote, holding only rows collect recorded.
     const outputs = events.slice(0, lastJudge).filter(e => e.event === 'output' && Array.isArray(e.ids) && e.ids.length);
-    if (outputs.some(e => typeof e.merged !== 'string' || realPath(e.merged) !== realPath(String(v.merged)))) notes.push('judge_merged_not_collected');
+    if (outputs.some(e => typeof e.merged !== 'string' || canonicalPath(e.merged) !== canonicalPath(String(v.merged)))) notes.push('judge_merged_not_collected');
     let rerun: Judgment | null = null;
     try {
       const judgedText = fs.readFileSync(String(v.judged), 'utf8');
@@ -760,8 +1462,23 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const p = provenance(o)!;
     rows.push({ kind: 'OUTSIDE', reader: String(o.reader), status: 'SAME_FAMILY', detail: `model=${p.model} family=${p.family} native_family=${p.native_family} (a same-family read is never outside coverage)` });
   }
-  const clean = episodes.length > 0 && rows.every(r => ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
+  const clean = episodes.length > 0 && blocked.length === 0 && rows.every(r => ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
   rows.push(...verdicts);
-  return { rows, clean, briefs: episodes.length, voided, unavailable: rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').length,
+  return { rows, clean, briefs: episodes.length, voided, unavailable: rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').length, cancelled, blocked,
     verdicts: { asked: verdicts.length, agree: verdicts.filter(r => r.status === 'AGREES').length } };
+}
+
+/** All active blocked review records (pre_dispatch_incompatible or unreplaced returned_refusal) from a ledger, newest per reader in order. */
+export function activeBlockedFromLedger(ledger: string): ReviewBlockedRecord[] {
+  const byReader = new Map<string, ReviewBlockedRecord>();
+  for (const rec of verify(ledger).blocked) {
+    byReader.delete(rec.reader);
+    byReader.set(rec.reader, rec);
+  }
+  return [...byReader.values()];
+}
+
+/** Latest active blocked review record (pre_dispatch_incompatible or unreplaced returned_refusal) from a ledger. */
+export function latestBlockedFromLedger(ledger: string): ReviewBlockedRecord | null {
+  return activeBlockedFromLedger(ledger).at(-1) ?? null;
 }

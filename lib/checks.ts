@@ -1,8 +1,8 @@
 /**
  * gstack-checks: the inner build-and-verify loop behind /build-check (GST-116).
  *
- * detect: the repo's non-test checks (a CLAUDE.md gstack:verify: line, else its
- * Health Stack section, else manifests). Read-only.
+ * detect: the repo's non-test checks (a CLAUDE.md gstack:verify: line, else a
+ * Health Stack section in CLAUDE.md/AGENTS.md/GEMINI.md, else manifests). Read-only.
  * run: those checks plus the tests pregate's own selector picks, run locally
  * under pregate's supervision. Tests come from lib/pregate only: there is no
  * second selector, so a /build-check selection is the pregate selection. It never
@@ -21,28 +21,44 @@
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { slugFromEnvironment } from './bin-context';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 import { gbrainConfigDir } from './gbrain-exec';
 import { wtreeFingerprint } from './script-invocation';
-import type { PregateConfig } from './pregate/config';
-import { buildContext, defaultUserConfigPath, describeRefusal, withFingerprint, type ContextRefusal } from './pregate/context';
+import { DEFAULT_CONFIG, PREGATE_CONFIG_PATH, type PregateConfig } from './pregate/config';
+import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserConfigPath, describeRefusal, touchedFiles, withFingerprint, wtreeRefusal, type ContextRefusal } from './pregate/context';
+import { createScratch, scratchRunId } from './pregate/run-scratch';
 import { selectLanes } from './pregate/lane-selection';
 import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
 import { defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
+import {
+  findMakefile,
+  formatLocalRunner,
+  invokesMake,
+  isMakefileSource,
+  makefileDigests,
+  makefileTargets,
+  mergeTestOutcomes,
+  planLocalFallbackTests,
+  runLocalFallbackTests,
+  type LocalFallback,
+  type LocalTestRunner,
+} from './checks-fallback';
 export { isOfflineEnv } from './default-base';
+export { formatLocalRunner, makefileTargets, type LocalFallback, type LocalTestRunner, type LocalTestStep } from './checks-fallback';
 
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
-export type Verdict = 'PASS' | 'FAIL' | 'ZERO_RUN' | 'UNMAPPED' | 'TOO_BROAD' | 'ENV' | 'TIMEOUT' | 'INCOMPLETE';
-export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[] }
+export type Verdict = 'PASS' | 'DEFERRED' | 'FAIL' | 'ZERO_RUN' | 'UNMAPPED' | 'TOO_BROAD' | 'ENV' | 'TIMEOUT' | 'INCOMPLETE';
+export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[]; unsupported?: string[] }
 /** basis: the base commit and policy the selection was made against, so a moved base or changed policy is not READY. */
-export interface Ledger { tree: string; set: string; basis: string; at: string; results: Array<Pick<Outcome, 'name' | 'verdict'>>; notCovered: string[] }
+export interface Ledger { tree: string; set: string; basis: string; at: string; results: Array<Pick<Outcome, 'name' | 'verdict'>>; notCovered: string[]; unsupported?: string[] }
 
 export const TESTS = 'tests';
 export const MAX_LOCAL_TESTS = 300;
@@ -63,10 +79,23 @@ export function declaredVerify(claudeMd: string): string | null {
   return null;
 }
 
+/** Host instruction files searched for '## Health Stack', in precedence order (CLAUDE.md > AGENTS.md > GEMINI.md). */
+export const HEALTH_STACK_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'] as const;
+const HEALTH_STACK_HEADING = /^##\s+Health Stack\s*$/;
+
+/** First host instruction file containing a '## Health Stack' heading, in precedence order. */
+export function findHealthStackFile(root: string): { file: string; text: string } | null {
+  for (const file of HEALTH_STACK_FILES) {
+    const text = read(path.join(root, file));
+    if (text !== null && text.split(/\r?\n/).some(l => HEALTH_STACK_HEADING.test(l))) return { file, text };
+  }
+  return null;
+}
+
 /** The '## Health Stack' section (/health's own format): '- key: command' rows. 'test' and 'tests' are left to pregate unless keepTests (/health scores them); a repeated key gets -2, -3 so every check has its own name. */
-export function healthStack(claudeMd: string, keepTests = false): Check[] {
-  const lines = claudeMd.split('\n');
-  const start = lines.findIndex(l => /^##\s+Health Stack\s*$/.test(l));
+export function healthStack(claudeMd: string, keepTests = false, source = 'CLAUDE.md Health Stack'): Check[] {
+  const lines = claudeMd.split(/\r?\n/);
+  const start = lines.findIndex(l => HEALTH_STACK_HEADING.test(l));
   if (start < 0) return [];
   const checks: Check[] = [];
   const seen = new Map<string, number>();
@@ -81,7 +110,7 @@ export function healthStack(claudeMd: string, keepTests = false): Check[] {
     while (taken.has(name)) name = `${key}-${++n + 1}`;
     seen.set(key, n);
     taken.add(name);
-    checks.push({ name, command: m[2].replace(/`/g, ''), source: 'CLAUDE.md Health Stack' });
+    checks.push({ name, command: m[2].replace(/`/g, ''), source });
   }
   return checks;
 }
@@ -119,15 +148,66 @@ export function manifestChecks(root: string): Check[] {
   if (cargo !== null) checks.push({ name: 'build', command: 'cargo check --all-targets', source: 'Cargo.toml' });
   if (cargo !== null && (/^\[(workspace\.)?lints\.clippy\]/m.test(cargo) || ['clippy.toml', '.clippy.toml'].some(f => fs.existsSync(path.join(root, f))))) checks.push({ name: 'lint', command: 'cargo clippy --all-targets', source: 'Cargo.toml' });
   if (fs.existsSync(path.join(root, 'go.mod'))) checks.push({ name: 'vet', command: 'go vet ./...', source: 'go.mod' }, { name: 'build', command: `go build -o ${process.platform === 'win32' ? 'NUL' : '/dev/null'} ./...`, source: 'go.mod' });
+  const mk = findMakefile(root);
+  if (mk !== null) {
+    const targets = makefileTargets(mk.text);
+    if (targets.has('typecheck')) checks.push({ name: 'typecheck', command: `make -f ${mk.name} typecheck`, source: mk.name });
+    if (targets.has('lint')) checks.push({ name: 'lint', command: `make -f ${mk.name} lint`, source: mk.name });
+    if (targets.has('build')) checks.push({ name: 'build', command: `make -f ${mk.name} build`, source: mk.name });
+  }
   const seen = new Set<string>();
   return checks.filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
 }
 
-/** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section, the manifests. */
-export function detectChecks(root: string): Check[] {
+/** Local test runner declared in a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md) or repository manifests, without inventing commands. */
+export function detectLocalTestRunner(root: string): LocalTestRunner | null {
   const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
-  const declared = declaredVerify(claude);
-  const stack = healthStack(claude);
+  let scripts: Record<string, string> = {};
+  const pkgText = read(path.join(root, 'package.json'));
+  if (pkgText) {
+    try { scripts = JSON.parse(pkgText).scripts ?? {}; } catch { /* unreadable package.json declares nothing */ }
+  }
+  const withBody = (runner: LocalTestRunner): LocalTestRunner => {
+    if (runner.body !== undefined) return runner;
+    const script = /^(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)/.exec(runner.command)?.[1];
+    return script && typeof scripts[script] === 'string' ? { ...runner, body: scripts[script] } : runner;
+  };
+  if (!declaredVerify(claude)) {
+    const found = findHealthStackFile(root);
+    const stackTests = found ? healthStack(found.text, true, `${found.file} Health Stack`).filter(c => /^(?:test|tests)(?:-\d+)?$/.test(c.name)) : [];
+    if (stackTests.length === 1) return withBody({ command: stackTests[0]!.command, source: stackTests[0]!.source, kind: 'manifest-script' });
+    if (stackTests.length > 1) {
+      const steps = stackTests.map(c => withBody({ command: c.command, source: c.source, kind: 'manifest-script' }));
+      return {
+        command: steps.map(s => s.command).join(' && '),
+        source: steps[0]!.source,
+        kind: 'manifest-script',
+        steps: steps.map(s => ({ command: s.command, ...(s.body !== undefined ? { body: s.body } : {}) })),
+      };
+    }
+  }
+  const testScript = scripts.test;
+  if (typeof testScript === 'string' && testScript.trim() && !/[\r\n]/.test(testScript) && !/no test specified/i.test(testScript)) {
+    return { command: `${packageManager(root).run} test`, source: 'package.json', body: testScript, kind: 'manifest-script' };
+  }
+  const pyproject = read(path.join(root, 'pyproject.toml'));
+  if (pyproject && /\bpytest\b/.test(pyproject)) return { command: 'python3 -m pytest', source: 'pyproject.toml', kind: 'ecosystem-default' };
+  if (read(path.join(root, 'Cargo.toml')) !== null) return { command: 'cargo test', source: 'Cargo.toml', kind: 'ecosystem-default' };
+  if (fs.existsSync(path.join(root, 'go.mod'))) return { command: 'go test ./...', source: 'go.mod', kind: 'ecosystem-default' };
+  const mk = findMakefile(root);
+  if (mk !== null) {
+    const targets = makefileTargets(mk.text);
+    if (targets.has('test')) return { command: `make -f ${mk.name} test`, source: mk.name, kind: 'manifest-script' };
+    if (targets.has('check')) return { command: `make -f ${mk.name} check`, source: mk.name, kind: 'manifest-script' };
+  }
+  return null;
+}
+
+/** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md), the manifests. */
+export function detectChecks(root: string): Check[] {
+  const declared = declaredVerify(read(path.join(root, 'CLAUDE.md')) ?? '');
+  const found = declared ? null : findHealthStackFile(root);
+  const stack = found ? healthStack(found.text, false, `${found.file} Health Stack`) : [];
   const checks = declared ? [{ name: 'verify', command: declared, source: 'CLAUDE.md gstack:verify:' }] : stack.length ? stack : manifestChecks(root);
   let scripts: Record<string, string> = {};
   try { scripts = JSON.parse(read(path.join(root, 'package.json')) ?? '{}').scripts ?? {}; } catch { /* no scripts */ }
@@ -141,17 +221,17 @@ export const HEALTH_DIMENSIONS = ['typecheck', 'lint', 'test', 'deadcode', 'shel
 export interface HealthDimensions { checks: Array<{ dimension: string; command: string; source: string }>; missing: Array<{ dimension: string; reason: string }> }
 
 /**
- * /health Step 1, in the directory /health runs from: a Health Stack section row for row (test rows kept; a section with no
+ * /health Step 1, in the directory /health runs from: a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md) row for row (test rows kept; a section with no
  * rows still turns auto-detection off), else /health's own presence rules,
  * which may use a tool found on PATH (unlike /build-check's declared-only manifestChecks). Reads files and PATH; runs nothing.
  * test/health-detect-no-loss.test.ts holds these rules to the shell block they replaced.
  */
 export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.env): HealthDimensions {
-  const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
-  const stack = healthStack(claude, true);
-  if (/^##\s+Health Stack\s*$/m.test(claude)) {
+  const stackFile = findHealthStackFile(root);
+  if (stackFile) {
+    const stack = healthStack(stackFile.text, true, `${stackFile.file} Health Stack`);
     const keys = new Set(stack.map(c => c.name.replace(/-\d+$/, '').replace(/^tests$/, 'test')));
-    return { checks: stack.map(c => ({ dimension: c.name, command: c.command, source: c.source })), missing: HEALTH_DIMENSIONS.filter(d => !keys.has(d)).map(dimension => ({ dimension, reason: stack.length ? 'not in the CLAUDE.md Health Stack section' : 'the CLAUDE.md Health Stack section has no "- key: command" rows' })) };
+    return { checks: stack.map(c => ({ dimension: c.name, command: c.command, source: c.source })), missing: HEALTH_DIMENSIONS.filter(d => !keys.has(d)).map(dimension => ({ dimension, reason: stack.length ? `not in the ${stackFile.file} Health Stack section` : `the ${stackFile.file} Health Stack section has no "- key: command" rows` })) };
   }
   const has = (file: string) => fs.existsSync(path.join(root, file));
   const which = (bin: string) => Bun.which(bin, { PATH: env.PATH ?? '' }) !== null;
@@ -190,8 +270,20 @@ export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.
 }
 
 /** Every command a run could execute, read without executing any: the checks, the pregate runner and each selection manifest command. */
-export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>): string {
-  return sha256(JSON.stringify({ checks: checks.map(c => [c.name, c.command, c.body ?? '']), scripts: packageScripts(root), runner: config.runner ?? detectedRunnerInputs(root), selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)) }));
+export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, localTestRunner?: LocalTestRunner | null, extraRunners?: readonly string[]): string {
+  const usesMakefile = checks.some(c => isMakefileSource(c.source) || invokesMake(c.body ?? c.command))
+    || isMakefileSource(localTestRunner?.source)
+    || invokesMake(localTestRunner?.body ?? localTestRunner?.command)
+    || (localTestRunner?.steps?.some(s => invokesMake(s.body ?? s.command)) ?? false);
+  return sha256(JSON.stringify({
+    checks: checks.map(c => [c.name, c.command, c.body ?? '']),
+    scripts: packageScripts(root),
+    runner: config.runner ?? detectedRunnerInputs(root),
+    selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    ...(localTestRunner ? { localTestRunner: [localTestRunner.command, localTestRunner.body ?? '', localTestRunner.source, ...(localTestRunner.steps?.map(s => [s.command, s.body ?? '']) ?? [])] } : {}),
+    ...(extraRunners?.length ? { extraRunners: [...extraRunners].sort() } : {}),
+    ...(usesMakefile ? { makefiles: makefileDigests(root) } : {}),
+  }));
 }
 
 /** Every package.json script: a check or script can call any of them (npm run a && npm run b, yarn a, nested runs), so trust covers the whole map. */
@@ -235,7 +327,7 @@ export function isTrusted(root: string, set: string, env: NodeJS.ProcessEnv = pr
 }
 
 /** Record root -> command-set hash (0600, atomic, one row per repo) and log the grant beside the verify-gate grants. */
-export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env): void {
+export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env, localTestRunner?: LocalTestRunner | null, extraRunners?: readonly string[]): void {
   const store = trustStore(env);
   const keys = trustKeys(root);
   const key = keys[0];
@@ -246,7 +338,9 @@ export function recordTrust(root: string, set: string, checks: readonly Check[],
   fs.renameSync(tmp, store);
   const sec = path.join(resolveStateRoot(env), 'security');
   fs.mkdirSync(sec, { recursive: true });
-  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: config.runner ?? 'detected', selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
+  const baseRunner = localTestRunner?.command ?? config.runner ?? 'detected';
+  const runnerLabel = extraRunners?.length ? `${baseRunner} + ${extraRunners.join(' | ')}` : baseRunner;
+  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: runnerLabel, selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
   fs.appendFileSync(path.join(sec, 'checks-trust-grants.jsonl'), JSON.stringify(grant) + '\n', { mode: 0o600 });
 }
 
@@ -261,23 +355,43 @@ export function readLedger(file: string): Ledger | null {
   try { return JSON.parse(text) as Ledger; } catch { return null; }
 }
 
-/** A pregate lanes result as a /build-check verdict. Only a pass (or a pass whose platform lanes are owed remotely) is green. */
-export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' | 'notCovered'> {
+/** A pregate lanes result as a /build-check verdict. Only a pass (or a pass whose platform/deferred tiers are disclosed) is green; deferred-only runs record DEFERRED, and all-unsupported runs record INCOMPLETE. */
+export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' | 'notCovered' | 'unsupported'> {
   const detail = r.detail ?? '';
-  const notCovered = (r.remote ?? []).filter(o => !o.receipt).map(o => o.lane).sort();
-  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)` };
+  const unsupported = [...new Set(r.unsupported ?? [])].sort();
+  const ciNotCovered = [...new Set([
+    ...(r.remote ?? []).filter(o => !o.receipt).map(o => o.lane),
+    ...(r.deferred ?? []),
+  ])].sort();
+  const notCovered = [...new Set([...ciNotCovered, ...unsupported])].sort();
+  const unsup = unsupported.length ? { unsupported } : {};
   if (r.cause === 'environment' || r.code === 'PREGATE_ENVIRONMENT') return { verdict: 'ENV', detail };
   if (r.code === 'PREGATE_STALLED' || (r.status === 'incomplete' && /timed out|timeout/i.test(detail))) return { verdict: 'TIMEOUT', detail };
   if (/^ZERO-RUN/.test(detail)) return { verdict: 'ZERO_RUN', detail };
-  if (r.status === 'fail') return { verdict: 'FAIL', detail };
-  if (r.status === 'pass' || (r.status === 'requires-remote' && !r.code)) return { verdict: 'PASS', detail, notCovered };
-  return { verdict: 'INCOMPLETE', detail };
+  if (r.status !== 'fail' && r.unsupportedOnly && unsupported.length) {
+    const hasFiles = unsupported.every(f => detail.includes(f));
+    const unsupDetail = hasFiles ? detail : `${detail ? `${detail}; ` : ''}${unsupported.length} selected file(s) the declared runner cannot run (not run, not covered): ${unsupported.join(' ')}`;
+    return { verdict: 'INCOMPLETE', detail: unsupDetail, notCovered, unsupported };
+  }
+  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)`, ...(notCovered.length ? { notCovered } : {}), ...unsup };
+  if (r.status === 'fail') return { verdict: 'FAIL', detail, ...(notCovered.length ? { notCovered } : {}), ...unsup };
+  if (r.status === 'pass' || (r.status === 'requires-remote' && !r.code)) {
+    if (r.deferredOnly && ciNotCovered.length) {
+      const hasTiers = detail.includes('not run here') && ciNotCovered.every(t => detail.includes(t));
+      const deferredDetail = hasTiers ? detail : `${detail ? `${detail}; ` : ''}not run here (CI tier: ${ciNotCovered.join(', ')})`;
+      return { verdict: 'DEFERRED', detail: deferredDetail, notCovered };
+    }
+    return { verdict: 'PASS', detail, notCovered, ...unsup };
+  }
+  return { verdict: 'INCOMPLETE', detail, ...(notCovered.length ? { notCovered } : {}), ...unsup };
 }
 
+/** Version of the ledger verdict rules, kept separate from commandSet trust so upgrading verdict semantics invalidates stale ledgers without re-asking command consent. */
+export const VERDICT_BASIS_VERSION = 3;
 /** deadline (epoch ms) bounds the whole run: each check gets the time left, and one that cannot start before it is a TIMEOUT. */
 export interface RunOptions { root: string; only?: string[]; timeoutMs: number; deadline?: number; maxFailLines?: number; env?: NodeJS.ProcessEnv }
-export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
-const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
+export interface Loaded { ctx: PregateContext; checks: Check[]; set: string; localFallback?: LocalFallback }
+const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([VERDICT_BASIS_VERSION, ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
 function hasOriginRemote(root: string, gitEnv: NodeJS.ProcessEnv): boolean {
   const r = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
@@ -334,21 +448,114 @@ export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.P
   return 'main';
 }
 
+function openLocalScratch(root: string, env: NodeJS.ProcessEnv, explain: string[]): string {
+  const runId = scratchRunId();
+  try { return createScratch(defaultScratchRoot(root, env), runId); }
+  catch (e: any) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `gstack-checks-${runId}-`));
+    explain.push(`scratch: state root not writable (${e?.message ?? e}); using ${dir}`);
+    return dir;
+  }
+}
+
+/**
+ * Local-only fallback context for gstack-checks when origin/<base> is unavailable (offline or no remote).
+ * Never reads an unreviewed working-tree .gstack/pregate.json and marks configLabel as 'local-fallback'
+ * so status never claims remote base policy parity. Returns null when HEAD has no commits yet.
+ */
+function buildLocalFallback(
+  root: string,
+  base: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+  gitEnv: NodeJS.ProcessEnv,
+  reason: string,
+): Loaded | { refused: string } | null {
+  const gitOut = (args: string[]): string => {
+    const r = spawnSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+    return r.status === 0 ? (r.stdout ?? '').trim() : '';
+  };
+  const head = gitOut(['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}']);
+  if (!head) return null;
+  const fp = wtreeFingerprint({ cwd: root, env });
+  if ('error' in fp) return { refused: describeRefusal(wtreeRefusal(fp), base, 'gstack-checks').line };
+  const currentBranch = gitOut(['symbolic-ref', '--quiet', 'HEAD']).replace(/^refs\/heads\//, '');
+  const localBaseSha = currentBranch !== base
+    ? gitOut(['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${base}^{commit}`])
+    : '';
+  const mergeBase = localBaseSha ? (gitOut(['merge-base', localBaseSha, head]) || head) : head;
+  const baseRef = localBaseSha && mergeBase !== head ? base : 'HEAD';
+  const baseSha = baseRef === base ? localBaseSha : head;
+  const explain = [`policy: local-fallback (${reason})`];
+  const scratch = openLocalScratch(root, env, explain);
+  const ctx: PregateContext = {
+    repoRoot: root,
+    base,
+    baseRef,
+    baseSha,
+    mergeBase,
+    head,
+    wtree: fp.tree,
+    touched: touchedFiles(root, mergeBase),
+    config: DEFAULT_CONFIG,
+    configLabel: 'local-fallback',
+    configKind: 'none',
+    policyDeclaresLanes: false,
+    scratch,
+    configFile: PREGATE_CONFIG_PATH,
+    registry: { entries: [] },
+    registryLabel: 'local-fallback (no .gstack/generated.json)',
+    lanes: [],
+    platform: process.platform,
+    allowRepoCommands: true,
+    timeoutMs,
+    timeoutSource: '--timeout',
+    stallTimeoutMs: DEFAULT_STALL_TIMEOUT_S * 1000,
+    progress: () => {},
+    cores: Number.MAX_SAFE_INTEGER,
+    testBackend: 'local',
+    policyFrom: 'base',
+    remote: null,
+    env,
+    explain,
+  };
+  const checks = detectChecks(root);
+  const testRunner = detectLocalTestRunner(root);
+  const plan = planLocalFallbackTests(ctx, testRunner, false);
+  return {
+    ctx,
+    checks,
+    set: commandSet(root, checks, ctx.config, testRunner, plan.extraRunners),
+    localFallback: { reason, testRunner, extraRunners: plan.extraRunners },
+  };
+}
+
 /** The pregate context /build-check runs under: the base policy, tests local whatever the core count, no remote gate, quiet progress. */
 export function load(root: string, base: string | undefined, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Loaded | { refused: string } {
   const b = resolveChecksBase(root, base, env);
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const hasRef = (ref: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', ref], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
   const hasRemoteBase = hasRef(`refs/remotes/origin/${b}^{commit}`);
-  if (!hasRemoteBase && (!base || hasRef(`origin/${b}^{commit}`))) {
-    return refuseChecks(root, b, { code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, env, gitEnv);
+  const hasSpoofedOrigin = hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`);
+  if (hasSpoofedOrigin) {
+    return refuseChecks(root, b, hasRemoteBase
+      ? {
+          code: 'POLICY_SOURCE_UNAVAILABLE',
+          message: `origin/${b} is ambiguous with a local tag or branch`,
+          fix: `remove or rename the conflicting local tag or branch named origin/${b} so it resolves unambiguously to refs/remotes/origin/${b}`,
+        }
+      : {
+          code: 'POLICY_SOURCE_UNAVAILABLE',
+          message: `origin/${b} is not a resolvable commit`,
+        }, env, gitEnv);
   }
-  if (hasRemoteBase && (hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`))) {
-    return refuseChecks(root, b, {
-      code: 'POLICY_SOURCE_UNAVAILABLE',
-      message: `origin/${b} is ambiguous with a local tag or branch`,
-      fix: `remove or rename the conflicting local tag or branch named origin/${b} so it resolves unambiguously to refs/remotes/origin/${b}`,
-    }, env, gitEnv);
+  if (!hasRemoteBase) {
+    const anyOrigin = !isOfflineEnv(env) && Boolean(base) && (spawnSync('git', ['for-each-ref', '--count=1', 'refs/remotes/origin'], { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).stdout ?? '').trim().length > 0;
+    if (!anyOrigin) {
+      const fallback = buildLocalFallback(root, b, timeoutMs, env, gitEnv, `origin/${b} is not a resolvable commit`);
+      if (fallback) return fallback;
+    }
+    if (!base) return refuseChecks(root, b, { code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, env, gitEnv);
   }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
   if ('refused' in loaded) return refuseChecks(root, b, loaded.refused, env, gitEnv);
@@ -454,9 +661,42 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
   return { name: TESTS, ms: Date.now() - started, ...v, ...(r.log ? { log: r.log } : {}), lines };
 }
 
+async function runTestsForLoaded(l: Loaded, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
+  const scopedCtx = { ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, timeoutMs) };
+  if (!l.localFallback) return runTests(scopedCtx, maxFailLines);
+  const runner = l.localFallback.testRunner;
+  const plan = planLocalFallbackTests(scopedCtx, runner, true);
+  if (plan.mode === 'unmapped-no-base') {
+    return {
+      name: TESTS,
+      verdict: 'UNMAPPED',
+      ms: 0,
+      detail: `no local base branch or manifest test runner to select committed tests on ${l.ctx.base}; declare a test command or work on a branch off ${l.ctx.base}`,
+      lines: [],
+    };
+  }
+  if (plan.mode === 'too-broad') {
+    return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${plan.count} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
+  }
+  if (plan.mode === 'pregate-only') {
+    const pregateCtx = plan.otherTouched ? { ...scopedCtx, touched: plan.otherTouched } : scopedCtx;
+    return runTests(pregateCtx, maxFailLines);
+  }
+  if (plan.mode === 'both' && runner) {
+    const deadline = Date.now() + timeoutMs;
+    const eco = await runLocalFallbackTests(scopedCtx, runner, dir, timeoutMs, maxFailLines);
+    const remaining = deadline - Date.now();
+    const other: Outcome = remaining <= 0
+      ? { name: TESTS, verdict: 'TIMEOUT', ms: 0, detail: "not started: the run's time budget ran out", lines: [] }
+      : await runTests({ ...scopedCtx, touched: plan.otherTouched, timeoutMs: Math.min(scopedCtx.timeoutMs, remaining) }, maxFailLines);
+    return mergeTestOutcomes(eco, other, maxFailLines);
+  }
+  return runLocalFallbackTests(scopedCtx, runner!, dir, timeoutMs, maxFailLines);
+}
+
 /** No declared check, no pregate policy and no test the no-policy selection finds: there is nothing to run, and nothing executes to find that out. */
 export function nothingToRun(l: Loaded): boolean {
-  return !l.checks.length && l.ctx.configKind === 'none' && !Object.keys(l.ctx.config.selection ?? {}).length && selectLanes(l.ctx).localTests.length === 0;
+  return !l.checks.length && !l.localFallback?.testRunner && l.ctx.configKind === 'none' && !Object.keys(l.ctx.config.selection ?? {}).length && selectLanes(l.ctx).localTests.length === 0;
 }
 
 /** Run the checks (filtered by only) and the pregate-selected tests, then write the ledger. The caller has already checked consent. */
@@ -470,43 +710,80 @@ export async function runChecks(l: Loaded, o: RunOptions): Promise<{ outcomes: O
   const maxFailLines = o.maxFailLines ?? MAX_FAIL_LINES;
   const spent = (name: string): Outcome => ({ name, verdict: 'TIMEOUT', ms: 0, detail: 'not started: the run\'s time budget ran out', lines: [] });
   for (const check of l.checks) if (want(check.name)) outcomes.push(left() > 0 ? await runCommand(l.ctx, check, dir, left(), maxFailLines) : spent(check.name));
-  if (want(TESTS)) outcomes.push(left() > 0 ? await runTests({ ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, left()) }, maxFailLines) : spent(TESTS));
+  if (want(TESTS)) outcomes.push(left() > 0 ? await runTestsForLoaded(l, dir, left(), maxFailLines) : spent(TESTS));
   const after = wtreeFingerprint({ cwd: o.root, env: o.env });
   const moved = 'error' in after || after.tree !== l.ctx.wtree;
-  const final = moved ? outcomes.map(x => (x.verdict === 'PASS' ? { ...x, verdict: 'INCOMPLETE' as Verdict, detail: 'the working tree changed during the run; rerun' } : x)) : outcomes;
+  const final = moved ? outcomes.map(x => (x.verdict === 'PASS' || x.verdict === 'DEFERRED' ? { ...x, verdict: 'INCOMPLETE' as Verdict, detail: 'the working tree changed during the run; rerun' } : x)) : outcomes;
   const prior = readLedger(file);
   const basis = basisOf(l.ctx);
   const same = !!prior && prior.tree === l.ctx.wtree && prior.set === l.set && prior.basis === basis;
   const keep = same ? prior!.results.filter(p => !final.some(f => f.name === p.name)) : [];
   const tests = final.find(f => f.name === TESTS);
-  const ledger: Ledger = { tree: l.ctx.wtree, set: l.set, basis, at: new Date().toISOString(), results: [...keep, ...final.map(f => ({ name: f.name, verdict: f.verdict }))], notCovered: tests ? tests.notCovered ?? [] : same ? prior!.notCovered : [] };
+  const unsupported = tests ? tests.unsupported ?? [] : same ? prior!.unsupported ?? [] : [];
+  const ledger: Ledger = { tree: l.ctx.wtree, set: l.set, basis, at: new Date().toISOString(), results: [...keep, ...final.map(f => ({ name: f.name, verdict: f.verdict }))], notCovered: tests ? tests.notCovered ?? [] : same ? prior!.notCovered : [], ...(unsupported.length ? { unsupported } : {}) };
   const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, file);
   return { outcomes: final, ledger };
 }
 
-/** The quick pass's last line: FAIL on a red, PASS when something passed and nothing is red, else skipped. */
+/** The quick pass's last line: FAIL on a red, PASS when something passed and nothing is red, else skipped. Deferred tiers and unsupported files are always disclosed as not run here. */
 export function quickLine(outcomes: readonly Outcome[]): { line: string; red: Outcome[] } {
   const red = outcomes.filter(o => o.verdict === 'FAIL' || o.verdict === 'ZERO_RUN' || o.verdict === 'INCOMPLETE' || o.verdict === 'TIMEOUT');
   const passed = outcomes.filter(o => o.verdict === 'PASS');
-  const notRun = outcomes.filter(o => o.verdict !== 'PASS' && !red.includes(o)).map(o => `${o.name} ${o.verdict}`);
+  const notRun = outcomes.filter(o => o.verdict !== 'PASS' && !red.includes(o)).map(o => (
+    o.verdict === 'DEFERRED' && o.notCovered?.length ? `${o.name} DEFERRED (not run here: ${o.notCovered.join(', ')})` : `${o.name} ${o.verdict}`
+  ));
+  const unsupportedOnPassed = [...new Set(passed.flatMap(o => o.unsupported ?? []))].sort();
+  const unsupSet = new Set(unsupportedOnPassed);
+  const deferredOnPassed = [...new Set(passed.flatMap(o => (o.notCovered ?? []).filter(x => !unsupSet.has(x))))].sort();
   const secs = (outcomes.reduce((sum, o) => sum + o.ms, 0) / 1000).toFixed(1);
-  if (red.length) return { red, line: `VERIFY FAIL: ${red.map(o => `${o.name} ${o.verdict === 'FAIL' ? o.detail : o.verdict}`).join(', ')}${red[0].log ? `; log ${red[0].log}` : ''}` };
+  const redLabel = (o: Outcome) => o.verdict === 'FAIL' ? o.detail : o.verdict === 'INCOMPLETE' && o.unsupported?.length ? `INCOMPLETE (unsupported by declared runner: ${o.unsupported.join(', ')})` : o.verdict;
+  if (red.length) return { red, line: `VERIFY FAIL: ${red.map(o => `${o.name} ${redLabel(o)}`).join(', ')}${red[0].log ? `; log ${red[0].log}` : ''}` };
   if (!passed.length) return { red, line: `VERIFY skipped: nothing ran to a result (${notRun.join(', ') || 'no checks'})` };
-  return { red, line: `VERIFY PASS: ${passed.map(o => o.name).join(', ')} in ${secs}s${notRun.length ? ` (not run: ${notRun.join(', ')})` : ''}` };
+  const notes = [
+    ...(notRun.length ? [`not run: ${notRun.join(', ')}`] : []),
+    ...(deferredOnPassed.length ? [`not run here: ${deferredOnPassed.join(', ')}`] : []),
+    ...(unsupportedOnPassed.length ? [`not run here (unsupported by declared runner): ${unsupportedOnPassed.join(', ')}`] : []),
+  ];
+  return { red, line: `VERIFY PASS: ${passed.map(o => o.name).join(', ')} in ${secs}s${notes.length ? ` (${notes.join('; ')})` : ''}` };
 }
 
-/** READY_FOR_SHIP only when the ledger is for this tree and command set and every check and the tests passed. */
+function deferredCiLanes(l: Loaded, notCovered: readonly string[]): string {
+  return notCovered.map(tier => {
+    if (l.ctx.lanes.some(lane => lane.id === tier)) return tier;
+    const prefix = tier.replace(/\/\*\*?$/, '');
+    const boundary = new RegExp(`(?:^|[\\s'"=])${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[/\\s'"*]|$)`);
+    const matched = l.ctx.lanes
+      .filter(lane => lane.runsTests && (lane.commands.some(c => boundary.test(c)) || lane.testFiles.some(f => f === prefix || f.startsWith(`${prefix}/`))))
+      .map(lane => lane.id);
+    if (matched.length) return `${matched.join(', ')} (${tier})`;
+    if (l.ctx.config.remote_gate) return `pregate.json/remote_gate (${tier})`;
+    return `${tier} CI tier`;
+  }).join(', ');
+}
+
+/** READY_FOR_SHIP only when the ledger is for this tree, command set, and verdict basis, and every local check passed (disclosing any deferred/remote CI tiers). */
 export function status(l: Loaded, ledger: Ledger | null): { ready: boolean; line: string } {
   const tree = l.ctx.wtree.slice(0, 12);
   const notReady = (why: string) => ({ ready: false, line: `NOT_READY tree=${tree}: ${why}` });
   if (!ledger) return notReady('no gstack-checks run recorded; run gstack-checks run');
   if (ledger.tree !== l.ctx.wtree) return notReady(`the last run was at ${ledger.tree.slice(0, 12)}; run gstack-checks run`);
   if (ledger.set !== l.set) return notReady('the check set changed since the last run; run gstack-checks run');
-  if (ledger.basis !== basisOf(l.ctx)) return notReady(`the base or pregate policy changed since the last run (now ${l.ctx.configLabel}); run gstack-checks run`);
+  if (ledger.basis !== basisOf(l.ctx)) return notReady(`the base, pregate policy, or verdict rules changed since the last run (now ${l.ctx.configLabel}); run gstack-checks run`);
   const needed = [...l.checks.map(c => c.name), TESTS];
   const gaps = needed.map(n => [n, ledger.results.filter(r => r.name === n).map(r => r.verdict).find(v => v !== 'PASS') ?? (ledger.results.some(r => r.name === n) ? 'PASS' : 'not run')] as const).filter(([, v]) => v !== 'PASS');
-  if (gaps.length) return notReady(gaps.map(([n, v]) => `${n}=${v}`).join(' '));
-  return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}` };
+  const unsupported = ledger.unsupported ?? [];
+  const unsupNote = unsupported.length ? ` (not run here; unsupported by declared runner, not owned by CI: ${unsupported.join(', ')})` : '';
+  const deferredOnly = !l.localFallback && !unsupported.length && gaps.length === 1 && gaps[0]![0] === TESTS && gaps[0]![1] === 'DEFERRED' && ledger.notCovered.length > 0;
+  if (deferredOnly) {
+    const passedChecks = l.checks.map(c => c.name);
+    const ci = deferredCiLanes(l, ledger.notCovered);
+    return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${passedChecks.join(',') || 'none'} tests=DEFERRED not_covered=${ledger.notCovered.join(',')} (not run here; cleared by CI: ${ci})` };
+  }
+  if (gaps.length) return notReady(`${gaps.map(([n, v]) => `${n}=${v}`).join(' ')}${unsupNote}`);
+  if (l.localFallback) {
+    return { ready: true, line: `READY_LOCAL tree=${tree} checks=${needed.join(',')} policy=${l.ctx.configLabel} not_covered=remote-base-policy` };
+  }
+  return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}${unsupNote}` };
 }

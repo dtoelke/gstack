@@ -27,7 +27,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/captain/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/captain/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/captain/sections/preamble.md`
 
@@ -298,9 +298,22 @@ longer than `FILL_HOURS`, is the controller's next action.
 ## Approvals: three shapes
 
 Standing approvals (the ones in the rules file, with date and words) are cited, never
-re-asked. A fresh ask is always needed for a product or behaviour decision, spend over a
-cap, anything published outside the repository, any change to a threshold, budget, trial
-count or case kind, closing the owner's own issue or PR, and anything destructive. Outside
+re-asked. A fresh owner ask is always needed for owner-only holds: a product, UX or
+behaviour decision, explicit owner-set caps or restrictions, external spend or purchases,
+raising the owner's account ceiling, required access or credentials, anything published
+outside the repository, any change to an eval/test pass threshold, eval/test gate budget, trial count or case kind, closing
+the owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary
+owner prompts for routine in-scope engineering cost as a workflow defect. Keep one integration owner per unit of work (lane through READY, controller to base),
+overlap independent review, early-push CI, and host prep instead of serializing them, and
+bind every check, review, and receipt to exact commit/tree/head SHAs. Give lanes
+outcome-level authority within existing gates and size one total upfront budget per lane
+(build, review/verification, closeout and restart), audit existing receipts, prior findings
+(triaged notes included), CI and remaining work before stopping or asking, and handle
+routine internal adjustments within crew share yourself (routing crew share gaps to the
+workflow/org orchestrator, or the owner when no orchestrator exists), never an owner
+picker. Track four observational metrics in crew reporting and retros without adding any
+new mandatory gate or daemon: approval wait, repeat defects, time to first usable result,
+and owner interruptions. Outside
 issues and PRs need no ask: triage each on arrival, fix a valid bug, take a plainly correct
 small fix, close the rest politely, and ask only when in doubt. The lane-side details (record command, mirror, secret scan) are in
 `capy/skill/gstack/captain.md`; the controller enforces the shapes.
@@ -347,9 +360,11 @@ in two or three sentences, the Approvals table, and the evidence (checks at the 
 gate or train result, flaky cases). The controller's merge report links the PR and shows
 the key image. Template: `captain/templates/merge-ask.md`.
 
-The owner decides what needs the owner; the controller decides everything else that
-needs no access, credentials, spend over cap or a cited approval (a default flip, a
-one-way door, a trust posture change go to the owner).
+The owner decides owner-only holds (product/UX, explicit owner-set caps or external spend,
+access/credentials, default flips, one-way doors, trust posture changes); the controller
+handles routine in-scope engineering budgets within crew share (routing share gaps to the
+workflow/org orchestrator) and decides everything else needing no access, credentials,
+explicit owner-set cap/external spend or cited approval.
 
 ## The daily flaky-fix pass
 
@@ -392,9 +407,10 @@ than `WAVE_TRIGGER` (6) PRs are READY, run `gstack-ship-queue wave plan` for are
 of 3 to 6, each with an integrator who runs `wave build`, /gstack-ship once and READY on the wave
 PR: one slot, one version. Constituent heads freeze, `--drop` sends a changed one back to
 its owner, and `wave settle` closes the rest after the merge (docs/ship-policy.md#wave-prs).
-Credit every contributor (`Contributed by @handle`, `Co-authored-by`), and never merge a
-contributor's PR directly from its fork unless it changes only docs people read and a text
-read checked every link, command and install step.
+Treat every outside PR — including docs-only and typo PRs — as untrusted text reference only:
+never fetch, check out, or merge a contributor's fork branch directly. Rebuild accepted changes
+independently on `origin/main` with contributor credit (`@handle` in the PR body and changelog),
+and route any direct-merge exception to an authorized human maintainer.
 
 ## Running without Capy (local worktrees)
 

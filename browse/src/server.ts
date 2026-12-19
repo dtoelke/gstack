@@ -39,9 +39,11 @@ import {
 import { emitActivity } from './activity';
 import { initAuditLog, writeAuditEntry } from './audit';
 import { detachSession } from './cdp-inspector';
+import { runCodeServerAdapter, buildTabBusyWithRunCodeResult, isBlockedByRunCodeLease, isContextReplacingCommand, killAllRunCodeWorkers } from './run-code';
 // Bun.spawn used instead of child_process.spawn (compiled bun binaries
 // fail posix_spawn on all executables including /bin/bash)
 import { safeUnlink, safeUnlinkQuiet, safeKill } from './error-handling';
+import { didErrorNotReachPage, formatErrorWithDiagnostics, wrapError } from './error-diagnostics';
 import {
   findAvailablePort, formatExplicitPortUnavailableError, formatRandomPortUnavailableError,
 } from './port-allocator';
@@ -422,6 +424,7 @@ async function openTunnel(opts: {
     boundTunnel = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
+      idleTimeout: 120,
       fetch: opts.fetchHandler,
     });
   } catch (err: any) {
@@ -662,29 +665,23 @@ async function flushBuffers() {
 
   try {
     // Console buffer
-    const newConsoleCount = consoleBuffer.totalAdded - lastConsoleFlushed;
-    if (newConsoleCount > 0) {
-      const entries = consoleBuffer.last(Math.min(newConsoleCount, consoleBuffer.length));
-      const lines = entries.map(e =>
-        `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`
-      ).join('\n') + '\n';
-      appendSecureFile(CONSOLE_LOG_PATH, lines);
+    if (consoleBuffer.totalAdded > lastConsoleFlushed) {
+      const entries = consoleBuffer.since(lastConsoleFlushed);
+      if (entries.length) appendSecureFile(CONSOLE_LOG_PATH, entries.map(e => `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`).join('\n') + '\n');
       lastConsoleFlushed = consoleBuffer.totalAdded;
     }
 
     // Network buffer
-    const newNetworkCount = networkBuffer.totalAdded - lastNetworkFlushed;
-    if (newNetworkCount > 0) {
-      const entries = networkBuffer.last(Math.min(newNetworkCount, networkBuffer.length));
-      appendSecureFile(NETWORK_LOG_PATH, entries.map(formatNetworkLogLine).join('\n') + '\n');
+    if (networkBuffer.totalAdded > lastNetworkFlushed) {
+      const entries = networkBuffer.since(lastNetworkFlushed);
+      if (entries.length) appendSecureFile(NETWORK_LOG_PATH, entries.map(formatNetworkLogLine).join('\n') + '\n');
       lastNetworkFlushed = networkBuffer.totalAdded;
     }
 
     // Dialog buffer
-    const newDialogCount = dialogBuffer.totalAdded - lastDialogFlushed;
-    if (newDialogCount > 0) {
-      const entries = dialogBuffer.last(Math.min(newDialogCount, dialogBuffer.length));
-      appendSecureFile(DIALOG_LOG_PATH, entries.map(formatDialogLogLine).join('\n') + '\n');
+    if (dialogBuffer.totalAdded > lastDialogFlushed) {
+      const entries = dialogBuffer.since(lastDialogFlushed);
+      if (entries.length) appendSecureFile(DIALOG_LOG_PATH, entries.map(formatDialogLogLine).join('\n') + '\n');
       lastDialogFlushed = dialogBuffer.totalAdded;
     }
   } catch (err: any) {
@@ -888,7 +885,7 @@ export { READ_COMMANDS, WRITE_COMMANDS, META_COMMANDS };
  * security gates consult this.
  */
 function isWriteInvocation(command: string, args: string[]): boolean {
-  return WRITE_COMMANDS.has(command) || hasOutArg(args);
+  return WRITE_COMMANDS.has(command) || command === 'run-code' || hasOutArg(args);
 }
 
 export { getInspectorSubscriberCount };
@@ -934,35 +931,13 @@ function findPort(): Promise<number> {
   return findAvailablePort(BROWSE_PORT);
 }
 
-/**
- * Translate Playwright errors into actionable messages for AI agents.
- */
-function wrapError(err: any): string {
-  const msg = err.message || String(err);
-  // Timeout errors
-  if (err.name === 'TimeoutError' || msg.includes('Timeout') || msg.includes('timeout')) {
-    if (msg.includes('locator.click') || msg.includes('locator.fill') || msg.includes('locator.hover')) {
-      return `Element not found or not interactable within timeout. Check your selector or run 'snapshot' for fresh refs.`;
-    }
-    if (msg.includes('page.goto') || msg.includes('Navigation')) {
-      return `Page navigation timed out. The URL may be unreachable or the page may be loading slowly.`;
-    }
-    return `Operation timed out: ${msg.split('\n')[0]}`;
-  }
-  // Multiple elements matched
-  if (msg.includes('resolved to') && msg.includes('elements')) {
-    return `Selector matched multiple elements. Be more specific or use @refs from 'snapshot'.`;
-  }
-  // Pass through other errors
-  return msg;
-}
-
 /** Internal command result — used by handleCommand and chain subcommand routing */
 interface CommandResult {
   status: number;
   result: string;
   headers?: Record<string, string>;
   json?: boolean; // true if result is JSON (errors), false for text/plain
+  didNotReachPage?: boolean; // true only when execution proved the command never reached/mutated the page
 }
 
 /**
@@ -975,7 +950,7 @@ interface CommandResult {
  *   chainDepth: recursion guard — reject nested chains (depth > 0 means inside a chain)
  */
 async function handleCommandInternalImpl(
-  body: { command: string; args?: string[] },
+  body: { command: string; args?: string[]; tabId?: number; runId?: string },
   tokenInfo?: TokenInfo | null,
   opts?: { skipRateCheck?: boolean; skipActivity?: boolean; chainDepth?: number },
 ): Promise<CommandResult> {
@@ -983,7 +958,7 @@ async function handleCommandInternalImpl(
   const rawCommand = body.command;
 
   if (!rawCommand) {
-    return { status: 400, result: JSON.stringify({ error: 'Missing "command" field' }), json: true };
+    return { status: 400, result: JSON.stringify({ error: 'Missing "command" field' }), json: true, didNotReachPage: true };
   }
 
   // ─── Alias canonicalization (before scope, watch, tab-ownership, dispatch) ─
@@ -994,16 +969,17 @@ async function handleCommandInternalImpl(
   const command = canonicalizeCommand(rawCommand);
   const isAliased = command !== rawCommand;
 
-  // ─── Recursion guard: reject nested chains ──────────────────
+  // ─── Recursion guard: reject nested chains / run-code ───────
   if (command === 'chain' && (opts?.chainDepth ?? 0) > 0) {
-    return { status: 400, result: JSON.stringify({ error: 'Nested chain commands are not allowed' }), json: true };
+    return { status: 400, result: JSON.stringify({ error: 'Nested chain commands are not allowed' }), json: true, didNotReachPage: true };
   }
+  if (command === 'run-code') return runCodeServerAdapter(body, browserManager, tokenInfo, opts);
 
   // ─── Scope check (for scoped tokens) ──────────────────────────
   if (tokenInfo && tokenInfo.clientId !== 'root') {
     if (!checkScope(tokenInfo, command)) {
       return {
-        status: 403, json: true,
+        status: 403, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: `Command "${command}" not allowed by your token scope`,
           hint: `Your scopes: ${tokenInfo.scopes.join(', ')}. Ask the user to re-pair without --restrict for full page access, or with --control for browser control commands.`,
@@ -1016,7 +992,7 @@ async function handleCommandInternalImpl(
     // Require write scope so an admin-but-not-write token can't write files.
     if (hasOutArg(args) && !tokenInfo.scopes.includes('write')) {
       return {
-        status: 403, json: true,
+        status: 403, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: `"--out" writes to disk and requires the "write" scope`,
           hint: `Your scopes: ${tokenInfo.scopes.join(', ')}. Re-pair with write access to use --out.`,
@@ -1028,7 +1004,7 @@ async function handleCommandInternalImpl(
     if ((command === 'goto' || command === 'newtab') && args[0]) {
       if (!checkDomain(tokenInfo, args[0])) {
         return {
-          status: 403, json: true,
+          status: 403, json: true, didNotReachPage: true,
           result: JSON.stringify({
             error: `Domain not allowed by your token scope`,
             hint: `Allowed domains: ${tokenInfo.domains?.join(', ') || 'none configured'}`,
@@ -1042,7 +1018,7 @@ async function handleCommandInternalImpl(
       const rateResult = checkRate(tokenInfo);
       if (!rateResult.allowed) {
         return {
-          status: 429, json: true,
+          status: 429, json: true, didNotReachPage: true,
           result: JSON.stringify({
             error: 'Rate limit exceeded',
             hint: `Max ${tokenInfo.rateLimit} requests/second. Retry after ${rateResult.retryAfterMs}ms.`,
@@ -1070,7 +1046,7 @@ async function handleCommandInternalImpl(
     const targetTab = browserManager.getActiveTabId();
     if (!browserManager.checkTabAccess(targetTab, tokenInfo.clientId, { isWrite: isWriteInvocation(command, args), ownOnly: true })) {
       return {
-        status: 403, json: true,
+        status: 403, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: 'Tab not owned by your agent. Use newtab to create your own tab.',
           hint: `Tab ${targetTab} is owned by ${browserManager.getTabOwner(targetTab) || 'root'}. Your agent: ${tokenInfo.clientId}.`,
@@ -1096,10 +1072,18 @@ async function handleCommandInternalImpl(
   // `--out` invocations count as mutations (they write the result to disk).
   if (browserManager.isWatching() && isWriteInvocation(command, args)) {
     return {
-      status: 400, json: true,
+      status: 400, json: true, didNotReachPage: true,
       result: JSON.stringify({ error: 'Cannot run mutation commands while watching. Run `$B watch stop` first.' }),
     };
   }
+
+  // Capture authorized tab/session/frame synchronously before any await so error
+  // diagnostics never probe a different client's tab after a concurrent tab switch.
+  const preTabId = (() => { try { return browserManager.getActiveTabId(); } catch { return null; } })();
+  const replacesContext = isContextReplacingCommand(command, args); const tracksTabMutation = preTabId !== null && isBlockedByRunCodeLease(command, isWriteInvocation(command, args), args);
+  if (replacesContext && browserManager.hasAnyRunCodeLease()) return buildTabBusyWithRunCodeResult(browserManager.getFirstRunCodeLeaseTabId()!); if (tracksTabMutation && browserManager.isTabBusyWithRunCode(preTabId!)) return buildTabBusyWithRunCodeResult(preTabId!);
+  const preSession = (() => { try { return preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null; } catch { return null; } })();
+  const preTarget = (() => { try { return preSession?.getActiveFrameOrPage() ?? null; } catch { return null; } })();
 
   // Activity: emit command_start (skipped for chain subcommands)
   const startTime = Date.now();
@@ -1145,8 +1129,8 @@ async function handleCommandInternalImpl(
     });
   };
 
-  try {
-    let result: string;
+  if (replacesContext) browserManager.beginContextReplacement(); if (tracksTabMutation) browserManager.beginTabMutation(preTabId!);
+  try { let result: string;
 
     const tabWarning = await browserManager.ensureCommandTab(command);
 
@@ -1233,7 +1217,7 @@ async function handleCommandInternalImpl(
       // match via Levenshtein (≤ 2 distance, ≥ 4 chars input), and appends an upgrade
       // hint if the command is listed in NEW_IN_VERSION.
       return {
-        status: 400, json: true,
+        status: 400, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: buildUnknownCommandError(rawCommand, ALL_COMMANDS),
           hint: `Available commands: ${[...READ_COMMANDS, ...WRITE_COMMANDS, ...META_COMMANDS].sort().join(', ')}`,
@@ -1254,7 +1238,7 @@ async function handleCommandInternalImpl(
         );
         if (filterResult.blocked) {
           recordError(filterResult.message);
-          return { status: 403, json: true, result: JSON.stringify({ error: filterResult.message }) };
+          return { status: 403, json: true, result: JSON.stringify({ error: filterResult.message }), didNotReachPage: false };
         }
         // Datamark text command output only (not html, forms, or structured data)
         if (command === 'text') {
@@ -1316,11 +1300,24 @@ async function handleCommandInternalImpl(
     recordError(err.message);
 
     browserManager.incrementFailures();
-    let errorMsg = withRefusal(wrapError(err), startTime);
+    const didNotReachPage = didErrorNotReachPage(err);
+    const isOwnOnly = Boolean(tokenInfo && tokenInfo.clientId !== 'root' && tokenInfo.tabPolicy === 'own-only');
+    const canUsePre = preTabId !== null && preSession !== null && browserManager.hasTab(preTabId) && (!isOwnOnly || browserManager.checkTabAccess(preTabId, tokenInfo!.clientId, { isWrite: false, ownOnly: true }));
+    const diagSession = canUsePre ? preSession : (!isOwnOnly ? (() => { try { return browserManager.getActiveSession(); } catch { return null; } })() : null);
+    const diagOrigin = (() => { try { return diagSession ? diagSession.getPage().url() : ''; } catch { return ''; } })();
+    let diagMsg: string;
+    try {
+      diagMsg = await formatErrorWithDiagnostics(err, {
+        command, args, session: diagSession, target: canUsePre ? preTarget : null, tokenInfo, originUrl: diagOrigin,
+      });
+    } catch {
+      diagMsg = wrapError(err, { isScoped: Boolean(tokenInfo && tokenInfo.clientId !== 'root') });
+    }
+    let errorMsg = withRefusal(diagMsg, startTime);
     const hint = browserManager.getFailureHint();
     if (hint) errorMsg += '\n' + hint;
-    return { status: 500, result: JSON.stringify({ error: errorMsg }), json: true };
-  }
+    return { status: /^RUN_CODE_NESTED:/.test(err?.message || '') ? 400 : 500, result: JSON.stringify({ error: errorMsg, ...(/^RUN_CODE_NESTED:/.test(err?.message || '') ? { code: 'RUN_CODE_NESTED', safe_to_retry: true } : {}) }), json: true, didNotReachPage };
+  } finally { if (tracksTabMutation) browserManager.endTabMutation(preTabId!); if (replacesContext) browserManager.endContextReplacement(); }
 }
 
 /**
@@ -1684,6 +1681,7 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
         console.warn('[browse] Failed to stop terminal-agent; retaining its state:', err.message);
       }
     }
+    killAllRunCodeWorkers();
     try { detachSession(); } catch (err: any) {
       console.warn('[browse] Failed to detach CDP session:', err.message);
     }
@@ -1817,7 +1815,7 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
     },
   };
 
-  const makeFetchHandler = (surface: Surface) => async (req: Request): Promise<Response> => {
+  const makeFetchHandler = (surface: Surface) => async (req: Request, server?: any): Promise<Response> => {
     const url = new URL(req.url);
 
     // ─── Tunnel surface filter (runs before any route dispatch) ──
@@ -1856,7 +1854,7 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
       if (overlayResp) return overlayResp;
     }
 
-    return dispatchRoute(ROUTES, req, url, surface, routeCtx);
+    return dispatchRoute(ROUTES, req, url, surface, routeCtx, server?.timeout ? (s: number) => server.timeout(req, s) : undefined);
   };
 
   return {
@@ -1980,6 +1978,7 @@ export async function start() {
   const server = Bun.serve({
     port,
     hostname: '127.0.0.1',
+    idleTimeout: 120,
     fetch: handle.fetchLocal,
   });
 
@@ -2163,6 +2162,7 @@ export async function start() {
       const boundTunnel = Bun.serve({
         port: 0,
         hostname: '127.0.0.1',
+        idleTimeout: 120,
         fetch: handle.fetchTunnel,
       });
       tunnelServer = boundTunnel;

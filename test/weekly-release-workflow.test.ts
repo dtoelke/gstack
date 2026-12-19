@@ -79,6 +79,11 @@ describe('weekly-release.yml', () => {
     expect(cut.steps.find(s => s.name === 'Fetch stable and the tags')!.run).toContain("git fetch --quiet origin '+refs/heads/stable:refs/remotes/origin/stable'");
   });
 
+  test('only ordinary release inputs remain after the one-time recovery cut', () => {
+    expect(Object.keys(wf.on.workflow_dispatch.inputs).sort()).toEqual(['benchmark_waiver', 'daily', 'dry_run', 'ref', 'regression', 'security']);
+    expect(JSON.stringify(wf.jobs)).not.toContain('20261213');
+  });
+
   test('the pull-request dry run is read-only, keeps no credentials, and always passes --dry-run', () => {
     const dry = wf.jobs['dry-run']!;
     expect(dry.if).toBe("github.event_name == 'pull_request'");

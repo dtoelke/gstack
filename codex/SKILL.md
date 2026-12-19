@@ -2,7 +2,7 @@
 name: codex
 preamble-tier: 3
 version: 1.0.0
-description: "OpenAI Codex CLI wrapper — three modes. Use for: codex review, second opinion, outside voice challenge. (gstack)"
+description: "OpenAI Codex CLI wrapper: three modes. Use for: codex review, second opinion, outside voice challenge. (gstack)"
 triggers:
   - codex review
   - second opinion
@@ -21,7 +21,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/codex/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/codex/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/codex/sections/preamble.md`
 
@@ -142,7 +142,7 @@ and every outside review run as a command, one subcommand per check.
 
 Model order: a model the user names for this request, `GSTACK_CODEX_MODEL`, Codex
 `config.toml` `model` (`review_model` first for `codex review`; honors `$CODEX_HOME`),
-then `gpt-6.2-astra`. Each call prints `CODEX_MODEL: <model> (<kind>; source: ...)` first.
+then `gpt-6.3-astra`. Each call prints `CODEX_MODEL: <model> (<kind>; source: ...)` first.
 For a named model, add `--model '<model>'` to every `select-model`, `probe-model` and
 `role-ready` call, including the probe below. An invalid or unavailable choice stops
 with a repair message, never the default; a named model also wins over a role.
@@ -501,8 +501,8 @@ If token count is not available, display: `Tokens: unknown`
   wrappers), so
   the wrapper's exit-124 path normally fires first with its explicit message. If the Bash
   call itself times out anyway (wrapper unavailable AND codex hung), tell the user:
-  "Codex timed out. The prompt may be too large or the API may be slow. Try again or use a smaller scope."
-- **Timeout (inner `timeout` wrapper, exit 124):** If the wrapper fires first (it TERMs Codex, then KILLs it after 10s), the skill's hang-detection block auto-logs a telemetry event + operational learning and prints: "Codex stalled past 9 minutes. Common causes: model API stall, long prompt, network issue. Try re-running. If persistent, split the prompt or check `~/.codex/logs/`." No extra action needed.
+  "Codex timed out. Check prompt size and ~/.codex/logs/ first; narrow scope if oversized before retrying once."
+- **Timeout (inner `timeout` wrapper, exit 124):** If the wrapper fires first (it TERMs Codex, then KILLs it after 10s), the skill's hang-detection block auto-logs a telemetry event + operational learning and prints: "Codex stalled past 9 minutes. Common causes: model API stall, long prompt, network issue. Check prompt size and ~/.codex/logs/ first; if oversized, split or narrow scope before retrying once." No extra action needed.
 - **Review says "no changes" on a branch that clearly has changes:** Step 2A writes
   `git diff $(git merge-base <base> HEAD)` into the prompt. Confirm `<base>` is the
   branch this one forked from; the wrong base reads an empty or unrelated diff.
@@ -518,7 +518,7 @@ If token count is not available, display: `Tokens: unknown`
   2. Fix that source and relay its HINT/Repair lines. With `--role plan-review`,
      tier pins outrank native settings; native `model`/`review_model` applies
      only in `host` mode. Without a role, request, `GSTACK_CODEX_MODEL`, then
-     native settings choose the model, falling back to `gpt-6.2-astra`.
+     native settings choose the model, falling back to `gpt-6.3-astra`.
   3. If Codex printed `[notice.model_migrations]`, use that replacement for
      no-role calls. For a role, offer an explicit override; do not silently substitute.
   Never present this as a model stall or a PASS — it is a fail-closed gate result.

@@ -8,7 +8,7 @@ GSTACK_DOCTOR_COMPONENTS="claude codex patch codex-cli browse-bundle browser hel
 GSTACK_DOCTOR_CORE="runtime pins state-root privacy cores revision floor wrapper"
 GSTACK_DOCTOR_HOSTS="claude codex"
 GSTACK_DOCTOR_OPTIONAL="codex-cli"
-GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion design-taste devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
+GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion design-taste devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit complexity-killer claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report merge-queue learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
 GSTACK_BROWSER_LAZY_REASON="lazy; gstack-browser-ensure installs on first use"
 GSTACK_DOCTOR_HELPERS="gstack-pregate gstack-plan-reality gstack-artifact gstack-autoplan"
 GSTACK_DOCTOR_NOT_NEEDED="none"
@@ -66,7 +66,7 @@ gstack_doctor_skill_requires() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
     codex) printf '%s' 'claude codex patch codex-cli' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
-    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
+    benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
     review-voice) printf '%s' 'helpers' ;;
     *) return 1 ;;
   esac
@@ -78,7 +78,7 @@ gstack_doctor_skill_optional() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
     codex) printf '%s' '' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
-    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
+    benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
     review-voice) printf '%s' '' ;;
     *) return 1 ;;
   esac
@@ -316,6 +316,7 @@ gstack_result_anchor() {
     QUEUE_SCREEN_RED) printf '%s' 'queue-screen-red' ;;
     READY_SCREEN_CHOICE_REQUIRED) printf '%s' 'ready-screen-choice-required' ;;
     PREGATE_TIMING_ASSERTION) printf '%s' 'pregate-timing-assertion' ;;
+    PREGATE_DIFF_GUARD) printf '%s' 'pregate-diff-guard' ;;
     PREGATE_NO_POLICY) printf '%s' 'pregate-no-policy' ;;
     PREGATE_ENVIRONMENT) printf '%s' 'pregate-environment' ;;
     APPROVAL_CLASSES_INVALID) printf '%s' 'approval-classes-invalid' ;;
@@ -397,6 +398,9 @@ gstack_result_anchor() {
     PUSH_REJECTED) printf '%s' 'push-rejected' ;;
     PUSH_GIT_FAILED) printf '%s' 'push-git-failed' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'spawn-output-incomplete' ;;
+    RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'receipt-review-incomplete' ;;
+    STAGE_RESUME_STALE_TREE) printf '%s' 'stage-resume-stale-tree' ;;
+    REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'review-finish-token-missing' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'approval-record-invalid' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'approval-ruling-run-open' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'approval-record-secret' ;;
@@ -472,6 +476,9 @@ gstack_result_anchor() {
     CEO_ONLY_NO_GATE) printf '%s' 'ceo-only-no-gate' ;;
     SHADOW_BEFORE_ANSWER) printf '%s' 'shadow-before-answer' ;;
     ARTIFACT_OWNER_WORDS) printf '%s' 'artifact-owner-words' ;;
+    CROSSFIRE_FLAG_INVALID) printf '%s' 'crossfire-flag-invalid' ;;
+    CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crossfire-coverage-degraded' ;;
+    AUTOPLAN_INTERNAL) printf '%s' 'autoplan-internal' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'browse-tab-unrecoverable' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'browse-session-invalid' ;;
     BROWSE_SESSION_ROOT_ONLY) printf '%s' 'browse-session-root-only' ;;
@@ -480,6 +487,26 @@ gstack_result_anchor() {
     BROWSE_DEVICE_UNKNOWN) printf '%s' 'browse-device-unknown' ;;
     BROWSE_DEVICE_CDP_FAILED) printf '%s' 'browse-device-cdp-failed' ;;
     BROWSE_TOUCH_NO_DEVICE) printf '%s' 'browse-touch-no-device' ;;
+    RUN_CODE_NO_SCRIPT) printf '%s' 'browse-run-code-no-script' ;;
+    RUN_CODE_USAGE) printf '%s' 'browse-run-code-usage' ;;
+    RUN_CODE_NESTED) printf '%s' 'browse-run-code-nested' ;;
+    RUN_CODE_SYNTAX) printf '%s' 'browse-run-code-syntax' ;;
+    RUN_CODE_SCRIPT_ERROR) printf '%s' 'browse-run-code-script-error' ;;
+    RUN_CODE_TIMEOUT) printf '%s' 'browse-run-code-timeout' ;;
+    RUN_CODE_MEMORY) printf '%s' 'browse-run-code-memory' ;;
+    RUN_CODE_BUSY) printf '%s' 'browse-run-code-busy' ;;
+    RUN_CODE_TAB_BUSY) printf '%s' 'browse-run-code-tab-busy' ;;
+    RUN_CODE_TAB_NOT_FOUND) printf '%s' 'browse-run-code-tab-not-found' ;;
+    RUN_CODE_TAB_CLOSED) printf '%s' 'browse-run-code-tab-closed' ;;
+    RUN_CODE_TAB_QUARANTINED) printf '%s' 'browse-run-code-tab-quarantined' ;;
+    RUN_CODE_DENIED) printf '%s' 'browse-run-code-denied' ;;
+    RUN_CODE_HEADED_UNSUPPORTED) printf '%s' 'browse-run-code-headed-unsupported' ;;
+    RUN_CODE_WINDOWS_UNSUPPORTED) printf '%s' 'browse-run-code-windows-unsupported' ;;
+    RUN_CODE_CONTENT_BLOCKED) printf '%s' 'browse-run-code-content-blocked' ;;
+    RUN_CODE_ARTIFACT_LIMIT) printf '%s' 'browse-run-code-artifact-limit' ;;
+    RUN_CODE_WORKER_FAILED) printf '%s' 'browse-run-code-worker-failed' ;;
+    RUN_CODE_IPC_BACKPRESSURE) printf '%s' 'browse-run-code-ipc-backpressure' ;;
+    RUN_CODE_OUTCOME_UNKNOWN) printf '%s' 'browse-run-code-outcome-unknown' ;;
     GSTACK_CLEAN_USAGE) printf '%s' 'gstack-clean-usage' ;;
     GSTACK_CLEAN_TARGET_REFUSED) printf '%s' 'gstack-clean-target-refused' ;;
     GSTACK_CLEAN_PARTIAL) printf '%s' 'gstack-clean-partial' ;;
@@ -544,6 +571,11 @@ gstack_result_anchor() {
     PORT_AUDIT_SURVIVORS) printf '%s' 'port-audit-survivors' ;;
     PORT_GAP_REGRESSION) printf '%s' 'port-gap-regression' ;;
     PORT_GAP_BASELINE_WEAKENED) printf '%s' 'port-gap-baseline-weakened' ;;
+    PORT_BASE_STALE) printf '%s' 'port-base-stale' ;;
+    PORT_SLICE_BLOB_REVERT) printf '%s' 'port-slice-blob-revert' ;;
+    PORT_SLICE_UNEXPLAINED_DELETE) printf '%s' 'port-slice-unexplained-delete' ;;
+    PORT_CUT_CONFLICT) printf '%s' 'port-cut-conflict' ;;
+    PORT_CUT_PREDECESSOR_UNLANDED) printf '%s' 'port-cut-predecessor-unlanded' ;;
     PORT_GAP_BASELINE_STALE) printf '%s' 'port-gap-baseline-stale' ;;
     PORT_USAGE) printf '%s' 'port-usage' ;;
     PORT_COMMAND_UNAVAILABLE) printf '%s' 'port-command-unavailable' ;;
@@ -565,11 +597,23 @@ gstack_result_anchor() {
     PORT_ADAPTER_FAILED) printf '%s' 'port-adapter-failed' ;;
     PORT_ADAPTER_TIMEOUT) printf '%s' 'port-adapter-timeout' ;;
     PORT_AUDIT_BASELINE_FAILED) printf '%s' 'port-audit-baseline-failed' ;;
+    PORT_BASE_FETCH_FAILED) printf '%s' 'port-base-fetch-failed' ;;
     PORT_PARITY_HARNESS_FAILED) printf '%s' 'port-parity-harness-failed' ;;
     PORT_AUDIT_INCOMPLETE) printf '%s' 'port-audit-incomplete' ;;
     PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'port-adapter-output-cap' ;;
     PORT_SLICE_UNCOUNTABLE_SOURCE) printf '%s' 'port-slice-uncountable-source' ;;
     PORT_INTERNAL) printf '%s' 'port-internal' ;;
+    COMPLEXITY_KILLER_USAGE) printf '%s' 'complexity-killer-usage' ;;
+    COMPLEXITY_KILLER_NOT_A_REPO) printf '%s' 'complexity-killer-not-a-repo' ;;
+    COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH) printf '%s' 'complexity-killer-unsafe-output-path' ;;
+    COMPLEXITY_KILLER_GH_MISSING) printf '%s' 'complexity-killer-gh-missing' ;;
+    COMPLEXITY_KILLER_GH_UNAUTHENTICATED) printf '%s' 'complexity-killer-gh-unauthenticated' ;;
+    COMPLEXITY_KILLER_REPO_NOT_FOUND) printf '%s' 'complexity-killer-repo-not-found' ;;
+    COMPLEXITY_KILLER_RATE_LIMIT) printf '%s' 'complexity-killer-rate-limit' ;;
+    COMPLEXITY_KILLER_GH_API_ERROR) printf '%s' 'complexity-killer-gh-api-error' ;;
+    COMPLEXITY_KILLER_PARTIAL) printf '%s' 'complexity-killer-partial' ;;
+    COMPLEXITY_KILLER_REDACTION_FAILED) printf '%s' 'complexity-killer-redaction-failed' ;;
+    COMPLEXITY_KILLER_INTERNAL) printf '%s' 'complexity-killer-internal' ;;
     *) return 1 ;;
   esac
 }
@@ -784,6 +828,7 @@ gstack_result_doc() {
     QUEUE_SCREEN_RED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     READY_SCREEN_CHOICE_REQUIRED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_TIMING_ASSERTION) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    PREGATE_DIFF_GUARD) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_NO_POLICY) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_ENVIRONMENT) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_CLASSES_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -865,6 +910,9 @@ gstack_result_doc() {
     PUSH_REJECTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PUSH_GIT_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
+    RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    STAGE_RESUME_STALE_TREE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -940,6 +988,9 @@ gstack_result_doc() {
     CEO_ONLY_NO_GATE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SHADOW_BEFORE_ANSWER) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_OWNER_WORDS) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    CROSSFIRE_FLAG_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    AUTOPLAN_INTERNAL) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_ROOT_ONLY) printf '%s' 'docs/troubleshooting.md' ;;
@@ -948,6 +999,26 @@ gstack_result_doc() {
     BROWSE_DEVICE_UNKNOWN) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_DEVICE_CDP_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_TOUCH_NO_DEVICE) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_NO_SCRIPT) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_NESTED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_SYNTAX) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_SCRIPT_ERROR) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_TIMEOUT) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_MEMORY) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_BUSY) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_TAB_BUSY) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_TAB_NOT_FOUND) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_TAB_CLOSED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_TAB_QUARANTINED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_DENIED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_HEADED_UNSUPPORTED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_WINDOWS_UNSUPPORTED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_CONTENT_BLOCKED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_ARTIFACT_LIMIT) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_WORKER_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_IPC_BACKPRESSURE) printf '%s' 'docs/troubleshooting.md' ;;
+    RUN_CODE_OUTCOME_UNKNOWN) printf '%s' 'docs/troubleshooting.md' ;;
     GSTACK_CLEAN_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
     GSTACK_CLEAN_TARGET_REFUSED) printf '%s' 'docs/troubleshooting.md' ;;
     GSTACK_CLEAN_PARTIAL) printf '%s' 'docs/troubleshooting.md' ;;
@@ -1012,6 +1083,11 @@ gstack_result_doc() {
     PORT_AUDIT_SURVIVORS) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_GAP_REGRESSION) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_GAP_BASELINE_WEAKENED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_BASE_STALE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_BLOB_REVERT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_UNEXPLAINED_DELETE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_CUT_CONFLICT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_CUT_PREDECESSOR_UNLANDED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_GAP_BASELINE_STALE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_COMMAND_UNAVAILABLE) printf '%s' 'docs/troubleshooting.md' ;;
@@ -1033,11 +1109,23 @@ gstack_result_doc() {
     PORT_ADAPTER_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_ADAPTER_TIMEOUT) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_AUDIT_BASELINE_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_BASE_FETCH_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_PARITY_HARNESS_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_AUDIT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SLICE_UNCOUNTABLE_SOURCE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_NOT_A_REPO) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_GH_MISSING) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_GH_UNAUTHENTICATED) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_REPO_NOT_FOUND) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_RATE_LIMIT) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_GH_API_ERROR) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_PARTIAL) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_REDACTION_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
     *) return 1 ;;
   esac
 }

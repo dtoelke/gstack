@@ -23,7 +23,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/sync-gbrain/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/sync-gbrain/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/sync-gbrain/sections/preamble.md`
 
@@ -79,6 +79,7 @@ the skill itself, not a dispatcher binary):
 - `/sync-gbrain` — incremental sync (default; mtime fast-path; ~50ms steady-state)
 - `/sync-gbrain --full` — full code reindex via `gbrain reindex-code` (~25-35 min on a big repo). Auto-builds the call graph (`gbrain dream --phase resolve_symbol_edges`) **only when it was never built**.
 - `/sync-gbrain --dream` — build this source's call graph (`gbrain code-callers`/`code-callees`) via `gbrain dream --source <id> --phase resolve_symbol_edges`; ~minutes; runs lock-free after the sync stages. Always forces, even if already built. Runs only that phase, never gbrain's full maintenance cycle (about 35 minutes with LLM phases); if the installed gbrain cannot scope the phase, the dream row says so and nothing runs. Only produces a graph on a code-aware schema pack; otherwise the run reports a WARN explaining why the graph is still empty.
+- `/sync-gbrain --embed` — run `gbrain embed --stale --yes` after sync when >0 pages changed (embeds all stale pages corpus-wide in the brain DB, even when `--sources` narrows sync; fail-soft if unavailable; `--no-embed` disables).
 - `/sync-gbrain --no-dream` — skip the dream cycle that `--full` would otherwise auto-run.
 - `/sync-gbrain --code-only` — only run the code stage; skip memory + brain-sync
 - `/sync-gbrain --dry-run` — preview what would sync; no writes anywhere
@@ -296,7 +297,7 @@ Other memory types sync whatever the answer. Details:
 Pass the user's flags to the orchestrator as `<user-args>`, unchanged (empty for a
 plain run). Use them only when every word is one of `--incremental`, `--full`,
 `--dry-run`, `--quiet`, `--no-code`, `--no-memory`, `--no-brain-sync`,
-`--code-only`, `--dream`, `--no-dream`, `--allow-reclone`,
+`--code-only`, `--embed`, `--no-embed`, `--dream`, `--no-dream`, `--allow-reclone`,
 `--prune-gone-worktrees`, or `--sources` followed by one comma-separated list of
 lowercase memory types (or `all`). Any other value is not used: do not run the
 command; tell the user which value was rejected.

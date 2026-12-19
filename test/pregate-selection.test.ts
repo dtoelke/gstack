@@ -13,14 +13,16 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { classifyDocsOnly } from '../lib/docs-only';
 import { EXIT } from '../lib/headless-artifacts';
 import { changedLiterals, constantsIn, consumersOf, type LiteralWaiver } from '../lib/pregate/checks/literals';
 import { parseSummary, planRuns, splitVitestConfigs } from '../lib/pregate/checks/lanes';
+import { parseAlwaysRun } from '../lib/pregate/always-run';
 import { DEFAULT_CONFIG, parseConfig, validateConfig } from '../lib/pregate/config';
 import { isDocsEmptyLane } from '../lib/pregate/docs-lane';
 import { buildGraph, testsFor } from '../lib/pregate/import-graph';
 import { CHECK_IDS } from '../lib/pregate/index';
-import { STRAY_NAME } from '../lib/pregate/checks/strays';
+import { ROOT_OK, STRAY_NAME } from '../lib/pregate/checks/strays';
 import type { PregateContext } from '../lib/pregate/types';
 import { parseWorkflow } from '../lib/pregate/workflows';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
@@ -485,20 +487,20 @@ describe('literals (pure)', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
   test('runner summaries: bun, node --test, vitest, jest, pytest, zero-run', () => {
-    expect(parseSummary(' 12 pass\n 1 fail\nRan 13 tests across 2 files.')).toEqual({ ran: 13, failed: 1 });
-    expect(parseSummary('# tests 4\n# pass 4\n# fail 0')).toEqual({ ran: 4, failed: 0 });
-    expect(parseSummary('Tests  2 failed | 8 passed (10)')).toEqual({ ran: 10, failed: 2 });
-    expect(parseSummary('Tests:       1 failed, 7 passed, 8 total')).toEqual({ ran: 8, failed: 1 });
-    expect(parseSummary('===== 3 passed in 0.1s =====')).toEqual({ ran: 3, failed: 0 });
-    expect(parseSummary('No tests found')).toEqual({ ran: 0, failed: 0 });
+    expect(parseSummary(' 12 pass\n 1 fail\nRan 13 tests across 2 files.')).toEqual({ executed: 13, skipped: 0, failed: 1 });
+    expect(parseSummary('# tests 4\n# pass 4\n# fail 0')).toEqual({ executed: 4, skipped: 0, failed: 0 });
+    expect(parseSummary('Tests  2 failed | 8 passed (10)')).toEqual({ executed: 10, skipped: 0, failed: 2 });
+    expect(parseSummary('Tests:       1 failed, 7 passed, 8 total')).toEqual({ executed: 8, skipped: 0, failed: 1 });
+    expect(parseSummary('===== 3 passed in 0.1s =====')).toEqual({ executed: 3, skipped: 0, failed: 0 });
+    expect(parseSummary('No tests found')).toEqual({ executed: 0, skipped: 0, failed: 0 });
     // Playwright lists the failed tests between its counts, so each count line is read on its own.
-    expect(parseSummary('  2 failed\n    [e2e] › a.spec.ts:9:1 › one\n    [e2e] › b.spec.ts:4:1 › two\n  1 flaky\n    [e2e] › c.spec.ts:2:1 › three\n  3 skipped\n  135 passed (3.0m)', 'npx playwright test {files}')).toEqual({ ran: 138, failed: 2 });
-    expect(parseSummary('  137 passed (1.1m)', 'npx playwright test {files}')).toEqual({ ran: 137, failed: 0 });
-    expect(parseSummary('  3 failed\n    [e2e] › a.spec.ts:9:1 › one\n  1 interrupted\n  2 did not run', 'npx playwright test {files}')).toEqual({ ran: 4, failed: 4 });
-    expect(parseSummary('  5 skipped', 'npx playwright test {files}')).toEqual({ ran: 0, failed: 0 });
+    expect(parseSummary('  2 failed\n    [e2e] › a.spec.ts:9:1 › one\n    [e2e] › b.spec.ts:4:1 › two\n  1 flaky\n    [e2e] › c.spec.ts:2:1 › three\n  3 skipped\n  135 passed (3.0m)', 'npx playwright test {files}')).toEqual({ executed: 138, skipped: 3, failed: 2 });
+    expect(parseSummary('  137 passed (1.1m)', 'npx playwright test {files}')).toEqual({ executed: 137, skipped: 0, failed: 0 });
+    expect(parseSummary('  3 failed\n    [e2e] › a.spec.ts:9:1 › one\n  1 interrupted\n  2 did not run', 'npx playwright test {files}')).toEqual({ executed: 4, skipped: 0, failed: 4 });
+    expect(parseSummary('  5 skipped', 'npx playwright test {files}')).toEqual({ executed: 0, skipped: 5, failed: 0 });
     // A test's own output that looks like a count is not the summary: the last count lines are.
-    expect(parseSummary('  0 passed\n  1 failed\n    [e2e] › a.spec.ts:9:1 › one\n  4 passed (2.0s)', 'npx playwright test {files}')).toEqual({ ran: 5, failed: 1 });
-    expect(parseSummary('ok')).toEqual({ ran: null, failed: null });
+    expect(parseSummary('  0 passed\n  1 failed\n    [e2e] › a.spec.ts:9:1 › one\n  4 passed (2.0s)', 'npx playwright test {files}')).toEqual({ executed: 5, skipped: 0, failed: 1 });
+    expect(parseSummary('ok')).toEqual({ executed: null, skipped: null, failed: null });
   });
   test('config: unknown keys, secrets in warn, a runner without {files} and an uncontained glob are PREGATE_CONFIG_INVALID', () => {
     const codes = (c: unknown) => validateConfig(c, CHECK_IDS).map(e => `${e.code}:${e.path}`);
@@ -526,12 +528,15 @@ describe('docs/no-tests empty lane', () => {
     '.work/round-3-plan.md', 'pkg/.work/notes.md', 'notes/redproof.md', 'notes/REDPROOF.md',
     'notes/round-3.red-proof.md', 'docs/evidence.md', 'docs/guide.md', 'Docs/Guide.MD',
     'documentation/index.md', 'plans/2026-10-16.md', 'README.md', 'lib/README.md',
-    'CHANGELOG.md', 'LICENSE', 'notes/implementation-plan.md', 'notes/planning.md', 'src/plan.md',
+    'CHANGELOG.md', 'LICENSE', 'CITATION.cff', './CITATION.cff',
+    'notes/implementation-plan.md', 'notes/planning.md', 'src/plan.md',
     'prompts/system.md', 'src/notes.md', 'src/explanation.md', 'planet.md', 'my-docs/guide.md', 'notes/scratch.md',
   ];
   const blocked = [
     'lib/orphan.js', 'src/app.ts', 'bin/tool', 'scripts/gen.sh', 'notes/scratch.txt',
     'docs/example.ts', 'test/fixtures/plan.md', 'test/plans/plan.md', '__tests__/redproof.md',
+    'NOTES.cff', 'citation.cff', 'Citation.cff', 'CITATION.CFF', 'foo-CITATION.cff',
+    'docs/CITATION.cff', 'sub/CITATION.cff', 'test/CITATION.cff', 'test/fixtures/CITATION.cff', 'bin/CITATION.cff',
   ];
   test('markdown qualifies, including unmarked names; source, test trees and non-markdown do not', () => {
     for (const file of docs) expect(isDocsEmptyLane(file)).toBe(true);
@@ -552,7 +557,7 @@ describe('gstack-pregate (bin)', () => {
     const repo = fixture();
     const help = runBin(repo, 'gstack-pregate', ['--help']);
     expect(help.out).toContain('Exit codes: 0 ok · 1 fail · 2 usage · 3 refused or needs a flag');
-    expect(help.out).toContain('stage 1 mechanical preflight (regen, secrets, strays, literals, policy-floor, timing, guards)');
+    expect(help.out).toContain('stage 1 mechanical preflight (regen, secrets, strays, literals, policy-floor, timing, diff-guard, guards)');
     expect(help.out).toContain('stage 2 test execution (lanes)');
     expect(runBin(repo, 'gstack-pregate', ['bogus']).status).toBe(EXIT.usage);
     expect(pregate(repo, ['--only', 'hermetic']).status).toBe(EXIT.usage);
@@ -576,7 +581,7 @@ describe('gstack-pregate (bin)', () => {
     const out = readOut(repo);
     expect(out.schema_version).toBe(1);
     expect(out.tree).toMatch(/^[0-9a-f]{40}$/);
-    expect(out.checks.map((c: any) => [c.id, c.status, c.stage])).toEqual([['regen', 'pass', 'preflight'], ['secrets', 'pass', 'preflight'], ['strays', 'pass', 'preflight'], ['literals', 'pass', 'preflight'], ['policy-floor', 'pass', 'preflight'], ['timing', 'pass', 'preflight'], ['guards', 'pass', 'preflight'], ['lanes', 'pass', 'tests']]);
+    expect(out.checks.map((c: any) => [c.id, c.status, c.stage])).toEqual([['regen', 'pass', 'preflight'], ['secrets', 'pass', 'preflight'], ['strays', 'pass', 'preflight'], ['literals', 'pass', 'preflight'], ['policy-floor', 'pass', 'preflight'], ['timing', 'pass', 'preflight'], ['diff-guard', 'pass', 'preflight'], ['guards', 'pass', 'preflight'], ['lanes', 'pass', 'tests']]);
     for (const c of out.checks) { expect(c.inputs.tree).toBe(out.tree); expect(typeof c.ms).toBe('number'); }
     expect(check(repo, 'lanes').inputs.command).toMatch(/^[0-9a-f]{64}$/);
     expect(out.verdict).toBe('pass');
@@ -628,6 +633,112 @@ describe('gstack-pregate (bin)', () => {
     const w = pregate(lenient, ['--stage', 'preflight', '--only', 'strays']);
     expect(w.status).toBe(EXIT.ok);
     expect(w.out).toMatch(/^preflight {2}strays {4}warn .*downgraded to warn by origin\/main@/m);
+  });
+
+  test('root CITATION.cff passes strays and docs/no-tests empty lane on a strict policy', () => {
+    expect(ROOT_OK.test('CITATION.cff')).toBe(true);
+    for (const bad of ['NOTES.cff', 'scratch.txt', 'citation.cff', 'Citation.cff', 'CITATION.CFF', 'foo-CITATION.cff', 'CITATION.cff.bak', 'CITATION.cff.txt']) {
+      expect([bad, ROOT_OK.test(bad)]).toEqual([bad, false]);
+    }
+
+    const cffOnly = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
+    commit(cffOnly, { 'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture\n' });
+    const okOnly = pregate(cffOnly, ['--explain']);
+    expect(okOnly.status).toBe(EXIT.ok);
+    expect(okOnly.out).toMatch(/^preflight {2}strays {4}pass /m);
+    expect(okOnly.out).toMatch(/^tests {6}lanes {5}pass .*docs\/no-tests: 1 documentation file\(s\)/m);
+    expect(okOnly.out).toContain('docs/no-tests (empty lane): CITATION.cff');
+    expect(okOnly.out).toContain('Tiers ran: (none); requires-remote: none');
+    expect(okOnly.err).not.toContain('PREGATE_STRAYS');
+    expect(okOnly.err).not.toContain('PREGATE_NO_LANE');
+  });
+
+  test('editing root CITATION.cff alongside docs with valid always-run.json stays docs/no-tests without escalating tests', () => {
+    const alwaysRunJson = JSON.stringify({ tests: ['test/util.test.js'] }, null, 2) + '\n';
+    expect(parseAlwaysRun(alwaysRunJson)).toEqual(['test/util.test.js']);
+    const docsPr = fixture({
+      pregate: { ...BASE_PREGATE, warn: [] },
+      baseFiles: {
+        'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture\n',
+        '.gstack/always-run.json': alwaysRunJson,
+      },
+    });
+    commit(docsPr, {
+      'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture Updated\n',
+      'README.md': '# Fixture\n\nUpdated citation docs.\n',
+      'docs/guide.md': '# Guide\n\nSee CITATION.cff.\n',
+    });
+    const okDocs = pregate(docsPr, ['--explain']);
+    expect(okDocs.status).toBe(EXIT.ok);
+    expect(okDocs.out).toMatch(/^preflight {2}strays {4}pass /m);
+    expect(okDocs.out).toMatch(/^tests {6}lanes {5}pass .*docs\/no-tests: 3 documentation file\(s\)/m);
+    expect(okDocs.out).toContain('docs/no-tests (empty lane): CITATION.cff README.md docs/guide.md');
+    expect(okDocs.out).toContain('Tiers ran: (none); requires-remote: none');
+    expect(okDocs.out).not.toContain('test/util.test.js');
+    expect(okDocs.err).not.toContain('PREGATE_STRAYS');
+    expect(okDocs.err).not.toContain('PREGATE_NO_LANE');
+  });
+
+  test('root CITATION.cff works without a policy, skips init TODO, and runs tests that read it', () => {
+    const noPolicy = fixture({ pregate: null });
+    commit(noPolicy, { 'CITATION.cff': 'cff-version: 1.2.0\ntitle: No Policy\n' });
+    const okNoPolicy = pregate(noPolicy, ['--explain']);
+    expect(okNoPolicy.status).toBe(EXIT.ok);
+    expect(okNoPolicy.out).not.toContain('PREGATE_NO_POLICY');
+    expect(okNoPolicy.out).toContain('docs/no-tests (empty lane): CITATION.cff');
+    const initRes = runBin(noPolicy, 'gstack-pregate', ['init']);
+    expect(initRes.status).toBe(EXIT.ok);
+    expect(initRes.out).not.toContain('TODO CITATION.cff');
+
+    // A test that reads CITATION.cff still runs instead of becoming an empty lane.
+    const tested = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
+    tested.git('checkout', '-q', 'main');
+    write(tested.work, 'CITATION.cff', 'cff-version: 1.2.0\ntitle: Tested\n');
+    write(tested.work, 'test/citation-schema.test.js', "const test = require('node:test');\nconst fs = require('node:fs');\ntest('reads citation', () => { fs.readFileSync('CITATION.cff', 'utf8'); });\n");
+    tested.git('add', '-A');
+    tested.git('commit', '-q', '-m', 'add citation test');
+    tested.git('push', '-q', 'origin', 'main');
+    tested.git('checkout', '-q', 'feature');
+    tested.git('reset', '--hard', 'main');
+    commit(tested, { 'CITATION.cff': 'cff-version: 1.2.0\ntitle: Tested v2\n' });
+    const okTested = pregate(tested, ['--only', 'lanes', '--explain']);
+    expect(okTested.status).toBe(EXIT.ok);
+    expect(okTested.out).toContain('test/citation-schema.test.js ← CITATION.cff');
+    expect(okTested.out).toMatch(/^tests {6}lanes {5}pass .*1 tests ran in 1 file\(s\), exit 0/m);
+    expect(okTested.out).not.toContain('docs/no-tests');
+  });
+
+  test('wrong-case, prefixed, arbitrary .cff and nested CITATION.cff files still fail strays or lanes', () => {
+    const badRoot = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
+    commit(badRoot, {
+      'NOTES.cff': 'cff-version: 1.2.0\n',
+      'scratch.txt': 'scratch\n',
+      'citation.cff': 'cff-version: 1.2.0\n',
+      'foo-CITATION.cff': 'cff-version: 1.2.0\n',
+    });
+    const strayFail = pregate(badRoot, ['--stage', 'preflight', '--only', 'strays']);
+    expect(strayFail.status).toBe(EXIT.fail);
+    expect(strayFail.out).toMatch(/^preflight {2}strays {4}fail .*4 stray file\(s\):/m);
+    expect(strayFail.out).toContain('strays: NOTES.cff: new file at the repository root');
+    expect(strayFail.out).toContain('strays: citation.cff: new file at the repository root');
+    expect(strayFail.out).toContain('strays: foo-CITATION.cff: new file at the repository root');
+    expect(strayFail.out).toContain('strays: scratch.txt: scratch name (scratch.txt)');
+    expect(strayFail.err).toContain('(PREGATE_STRAYS)');
+
+    const laneFail = pregate(badRoot, ['--only', 'lanes']);
+    expect(laneFail.status).toBe(EXIT.fail);
+    expect(laneFail.err).toContain('(PREGATE_NO_LANE)');
+    for (const bad of ['NOTES.cff', 'citation.cff', 'foo-CITATION.cff', 'scratch.txt']) {
+      expect(laneFail.out).toContain(`${bad} has no test lane`);
+    }
+
+    // Nested CITATION.cff without a lane declaration still fails PREGATE_NO_LANE.
+    const nested = fixture({ pregate: { ...BASE_PREGATE, warn: [], dependencies: { 'bin/tool': ['test/tool-cli.test.js'] } } });
+    commit(nested, { 'docs/CITATION.cff': 'cff-version: 1.2.0\n' });
+    const nestedFail = pregate(nested, ['--only', 'lanes']);
+    expect(nestedFail.status).toBe(EXIT.fail);
+    expect(nestedFail.err).toContain('(PREGATE_NO_LANE)');
+    expect(nestedFail.out).toContain('docs/CITATION.cff has no test lane');
   });
 
   test('GST-1211: probe.py and temporal-*.test.ts are not scratch names; zz-*, tmp*, scratch* and editor leftovers still are', () => {
@@ -949,6 +1060,150 @@ describe('gstack-pregate (bin)', () => {
     expect(z.status).toBe(EXIT.fail);
     expect(z.out).toMatch(/^tests {6}lanes {5}fail .*ZERO-RUN: the runner reported 0 tests/m);
   });
+
+  // Value: protects=a runner whose trailing teardown command masks a failing test exit code with exit 0 still fails the lane
+  //   with PREGATE_LANE_FAILED and emits PREGATE_TEST fail (never pass), while a passing control stays pass;
+  //   fails_when=lanes or supervise trusts exit 0 over a positive runner failure count; seam=gstack-pregate --stage tests
+  test('lanes: a runner with counted test failures fails even when a teardown command exits 0', () => {
+    const bunApp = {
+      'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b;\n',
+      'test/sum.test.ts': "import { expect, test } from 'bun:test';\nimport { sum } from '../lib/sum';\ntest('sum', () => expect(sum(1, 2)).toBe(3));\n",
+    };
+    const makeRepo = (runner: string, files: Record<string, string>, baseFiles?: Record<string, string>) => {
+      const repo = fixture({ pregate: { ...BASE_PREGATE, runner }, baseFiles });
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      commit(repo, files);
+      return pregate(repo, ['--stage', 'tests', '--only', 'lanes']);
+    };
+
+    const redBun = makeRepo('bun test {files}; echo teardown', { 'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b - 1;\n' }, bunApp);
+    expect(redBun.status).toBe(EXIT.fail);
+    expect(redBun.err).toContain('PREGATE_TEST: 1/1 test/sum.test.ts fail ');
+    expect(redBun.err).not.toContain('PREGATE_TEST: 1/1 test/sum.test.ts pass ');
+    expect(redBun.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+
+    const greenBun = makeRepo('bun test {files}; echo teardown', { 'lib/sum.ts': 'export const sum = (a: number, b: number) => b + a;\n' }, bunApp);
+    expect(greenBun.status).toBe(EXIT.ok);
+    expect(greenBun.err).toContain('PREGATE_TEST: 1/1 test/sum.test.ts pass ');
+    expect(greenBun.out).toMatch(/^tests {6}lanes {5}pass .*1 tests ran in 1 file\(s\), exit 0/m);
+
+    const redNode = makeRepo('node --test {files}; echo teardown', { 'lib/util.js': 'exports.add = (a, b) => a - b;\n' });
+    expect(redNode.status).toBe(EXIT.fail);
+    expect(redNode.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+
+    const quietPytest = makeRepo('node -e "console.log(\'1 failed in 0.01s\')" {files}; echo teardown', { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
+    expect(quietPytest.status).toBe(EXIT.fail);
+    expect(quietPytest.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+  }, 60_000);
+
+  // Value: protects=renaming a .gstack/generated.json input to an unreferenced docs path still seeds the generator outputs and
+  //   runs tests reading those outputs across staged rename, committed R100 rename, and unstaged delete+untracked, while an
+  //   ordinary docs-only rename stays docs/no-tests; fails_when=lane selection only checks touched.path and ignores renamedFrom
+  test('lanes: renaming a generated.json input into docs still selects tests reading the generator output across git rename states', () => {
+    const baseFiles = {
+      'schema/product.json': '{"name":"widget"}\n',
+      'generated/catalog.json': '{"items":["widget"]}\n',
+      'docs/guide.md': '# Guide\n',
+      'scripts/gen-catalog.js': [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "const schema = path.join(process.cwd(), 'schema/product.json');",
+        "if (fs.existsSync(schema)) {",
+        "  const item = JSON.parse(fs.readFileSync(schema, 'utf8')).name;",
+        "  fs.writeFileSync(path.join(process.cwd(), 'generated/catalog.json'), JSON.stringify({ items: [item] }) + '\\n');",
+        "}",
+      ].join('\n') + '\n',
+      'test/index.test.js': [
+        "const test = require('node:test');",
+        "const assert = require('node:assert/strict');",
+        "const fs = require('node:fs');",
+        "test('catalog matches schema', () => {",
+        "  const catalog = JSON.parse(fs.readFileSync('generated/catalog.json', 'utf8'));",
+        "  assert.equal(fs.existsSync('schema/product.json'), true);",
+        "  assert.equal(catalog.items.length, 1);",
+        "});",
+      ].join('\n') + '\n',
+      '.gstack/generated.json': JSON.stringify({
+        entries: [{ id: 'catalog', inputs: ['schema/**'], outputs: ['generated/catalog.json'], command: 'node scripts/gen-catalog.js' }],
+      }, null, 2) + '\n',
+    };
+    const makeGenRepo = () => {
+      const repo = fixture({
+        pregate: {
+          ...BASE_PREGATE,
+          dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] },
+        },
+        baseFiles,
+      });
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      return repo;
+    };
+
+    // 1. Staged git mv schema/product.json -> docs/product.md
+    const staged = makeGenRepo();
+    staged.git('mv', 'schema/product.json', 'docs/product.md');
+    const stagedRes = pregate(staged, ['--stage', 'tests', '--explain']);
+    expect(stagedRes.status).toBe(EXIT.fail);
+    expect(stagedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(stagedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 2. Committed R100 rename
+    const committed = makeGenRepo();
+    committed.git('mv', 'schema/product.json', 'docs/product.md');
+    committed.git('commit', '-qm', 'rename schema into docs');
+    const committedRes = pregate(committed, ['--stage', 'tests', '--explain']);
+    expect(committedRes.status).toBe(EXIT.fail);
+    expect(committedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(committedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 3. Unstaged delete + untracked copy at the identical tree
+    const unstaged = makeGenRepo();
+    unstaged.git('mv', 'schema/product.json', 'docs/product.md');
+    unstaged.git('reset', '-q', 'HEAD');
+    const unstagedRes = pregate(unstaged, ['--stage', 'tests', '--explain']);
+    expect(unstagedRes.status).toBe(EXIT.fail);
+    expect(unstagedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(unstagedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 3b. Renaming a Markdown generator input inside docs/ (no literal path references anywhere) must bypass docs-only as 'generated input' and run the output's test
+    const mdGenRepo = fixture({
+      pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] } },
+      baseFiles: {
+        'docs/products/widget.md': '# Widget\n',
+        'generated/catalog.json': '{"items":["widget.md"]}\n',
+        'scripts/gen-catalog.js': "const fs=require('node:fs');const dir='docs/products';const items=fs.existsSync(dir)?fs.readdirSync(dir).sort():[];fs.writeFileSync('generated/catalog.json',JSON.stringify({items})+'\\n');\n",
+        'test/index.test.js': "const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');test('catalog',()=>{const items=JSON.parse(fs.readFileSync('generated/catalog.json','utf8')).items;for(const f of items)assert.equal(fs.existsSync('docs/products/'+f),true);});\n",
+        '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'catalog', inputs: ['docs/products/**'], outputs: ['generated/catalog.json'], command: 'node scripts/gen-catalog.js' }] }) + '\n',
+      },
+    });
+    commit(mdGenRepo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    mdGenRepo.git('push', '-q', 'origin', 'HEAD:main');
+    mdGenRepo.git('fetch', '-q', 'origin');
+    fs.mkdirSync(path.join(mdGenRepo.work, 'docs/archive'), { recursive: true });
+    mdGenRepo.git('mv', 'docs/products/widget.md', 'docs/archive/widget.md');
+    mdGenRepo.git('commit', '-qm', 'move product doc');
+    const docsClass = classifyDocsOnly({ root: mdGenRepo.work, base: 'origin/main' });
+    expect(docsClass.docsOnly).toBe(false);
+    expect(docsClass.refusals.some(r => r.reason === 'generated input')).toBe(true);
+    const mdGenRes = pregate(mdGenRepo, ['--stage', 'tests', '--explain']);
+    expect(mdGenRes.status).toBe(EXIT.fail);
+    expect(mdGenRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(mdGenRes.out).not.toContain('docs-only:');
+    expect(mdGenRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 4. Control: renaming an ordinary unreferenced docs file stays docs/no-tests
+    const control = makeGenRepo();
+    control.git('mv', 'docs/guide.md', 'docs/manual.md');
+    control.git('commit', '-qm', 'rename guide');
+    const ctrlRes = pregate(control, ['--stage', 'tests', '--explain']);
+    expect(ctrlRes.status).toBe(EXIT.ok);
+    expect(ctrlRes.out).toMatch(/^tests {6}lanes {5}pass /m);
+    expect(ctrlRes.out).toContain('docs/no-tests (empty lane): docs/guide.md docs/manual.md');
+  }, 60_000);
 
   test('trust boundary: without --allow-repo-commands the pin-file commands and the runner do not run; regen and lanes are incomplete, never pass', () => {
     const repo = fixture();

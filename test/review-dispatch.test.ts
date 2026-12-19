@@ -9,7 +9,7 @@ import { collect, judge, parseFindings, rank, readJsonl, type MergedLine } from 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
 const STATE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatch-state-'));
-const STATE_ENV = { ...process.env, GSTACK_STATE_ROOT: STATE_ROOT, GSTACK_HOME: STATE_ROOT };
+const STATE_ENV = { ...process.env, GSTACK_STATE_ROOT: STATE_ROOT, GSTACK_HOME: STATE_ROOT, GSTACK_OFFLINE: '1' };
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatch-')); dirs.push(d); return d; };
@@ -48,26 +48,36 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   //   why_new=no renderer existed; the driver relied on the model to fill placeholders; seam=lib/review-brief.ts and bin/gstack-review-dispatch; no_claim=that the reader then follows its brief
   test('each role renders, carries its section lines verbatim and leaves no placeholder', () => {
     const t = sectionTexts(ROOT);
-    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", stack: 'TypeScript', test_fw: 'bun:test', name: 'testing', checklist: '/x/testing.md', checklists: '/x/a.md,/x/b.md',
+    const testingList = path.join(ROOT, 'review/specialists/testing.md');
+    const securityList = path.join(ROOT, 'review/specialists/security.md');
+    const redTeamList = path.join(ROOT, 'review/specialists/cross-cutting.md');
+    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", stack: 'TypeScript', test_fw: 'bun:test', name: 'testing', checklist: testingList, checklists: `${testingList},${securityList}`,
       findings: '[CRITICAL] a.ts:3 off by one', specialists: '4', diff: '+const a = 1;', fix_list: 'a.ts:3 fixed', hunks: '+x', tests: '3 pass' };
     const army = section('ship/sections/review-army.md');
     const adv = section('ship/sections/adversarial.md');
     const spec = renderBrief('specialist', slots, t);
     for (const line of ['Output nothing else: no preamble, no summary or commentary.', 'Required fields: severity, confidence, path, category, summary, specialist.',
       'blocks with clear intent. Skip test_stub for architectural or design-only findings.']) { expect(army).toContain(line); expect(spec).toContain(line); }
-    expect(spec).toContain('Read the checklist at /x/testing.md');
+    expect(spec).toContain('Read the included testing checklist below');
+    expect(spec).toContain('## Required checklist: testing');
+    expect(spec).not.toContain(testingList);
     expect(spec).toContain(`git diff "$DIFF_BASE" -- . ':(exclude)*.lock'`);
     expect(spec).toContain(`DIFF_BASE=${SHA}`);
     expect(spec).not.toContain('write the sha in before dispatch');
     const batched = renderBrief('specialist-batched', slots, t);
-    expect(batched).toContain('Read each checklist at /x/a.md, /x/b.md');
-    expect(batched.split('\n').length).toBe(spec.split('\n').length);
+    expect(batched).toContain('Read each included checklist below (testing, security)');
+    expect(batched).toContain('## Required checklist: testing');
+    expect(batched).toContain('## Required checklist: security');
+    expect(batched).not.toContain(testingList);
+    expect(batched.split('\n\n## Required checklist:')[0]!.split('\n').length).toBe(spec.split('\n\n## Required checklist:')[0]!.split('\n').length);
     const security = renderBrief('specialist', { ...slots, name: 'security' }, t);
     expect(security.startsWith('This is an authorized defensive-security review')).toBe(true);
     expect(security).toContain('reviewed in summary mode');
-    const red = renderBrief('red-team', slots, t);
+    const red = renderBrief('red-team', { ...slots, checklist: redTeamList }, t);
     expect(red).toContain('reviewed by 4 specialists');
     expect(red).toContain('[CRITICAL] a.ts:3 off by one');
+    expect(red).toContain('## Required checklist: cross-cutting');
+    expect(red).not.toContain(redTeamList);
     const native = renderBrief('adversarial-native', slots, t);
     expect(adv).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
     expect(native).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
@@ -112,13 +122,19 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   // Value: protects=the lean ensemble's one batched reader (GSTA-167 part 2) gets checklist paths when the parent passes the plan's
   //   checklists= names as printed; fails_when=the brief names bare checklist words a reader cannot open, or an unknown name
   //   renders; seam=gstack-review-dispatch render
-  test('specialist-batched takes the DISPATCH checklists= names and writes each checklist path into the brief', () => {
+  test('specialist-batched takes the DISPATCH checklists= names and embeds each required checklist inside the brief', () => {
     const out = tmp();
     const r = run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,security,state-machines']);
     expect(r.status, r.stderr).toBe(0);
     const root = path.join(import.meta.dir, '..');
-    const lists = ['testing', 'security', 'state-machines'].map(n => path.join(root, 'review/specialists', `${n}.md`)).join(', ');
-    expect(fs.readFileSync(field(r.stdout, 'file'), 'utf8')).toContain(`Read each checklist at ${lists} (tag each finding's`);
+    const brief = fs.readFileSync(field(r.stdout, 'file'), 'utf8');
+    expect(brief).toContain("Read each included checklist below (testing, security, state-machines) (tag each finding's");
+    for (const n of ['testing', 'security', 'state-machines']) {
+      const listPath = path.join(root, 'review/specialists', `${n}.md`);
+      expect(brief).toContain(`## Required checklist: ${n}`);
+      expect(brief).toContain(fs.readFileSync(listPath, 'utf8').trim());
+      expect(brief).not.toContain(listPath);
+    }
     expect(run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,maintenance']).stderr).toContain('BRIEF_RENDER_FAILED: checklist not found');
   });
 
@@ -145,7 +161,7 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   //   fails_when=the GST-797 fix skips the check, or quoted content masks a real open slot; seam=lib/review-brief.ts renderBrief
   test('a slot the section really leaves open still refuses the render', () => {
     const t = sectionTexts(ROOT);
-    const slots = { diff_base: SHA, checklist: '/x/red-team.md', specialists: '2' };
+    const slots = { diff_base: SHA, checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), specialists: '2' };
     const open = { ...t, redTeam: `${t.redTeam} Compare against origin/<base>.` };
     expect(() => renderBrief('red-team', slots, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
     expect(() => renderBrief('red-team', { ...slots, findings: 'quotes `origin/<base>`' }, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
@@ -804,6 +820,136 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     expect([unsent.status, unsent.stdout.includes(' NOT_REVIEWED '), unsent.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
   }, 30_000);
 
+  test('collect refuses splitting findings into a second merged.jsonl file on the same ledger', () => {
+    const p = pass();
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    const finding = p.w('spec.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"null deref","specialist":"testing"}\n');
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', finding, '--merged', p.merged]).status).toBe(0);
+    const second = field(run(['render', '--role', 'specialist', '--name', 'security', '--out', p.out, '--ledger', p.ledger, '--diff-base', SHA]).stdout, 'file');
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--sent', second]);
+    const otherMerged = path.join(tmp(), 'other-merged.jsonl');
+    const beforeLedger = fs.readFileSync(p.ledger, 'utf8');
+    const secFinding = p.w('sec.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"missing check","specialist":"security"}\n');
+    const split = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', secFinding, '--merged', otherMerged]);
+    expect(split.status).toBe(2);
+    expect(split.stderr).toContain('judge_merged_not_collected');
+    expect(fs.existsSync(otherMerged)).toBe(false);
+    expect(fs.readFileSync(p.ledger, 'utf8')).toBe(beforeLedger);
+    // Collecting into the same merged file still succeeds and verifies clean.
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', secFinding, '--merged', p.merged]).status).toBe(0);
+    const judged = p.w('judged.jsonl', readJsonl<MergedLine>(p.merged).map(m => JSON.stringify({ id: m.id, severity: m.label })).join('\n') + '\n');
+    expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', judged]).status).toBe(0);
+    const v = run(['verify', '--ledger', p.ledger]);
+    expect([v.status, v.stdout.includes('VERIFY: clean briefs=2 outputs=2')]).toEqual([0, true]);
+  });
+
+  test('concurrent first collectors targeting different merged files serialize per ledger so only one wins', async () => {
+    const p = pass();
+    const second = field(run(['render', '--role', 'specialist', '--name', 'security', '--out', p.out, '--ledger', p.ledger, '--diff-base', SHA]).stdout, 'file');
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--sent', second]);
+    const out1 = p.w('r1.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"a","specialist":"testing"}\n');
+    const out2 = p.w('r2.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"b","specialist":"security"}\n');
+    followBrief(out1, ROOT);
+    followBrief(out2, ROOT);
+    const [mergedA, mergedB] = [path.join(p.out, 'merged-a.jsonl'), path.join(p.out, 'merged-b.jsonl')];
+    const launch = (args: string[]) => {
+      const proc = Bun.spawn([BIN, ...args], { cwd: ROOT, env: STATE_ENV, stdout: 'pipe', stderr: 'pipe' });
+      return Promise.all([proc.exited, new Response(proc.stderr).text()]).then(([status, stderr]) => ({ status, stderr }));
+    };
+    const [a, b] = await Promise.all([
+      launch(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', out1, '--merged', mergedA]),
+      launch(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', out2, '--merged', mergedB]),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([0, 2]);
+    const loser = a.status === 2 ? { res: a, file: mergedA, win: mergedB } : { res: b, file: mergedB, win: mergedA };
+    expect([loser.res.stderr.includes('judge_merged_not_collected'), fs.existsSync(loser.file), fs.existsSync(loser.win), fs.existsSync(`${p.ledger}.lock`)]).toEqual([true, false, true, false]);
+  });
+
+  test('cancel records stopped non-outside briefs as CANCELLED (dirty) until superseded by a later completed render', () => {
+    const p = pass();
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    // Uncancelled active brief stays NOT_COLLECTED (control).
+    expect(run(['verify', '--ledger', p.ledger]).stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED /m);
+    // Missing or empty reason refused.
+    expect(run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', '   ']).status).toBe(2);
+    // Record intentional stop.
+    const c = run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'superseded by rebase']);
+    expect(c.status, c.stderr).toBe(0);
+    expect(c.stdout).toContain('BRIEF_CANCELLED: reader=specialist/testing');
+    // Duplicate cancel, late send, and late collect in the same episode are all refused until a replacement render.
+    expect(run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'again']).status).toBe(1);
+    const lateSend = run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    expect([lateSend.status, lateSend.stderr.includes('was cancelled')]).toEqual([1, true]);
+    const lateCollect = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('late.out', 'NO FINDINGS\n'), '--merged', p.merged]);
+    expect([lateCollect.status, lateCollect.stderr.includes('was cancelled')]).toEqual([1, true]);
+    // Verify reports CANCELLED distinctly from NOT_COLLECTED, and stays dirty (never passes as a completed review).
+    const vCancelled = run(['verify', '--ledger', p.ledger]);
+    expect(vCancelled.status).toBe(1);
+    expect(vCancelled.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*reason="superseded by rebase"$/m);
+    expect(vCancelled.stdout).not.toContain('NOT_COLLECTED');
+    expect(vCancelled.stdout).toContain('VERIFY: dirty briefs=1 outputs=0 voided=0 cancelled=1');
+    // Re-rendering the same reader and completing cleanly supersedes the cancelled episode.
+    const second = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', p.out, '--ledger', p.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
+    expect(run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', second]).status).toBe(0);
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('clean.out', 'NO FINDINGS\n'), '--merged', p.merged]).status).toBe(0);
+    expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', p.w('judged.jsonl', '')]).status).toBe(0);
+    const vSuperseded = run(['verify', '--ledger', p.ledger]);
+    expect(vSuperseded.status, vSuperseded.stdout).toBe(0);
+    expect(vSuperseded.stdout).toMatch(/^BRIEF specialist\/testing SUPERSEDED .*cancelled reason="superseded by rebase"$/m);
+    expect(vSuperseded.stdout).toMatch(/^BRIEF specialist\/testing@2 MATCH /m);
+    expect(vSuperseded.stdout).toContain('VERIFY: clean briefs=2 outputs=1 voided=0 cancelled=1');
+    // Cancelling after an output was already collected is refused so outputs cannot be erased.
+    const afterOut = run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'too late']);
+    expect(afterOut.status).toBe(1);
+    expect(afterOut.stderr).toContain('already has a collected output');
+    // Cancelling an unsent brief also works, and cancelling over an unvoided prompt mismatch is refused.
+    const q = pass();
+    expect(run(['cancel', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'aborted before send']).status).toBe(0);
+    const vUnsent = run(['verify', '--ledger', q.ledger]);
+    expect(vUnsent.status).toBe(1);
+    expect(vUnsent.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*reason="aborted before send"$/m);
+    const m = pass();
+    const bad = m.w('bad.txt', fs.readFileSync(m.file, 'utf8').slice(0, 120));
+    expect(run(['sent', '--ledger', m.ledger, '--role', 'specialist', '--name', 'testing', '--sent', bad]).status).toBe(1);
+    const overMismatch = run(['cancel', '--ledger', m.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'hide mismatch']);
+    expect(overMismatch.status).toBe(1);
+    expect(overMismatch.stderr).toContain('unvoided prompt mismatch');
+    // Forging a cancelled event after an output cannot hide an unreviewed output or mark it clean.
+    const f = pass();
+    run(['sent', '--ledger', f.ledger, '--role', 'specialist', '--name', 'testing', '--sent', f.file]);
+    expect(run(['collect', '--ledger', f.ledger, '--role', 'specialist', '--name', 'testing', '--output', f.w('refusal.out', 'cannot read diff\n'), '--merged', f.merged]).status).toBe(1);
+    const renderedSha = readJsonl<Record<string, unknown>>(f.ledger).find(e => e.event === 'rendered')!.sha256;
+    fs.appendFileSync(f.ledger, JSON.stringify({ event: 'cancelled', reader: 'specialist/testing', reason: 'forged', rendered: renderedSha }) + '\n');
+    const vForged = run(['verify', '--ledger', f.ledger]);
+    expect(vForged.status).toBe(1);
+    expect(vForged.stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED /m);
+    const t = pass();
+    run(['sent', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--sent', t.file]);
+    expect(run(['cancel', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'stopped']).status).toBe(0);
+    const lateReply = t.w('late-tampered.out', 'NO FINDINGS\n');
+    fs.appendFileSync(t.ledger, JSON.stringify({ event: 'output', reader: 'specialist/testing', sha256: promptHash('NO FINDINGS\n'), file: lateReply, merged: t.merged, ids: [], review: true }) + '\n');
+    const t2 = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', t.out, '--ledger', t.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
+    run(['sent', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--sent', t2]);
+    run(['collect', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--output', t.w('t2.out', 'NO FINDINGS\n'), '--merged', t.merged]);
+    run(['judge', '--ledger', t.ledger, '--merged', t.merged, '--judged', t.w('j.jsonl', '')]);
+    const vTampered = run(['verify', '--ledger', t.ledger]);
+    expect(vTampered.status).toBe(1);
+    expect(vTampered.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*late_after_cancel/m);
+    expect(vTampered.stdout).toMatch(/^OUTPUT specialist\/testing MISMATCH .*output_after_cancel/m);
+    const u = pass();
+    const unrendered = run(['cancel', '--ledger', u.ledger, '--role', 'specialist', '--name', 'security', '--reason', 'missing']);
+    expect([unrendered.status, unrendered.stderr.includes('no rendered brief')]).toEqual([1, true]);
+    fs.appendFileSync(u.ledger, JSON.stringify({ event: 'quarantined', reader: 'specialist/testing' }) + '\n');
+    const quar = run(['cancel', '--ledger', u.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'after quar']);
+    expect([quar.status, quar.stderr.includes('already quarantined')]).toEqual([1, true]);
+    const slOut = tmp();
+    const slLedger = path.join(slOut, 'review-ledger.jsonl');
+    fs.writeFileSync(slLedger, JSON.stringify({ event: 'rendered', reader: 'specialist/testing#1/2', sha256: 'a'.repeat(64) }) + '\n');
+    const slCancel = run(['cancel', '--ledger', slLedger, '--role', 'specialist', '--name', 'testing', '--slice', '1/2', '--reason', 'slice stop']);
+    expect([slCancel.status, slCancel.stdout.includes('BRIEF_CANCELLED: reader=specialist/testing#1/2')]).toEqual([0, true]);
+  });
+
   test('verify on a ledger that kept no prompts says so and exits 3', () => {
     const d = tmp();
     const ledger = path.join(d, 'ledger.jsonl');
@@ -1090,5 +1236,170 @@ describe('the REVIEWED_TREE line as GBRA-218 readers wrote it (GST-776)', () => 
     expect([wrong.status, wrong.stdout.startsWith('COLLECT_TREE_MOVED: reader=specialist/testing')]).toEqual([1, true]);
     const right = collectReply(reply(`${tree} ${top}`));
     expect(right.stdout).toStartWith('COLLECT: reader=specialist/testing findings=0 ');
+  });
+});
+
+describe('state-machines specialist clean output contract across check, collect, and verify', () => {
+  const STATE_MATRIX_BIN = path.join(ROOT, 'bin', 'gstack-state-matrix');
+
+  function makeStateMachineSession(outputText: string) {
+    const out = tmp();
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const renderRes = run(['render', '--role', 'specialist', '--name', 'state-machines', '--out', out, '--diff-base', SHA]);
+    expect(renderRes.status, renderRes.stderr).toBe(0);
+    const briefFile = field(renderRes.stdout, 'file');
+    const brief = fs.readFileSync(briefFile, 'utf8');
+    expect(brief).toContain('followed by `NO FINDINGS` on its own closing line');
+    const sentRes = run(['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'state-machines', '--sent', briefFile]);
+    expect(sentRes.status, sentRes.stderr).toBe(0);
+    const replyFile = path.join(out, 'state-machines.out');
+    fs.writeFileSync(replyFile, outputText);
+    const col = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'state-machines', '--output', replyFile, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    if (fs.existsSync(merged) && fs.readFileSync(merged, 'utf8').trim() === '') {
+      const judged = path.join(out, 'judged.jsonl');
+      const j = spawnSync(BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+      expect(j.status, j.stdout + j.stderr).toBe(0);
+    }
+    const ver = spawnSync(BIN, ['verify', '--ledger', ledger], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    const check = spawnSync(STATE_MATRIX_BIN, ['check', replyFile, '--repo', ROOT], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    return { col, ver, check, merged };
+  }
+
+  const validMatrix = (rowText = 'hold created; target active') => JSON.stringify({
+    specialist: 'state-machines',
+    matrix: {
+      machine: 'approval holds (lib/state-matrix.ts)',
+      kinds: ['hold_add'],
+      actions: ['accept', 'drop'],
+      cells: [
+        { kind: 'hold_add', action: 'accept', row: rowText, test: 'test/state-matrix.test.ts:1' },
+        { kind: 'hold_add', action: 'drop', row: 'no hold created; proposal dropped', test: 'test/state-matrix.test.ts:1' },
+      ],
+    },
+  });
+
+  test('positive: valid state-matrix JSON + trailing NO FINDINGS passes check, collect, and verify', () => {
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix('HIGH priority hold accepted; CRITICAL alert cleared')}\nNO FINDINGS\n`;
+    const { col, ver, check, merged } = makeStateMachineSession(reply);
+    expect(check.status, check.stdout + check.stderr).toBe(0);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_CHECK: ok machines=1$/m);
+    expect(col.status, col.stdout + col.stderr).toBe(0);
+    expect(col.stdout).toContain('COLLECT: reader=specialist/state-machines findings=0');
+    expect(ver.status, ver.stdout + ver.stderr).toBe(0);
+    expect(ver.stdout).toContain('VERIFY: clean briefs=1 outputs=1');
+    expect(fs.readFileSync(merged, 'utf8').trim()).toBe('');
+  });
+
+  test('negative 1: valid state-matrix JSON without NO FINDINGS fails collect/verify as no_finding_no_clean_marker even with HIGH/CRITICAL in cell text', () => {
+    for (const rowText of [
+      'hold accepted; target row kept',
+      'HIGH priority hold accepted; CRITICAL escalation cleared',
+    ]) {
+      const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix(rowText)}\n`;
+      const { col, ver, check, merged } = makeStateMachineSession(reply);
+      expect(check.status, check.stdout + check.stderr).toBe(0);
+      expect(col.status).toBe(1);
+      expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+      expect(ver.status).toBe(1);
+      expect(ver.stdout).toContain('no_finding_no_clean_marker');
+      expect(ver.stdout).toContain('VERIFY: dirty');
+      expect(fs.readFileSync(merged, 'utf8').trim()).toBe('');
+    }
+  });
+
+  test('negative 2: valid state-matrix JSON + finding + NO FINDINGS fails state-matrix check as contradictory-no-findings and preserves the finding in merged.jsonl', () => {
+    const finding = JSON.stringify({
+      severity: 'CRITICAL',
+      confidence: 95,
+      path: 'lib/state-matrix.ts',
+      line: 10,
+      category: 'state-matrix',
+      summary: 'wrong row: hold_add × accept deletes target instead of keeping it',
+      fix: 'Keep target row active on accept.',
+      fingerprint: 'lib/state-matrix.ts:state-matrix:wrong-row:hold_add:accept',
+      specialist: 'state-machines',
+      cell: { kind: 'hold_add', action: 'accept' },
+    });
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix()}\n${finding}\nNO FINDINGS\n`;
+    const { col, check, merged } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: contradictory-no-findings /m);
+    expect(col.status).toBe(0);
+    expect(col.stdout).toContain('COLLECT: reader=specialist/state-machines findings=1');
+    const lines = readJsonl<MergedLine>(merged);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.label).toBe('CRITICAL');
+    expect(lines[0]!.raw).toContain('wrong row: hold_add × accept');
+  });
+
+  test('negative 3: NO FINDINGS + valid matrix + MISSING_REQUIRED_INPUT still fails closed across collect, verify, and state-matrix check', () => {
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix()}\nMISSING_REQUIRED_INPUT: branch diff unreadable\nNO FINDINGS\n`;
+    const { col, ver, check } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: unparsed-line /m);
+    expect(col.status).toBe(1);
+    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+    expect(col.stdout).toContain('missing_required_input=');
+    expect(ver.status).toBe(1);
+    expect(ver.stdout).toContain('missing_required_input');
+    expect(ver.stdout).toContain('VERIFY: dirty');
+  });
+
+  test('negative 4: empty body (REVIEW_VERDICT blocking=0 alone) fails both state-matrix check (empty-output) and collect/verify (no_finding_no_clean_marker)', () => {
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n`;
+    const { col, ver, check } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: empty-output /m);
+    expect(col.status).toBe(1);
+    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+    expect(ver.status).toBe(1);
+    expect(ver.stdout).toContain('no_finding_no_clean_marker');
+    expect(ver.stdout).toContain('VERIFY: dirty');
+  });
+
+  test('negative 5: untested or invalid matrix cell + NO FINDINGS still fails state-matrix check', () => {
+    const untestedMatrix = JSON.stringify({
+      specialist: 'state-machines',
+      matrix: {
+        machine: 'approval holds (lib/state-matrix.ts)',
+        kinds: ['hold_add'],
+        actions: ['accept', 'drop'],
+        cells: [
+          { kind: 'hold_add', action: 'accept', row: 'hold created; target active', test: 'test/state-matrix.test.ts:1' },
+          { kind: 'hold_add', action: 'drop', row: 'no hold created; proposal dropped', test: null },
+        ],
+      },
+    });
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${untestedMatrix}\nNO FINDINGS\n`;
+    const { check } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: unreported hold_add×drop /m);
+  });
+
+  test('role-specific state-machines notes and role-scoped matrix skipping keep batched and merged adversarial briefs coherent', () => {
+    const t = sectionTexts(ROOT);
+    const smPath = path.join(ROOT, 'review/specialists/state-machines.md');
+    const testPath = path.join(ROOT, 'review/specialists/testing.md');
+    const slots = { diff_base: SHA, stack: 'TypeScript', test_fw: 'bun:test', name: 'state-machines', checklist: smPath, checklists: `${testPath},${smPath}` };
+
+    const single = renderBrief('specialist', slots, t);
+    expect(single).toContain('followed by `NO FINDINGS` on its own closing line');
+    expect(single).not.toContain('In this batched review');
+
+    const batched = renderBrief('specialist-batched', slots, t);
+    expect(batched).toContain('In this batched review, when this diff adds or changes one or more state machines and the entire reply has zero findings across all checklists');
+
+    const mergedAdv = renderBrief('adversarial-native', { diff_base: SHA, checklists: smPath }, t);
+    expect(mergedAdv).toContain('keep your closing `Recommendation:` line and fixture-coverage statement');
+    expect(mergedAdv).not.toContain('never omit `NO FINDINGS` on a clean diff');
+
+    // Matrix-record skip applies to specialist / specialist-batched / adversarial-native, never silently dropping lines on red-team or outside-voice
+    const matrixWithHigh = validMatrix('HIGH priority hold accepted; CRITICAL alert cleared');
+    expect(parseFindings('specialist/state-machines', matrixWithHigh)).toEqual([]);
+    expect(parseFindings('specialist-batched', matrixWithHigh)).toEqual([]);
+    expect(parseFindings('adversarial-native', matrixWithHigh)).toEqual([]);
+    expect(parseFindings('red-team', matrixWithHigh)).toHaveLength(1);
+    expect(parseFindings('outside-voice', matrixWithHigh)).toHaveLength(1);
   });
 });

@@ -113,8 +113,8 @@ describe('gstack-review-plan', () => {
   test('a below-floor fix after pass 1 plans the full pass on the range as round 2, never a fix-check (GST-3562 A)', () => {
     const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'full', '--fixed-below']);
     expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 .*reason="below-floor fixes changed code after round 1: round 2 is a full pass on the range, never a fix-check \(R51, GST-3562 A\)"$/m);
-    expect(r.stdout).toContain('DISPATCH: specialist batched effort=full checklists=testing,security,state-machines,red-team');
-    expect(r.stdout).toContain('DISPATCH: adversarial-native adversarial effort=full');
+    expect(r.stdout).toContain('DISPATCH: specialist batched effort=full checklists=testing,state-machines,reliability brief=light-reliability');
+    expect(r.stdout).toContain('DISPATCH: adversarial-native adversarial effort=full brief=light-reliability');
     expect(r.stdout).not.toContain('DISPATCH: fix-check');
   });
   test('untracked files count, a version-only package.json bump stays docs, and review_effort_tiers off renders audits at host effort', () => {
@@ -178,8 +178,8 @@ describe('gstack-review-plan: review depth', () => {
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     expect(out).toMatch(/^REVIEW_DEPTH: light runtime_lines=10 rules=[0-9a-f]{16} reasons=runtime=10 codes=none$/m);
     expect(out).toContain(`GATE_SCAN: tagged=0 head=${head}`);
-    expect(out).toContain('DISPATCH: specialist batched effort=full checklists=testing,security,state-machines,red-team');
-    expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)');
+    expect(out).toContain('DISPATCH: specialist batched effort=full checklists=testing,state-machines,reliability brief=light-reliability');
+    expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full brief=light-reliability reason=backtest inconclusive (GSTA-147 D5)');
   });
   test('DIFF_CMD is shell-quoted per dispatch and excludes what the reviewer does not read; DIFF_EXCLUDE: none when empty', () => {
     const r = repo({ 'src/a.ts': code(80), 'docs/my notes*.md': '# n\n', 'test/a.test.ts': code(3) });
@@ -440,4 +440,55 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
     expect(run(r, ['--pass', '2', '--last', 'full']).status).toBe(0);
     expect(run(r, ['--pass', '1', '--last', 'full', '--fixed-blocking']).stderr).toContain('the review log holds 2');
   });
+});
+
+describe('gstack-review-plan: small non-security/non-gate bugfixes stay light without 4+ reviewer fan-out', () => {
+  test('a <100L non-security/non-gate bugfix plans light (<=2 dispatches, 1 on pass 2 after adversarial, 1 under opt-in panel=risk), while a <100L gate/security fix escalates to full', () => {
+    const smallFix = {
+      'src/util.ts': 'export function add(a: number, b: number) {\n  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;\n  return a + b;\n}\n',
+      'test/util.test.ts': "import { expect, test } from 'bun:test';\nimport { add } from '../src/util';\ntest('add', () => expect(add(1, 2)).toBe(3));\n",
+      'changelog.d/fix-add.md': '- Fix NaN handling in add().\n',
+    };
+    const r = repo(smallFix);
+    const pass1 = run(r, []);
+    expect(pass1.status, pass1.stderr).toBe(0);
+    expect(pass1.stdout).toMatch(/^REVIEW_DEPTH: light /m);
+    expect(pass1.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=2 /m);
+    expect(pass1.stdout).toContain('SKIP: outside-voice (code class, no numeric claims)');
+    expect(pass1.stdout).toContain('SKIP: red-team (light depth, zero risk signals: the batched specialist carries the reliability checklist)');
+
+    const pass2 = run(r, ['--pass', '1', '--last', 'full', '--fixed-below', '--pass1-depth', 'light', '--adversarial-ran']);
+    expect(pass2.status, pass2.stderr).toBe(0);
+    expect(pass2.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 /m);
+    expect(pass2.stdout).not.toContain('DISPATCH: adversarial-native');
+    expect(pass2.stdout).not.toContain('DISPATCH: outside-voice');
+
+    const codeOnly = repo({ 'src/util.ts': smallFix['src/util.ts'], 'test/util.test.ts': smallFix['test/util.test.ts'] });
+    const pass2CodeOnly = run(codeOnly, ['--pass', '1', '--last', 'full', '--fixed-below', '--pass1-depth', 'light', '--adversarial-ran']);
+    expect(pass2CodeOnly.status, pass2CodeOnly.stderr).toBe(0);
+    expect(pass2CodeOnly.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 /m);
+
+    const leanRepo = repo(smallFix);
+    const git = (...a: string[]) => spawnSync('git', a, { cwd: leanRepo.dir, encoding: 'utf8', timeout: 10_000 });
+    git('checkout', '-q', 'main');
+    fs.mkdirSync(path.join(leanRepo.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(leanRepo.dir, '.gstack/ship-policy.json'), JSON.stringify({ review: { panel: 'risk' }, min_gstack_version: '1.109.1.0' }) + '\n');
+    git('add', '.gstack/ship-policy.json');
+    git('commit', '-qm', 'enable panel risk');
+    git('checkout', '-q', 'feat');
+    git('merge', '-q', '--no-edit', 'main');
+    const leanPlan = run(leanRepo, []);
+    expect(leanPlan.status, leanPlan.stderr).toBe(0);
+    expect(leanPlan.stdout).toMatch(/^REVIEW_MODE: lean panel=risk /m);
+    expect(leanPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=1 /m);
+
+    const secFix = repo({
+      ...smallFix,
+      'src/run.ts': "import { execSync } from 'node:child_process';\nexport const run = (cmd: string) => execSync(cmd, { encoding: 'utf8', timeout: 5000 });\n",
+    });
+    const fullPlan = run(secFix, []);
+    expect(fullPlan.status, fullPlan.stderr).toBe(0);
+    expect(fullPlan.stdout).toMatch(/^REVIEW_DEPTH: full .*risk:security/m);
+    expect(fullPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=[4-9]/m);
+  }, 30_000);
 });

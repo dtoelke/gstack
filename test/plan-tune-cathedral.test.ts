@@ -71,7 +71,7 @@ function scaffoldFixture(workDir: string): { workDir: string; stateRoot: string;
   // These imports are resolved relative to the copied install, not the source checkout.
   const libDir = path.join(workDir, 'lib');
   fs.mkdirSync(libDir, { recursive: true });
-  for (const file of ['jsonl-store.ts', 'is-conductor.ts', 'state-root.ts', 'bin-context.ts', 'remote-identity.ts', 'script-invocation.ts', 'spawn-sync.ts', 'bun-isolation.ts', 'result-codes.ts', 'result-codes-release.ts', 'result-codes-capy.ts', 'result-codes-budget.ts', 'result-codes-eval.ts', 'result-codes-plan.ts', 'result-codes-autoplan.ts', 'result-codes-browse.ts', 'result-codes-clean.ts', 'result-codes-plain.ts', 'result-codes-pregate.ts', 'result-codes-e2e.ts', 'result-codes-ci-audit.ts', 'result-codes-port.ts']) {
+  for (const file of ['jsonl-store.ts', 'is-conductor.ts', 'state-root.ts', 'bin-context.ts', 'remote-identity.ts', 'script-invocation.ts', 'spawn-sync.ts', 'bun-isolation.ts', 'result-codes.ts', 'result-codes-release.ts', 'result-codes-capy.ts', 'result-codes-budget.ts', 'result-codes-eval.ts', 'result-codes-plan.ts', 'result-codes-autoplan.ts', 'result-codes-browse.ts', 'result-codes-clean.ts', 'result-codes-plain.ts', 'result-codes-pregate.ts', 'result-codes-e2e.ts', 'result-codes-ci-audit.ts', 'result-codes-port.ts', 'result-codes-complexity-killer.ts']) {
     fs.copyFileSync(path.join(ROOT, 'lib', file), path.join(libDir, file));
   }
 
@@ -86,6 +86,14 @@ function scaffoldFixture(workDir: string): { workDir: string; stateRoot: string;
   delete env.CONDUCTOR_PORT;
   delete env.OPENCLAW_SESSION;
   delete env.GSTACK_SESSION_KIND;
+  // Establish bucket ownership (.repo-identity) before scenarios seed project files.
+  const initSlug = spawnSync(path.join(binDir, 'gstack-slug'), [], {
+    cwd: workDir,
+    env: { ...env, GSTACK_STATE_ROOT: stateRoot },
+    encoding: 'utf-8',
+    timeout: 30_000,
+  });
+  if (initSlug.status !== 0) throw new Error(`scaffoldFixture gstack-slug failed: ${initSlug.stderr}`);
   return { workDir, stateRoot, slug, env };
 }
 

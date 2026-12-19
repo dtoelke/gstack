@@ -340,6 +340,11 @@ export const RELEASE_RESULT_CODES = {
     summary: 'an added or changed test line compares an elapsed wall-clock or CPU time against a bound, or sleeps and then asserts (a warning, not a block)',
     fix: 'assert on the outcome, an injected clock or a forced deadline instead; when the bound is the contract, add `gstack-timing-ok: <reason>` in a comment on the line or the line above',
   },
+  PREGATE_DIFF_GUARD: {
+    anchor: 'pregate-diff-guard', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the branch diff introduces skipped/focused/hollowed tests, newly added lint/type disables, or unwaived guardrail edits',
+    fix: 'restore skipped/deleted tests and stripped assertions, remove newly added lint/type disables (or add diff-guard-ok: <reason> >=10 chars), or document intentional test removal / guardrail edits with Diff-Guard-Reason: / Guardrail-Change-Reason: commit trailers',
+  },
   // Lane D (GSTA-112): the no-policy warning and the environment-cause verdict.
   PREGATE_NO_POLICY: {
     anchor: 'pregate-no-policy', doc: 'crew/docs/troubleshooting.md',
@@ -757,5 +762,20 @@ export const RELEASE_RESULT_CODES = {
     anchor: 'spawn-output-incomplete',
     summary: 'a child process reported an error (ENOBUFS when its output passed maxBuffer) even though its exit status may be 0, so its output may be cut off and was not used',
     fix: 'rerun once; if the output really is that large (a huge diff or file list), narrow the range or paths, and report a repeat to the gstack maintainers with the command named here',
+  },
+  RECEIPT_REVIEW_INCOMPLETE: {
+    anchor: 'receipt-review-incomplete', doc: 'crew/docs/troubleshooting.md',
+    summary: 'one or more mandatory review stages are incomplete on this tree, so bound functional stages cannot substitute for full review and no ship receipt was written',
+    fix: 'complete each unresolved mandatory stage on the exact unchanged tree with gstack-review-dispatch resume --manifest <manifest> --reader <reader>, collect and judge its output, verify clean, then rerun gstack-ship-receipt write',
+  },
+  STAGE_RESUME_STALE_TREE: {
+    anchor: 'stage-resume-stale-tree', doc: 'crew/docs/troubleshooting.md',
+    summary: 'HEAD^{tree} changed or the working tree has uncommitted tracked edits since prior review stages were bound, so prior functional credit is invalidated (zero stale credit)',
+    fix: 'commit or revert tracked working-tree edits and start a fresh review pass on the current committed tree before writing a receipt',
+  },
+  REVIEW_FINISH_TOKEN_MISSING: {
+    anchor: 'review-finish-token-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a completed /ship review row was logged without --finish <token>, so its reviewed tree cannot be verified',
+    fix: 'pass --finish <REVIEW_START token> from gstack-review-log --start review (or pass-manifest.json log_starts) and rerun gstack-review-log',
   },
 } as const satisfies Record<string, ResultCode>;

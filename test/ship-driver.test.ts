@@ -184,7 +184,9 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('waits return 200 s after a program starts and never end the turn while readers run, in the driver and the Capy skill', () => {
     const waits = flat(doc.slice(doc.indexOf('**Waits.**'), doc.indexOf('\n\n', doc.indexOf('**Waits.**'))));
     for (const s of ['No call waits past 200 s', '200 s after its first line', 'the next call resumes the poll', 'run in background', 'after a restart, rerun the same command', 'Never end the turn while readers run',
-      'A small waiting child saves nothing', 'Past 100 minutes']) expect(waits).toContain(s);
+      'A small waiting child saves nothing', 'Elapsed clock is observational (`CLOCK:`, never stops)', 'Never hand-poll subagent_list/subagent_get/pr_get_checks across turns']) expect(waits).toContain(s);
+    expect(doc).not.toContain('STOP: past 100 minutes');
+    expect(read('ship/SKILL.md')).toContain('Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop');
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
     for (const s of ['never let 5 minutes pass between calls', 'While readers run, never end the turn on `wait`', '`duration_seconds: 200`', 'one `tools.subagent.list` per ~20 s tick',
       'returning 200 s after the program\'s first line', 'under `rejected` with `tools.subagent.start`', 'A small waiting child saves nothing']) expect(capy).toContain(s);
@@ -196,7 +198,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('the read-only final review passes no diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
     const f = flat(doc);
     const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
-    expect(phase).toContain('(`diffBase` RANGE_BASE on a `full` round 2 only, never on the `READ_ONLY:` final review, which reads the whole PR and takes no fix)');
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` is label only)');
     expect(phase).not.toContain('scoped');
     expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
@@ -209,7 +211,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('returns stay at or under 32 KB, a fix is one gated program, and unattended push defers the pre-push offer', () => {
     const f = flat(doc);
     for (const s of ['Returns: ≤32 KB per program; split longer reads at headings, each byte once, before first use',
-      'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on a `full` round 2 only, never on the `READ_ONLY:` final review',
+      'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2`',
       'Unattended, push defers the pre-push offer; else its STOP runs Step 17\'s guard block', 'plus a keep-alive per 200 s waited']) expect(f).toContain(s);
     expect(flat(doc.slice(doc.indexOf('**Budget: start and close only.**')))).toContain('No note per program');
   });

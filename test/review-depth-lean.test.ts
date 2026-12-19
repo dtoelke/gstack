@@ -118,10 +118,11 @@ describe('risk_paths: a repo extends the risk classes from its base policy (FOUN
 });
 
 describe('R65 lean dispatch (GSTA-258 build C): one reviewer, once', () => {
-  test('non-risk code: one native reader at the lane\'s reasoning carrying the adversarial brief, the checklists and the Red Team', () => {
+  test('non-risk code: one native reader at the lane\'s reasoning carrying the light reliability brief and checklists', () => {
     const p = planReview(base({}));
     expect([p.mode, roles(p)]).toEqual(['lean', ['adversarial-native:single:full:lane']]);
-    expect(p.dispatches[0]!.checklists).toEqual(['testing', 'security', 'red-team']);
+    expect(p.dispatches[0]!.checklists).toEqual(['testing', 'reliability']);
+    expect(p.dispatches[0]!.brief_profile).toBe('light-reliability');
     expect(p.skipped.join('\n')).toMatch(/outside-voice/);
   });
   test('non-risk code that publishes numbers keeps the native reader by default (FOUN-32 §3, ggstack#52); cross-family is a setting', () => {
@@ -321,9 +322,17 @@ describe('C7 merged reader brief and the outside voice reading its diff from dis
   const sha = 'c'.repeat(40);
   test('the merged reader renders the targeted brief and every checklist in one native adversarial context', () => {
     const brief = fs.readFileSync(path.join(ROOT, 'review/specialists/targeted.md'), 'utf8');
-    const text = renderBrief('adversarial-native', { diff_base: sha, checklists: '/x/testing.md,/x/red-team.md', classes: 'money', brief, checklist: '/x/targeted.md' }, t);
+    const testingPath = path.join(ROOT, 'review/specialists/testing.md');
+    const crossCuttingPath = path.join(ROOT, 'review/specialists/cross-cutting.md');
+    const targetedPath = path.join(ROOT, 'review/specialists/targeted.md');
+    const text = renderBrief('adversarial-native', { diff_base: sha, checklists: `${testingPath},${crossCuttingPath}`, classes: 'money', brief, checklist: targetedPath }, t);
     expect(text).toContain(t.native.slice(0, 60));
-    expect(text).toContain('/x/testing.md, /x/red-team.md');
+    expect(text).toContain('apply each included checklist below (testing, cross-cutting)');
+    expect(text).toContain('## Required checklist: testing');
+    expect(text).toContain('## Required checklist: cross-cutting');
+    expect(text).not.toContain(testingPath);
+    expect(text).not.toContain(crossCuttingPath);
+    expect(text).not.toContain(targetedPath);
     expect(text).toMatch(/money/);
   });
   test('past the cap the outside voice reads a path-scoped slice that names what it left out (FOUN-32 §3)', () => {

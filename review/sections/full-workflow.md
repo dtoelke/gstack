@@ -124,8 +124,8 @@ the core review.
 Search for relevant learnings from previous sessions:
 
 ```bash
-_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || echo "unset")
-echo "CROSS_PROJECT: $_CROSS_PROJ"
+_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || :)
+echo "CROSS_PROJECT: ${_CROSS_PROJ:-unset}"
 if [ "$_CROSS_PROJ" = "true" ]; then
   { _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --limit 10 --cross-project 2>&1 >&3 3>&-); _LR=$?; } 3>&1
 else
@@ -224,12 +224,23 @@ QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md
 
 Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
 Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
-`INFORMATIONAL` is strictly for non-defect observations (style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states) and never earns another pass. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
+`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
 
 **Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**
 1. **Scope creep:** Did the diff touch files or add helpers/fallbacks/knobs outside the task's actual requirement?
 2. **Moving parts:** Can a newly added wrapper, abstraction, or redundant state be inlined or deleted without losing behavior or test coverage?
 3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it ASK-only and never auto-applies optional refactors.
+
+**Stateful changes (advisory — no new gate):** When reviewing stateful code
+(locks, leases, queues, retries, caches, workflows, or persisted state), flag
+missing externally observable invariants, a small independent code-level
+reference model (defined before patching), or deterministic virtual-time
+interleavings covering (a) conflict + expiry, (b) cancellation + retries,
+(c) starvation under continuous traffic, and (d) restart recovery as applicable.
+Wait for Step 5d approval before writing tests: minimize failing traces into
+permanent regression tests proven red on broken behavior and green on the fix,
+and on the first repeat failure class (the same invariant failing again after a
+fix), stop spot fixes and switch to comparing against the reference model.
 
 **Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 
@@ -397,26 +408,30 @@ its fingerprint starts `shared-libs:`, or it has `evidence_paths` / `helper_targ
 Missing legacy metadata requires revalidation, not fallback to a line fingerprint.
 
 For each JSONL entry that has a `findings` array, for ordinary findings only:
-1. Collect all fingerprints where `action: "skipped"`
-2. Note the `commit` field from that entry
+1. Collect explicit `action: "skipped"` findings and their prior evidence, honoring later user decisions (never `fixed`, `auto-fixed`, or unanswered questions).
+2. Note the `commit` field from that entry; if it is missing or unresolvable (or `git diff` fails), treat prior evidence as unknown and reopen for a fresh decision.
 
-If skipped fingerprints exist, get the list of files changed since that review:
+If skipped fingerprints exist, shortlist files changed in committed, staged, and unstaged work since that review:
 
 ```bash
-git diff --name-only <prior-review-commit> HEAD
+git diff --name-only <prior-review-commit>
 ```
 
 For every combined finding, including core, specialist, exploratory QA, edge-case audit and valid actionable Greptile findings, check:
-- Does its fingerprint match a previously skipped finding?
-- Is the finding's file path NOT in the changed-files set?
-- Is it the same advisory/defect kind? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+- Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+- Compare supporting source and finding evidence with the saved decision, including
+  committed, staged, unstaged and non-ignored untracked source, not just HEAD.
+  For ordinary history, use `git diff --name-only <prior-review-commit>` as a
+  shortlist, not proof. Changed inputs, proposal, behavior, risk or new evidence
+  reopen the finding; unrelated edits do not. Missing proof or unknown comparisons
+  require a fresh decision, not suppression.
 
 Suppress only when all conditions hold: the user skipped the same unchanged finding.
 
 Matching explicitly skipped shared-code advice requires the complete procedure below.
 Failed/unknown eligibility requires fresh source review, never ordinary suppression.
 
-> **STOP.** Before Step 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
+> **STOP.** Before 5.0, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 If N > 0, print once: "Suppressed N findings from prior reviews (previously skipped by user)"; do not repeat the items. Otherwise skip the summary.
@@ -445,6 +460,13 @@ or missing-reviewer rules.
 
 For each finding, classify as AUTO-FIX or ASK per the Fix-First Heuristic in
 checklist.md. Critical findings lean toward ASK; informational toward AUTO-FIX.
+
+**Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*
+- **Reversible speed:** Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it instead of adding speculative ceremony.
+- **Irreversible protection:** Prevent catastrophic data loss, privacy, or security harm before shipping — a fast patch cannot unpublish a document or recover erased history.
+- **Epistemic discipline:** Unknown reversibility is not evidence (unproven != reversible); verify rollback, backups, and external side effects before treating harm as reversible.
+- **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.
+- **In pre-landing review:** Keep verified CRITICAL defects blocking and mandatory controls intact; apply reversibility judgment when prioritizing fixes, framing ASK tradeoffs, and avoiding extra ceremony on bounded, recoverable behavior issues.
 
 **Advisory override:** After severity validation, `advisory:true` is ASK-only. Never auto-apply an optional extraction, even when mechanical. Show `[ADVISORY]`, helper, caller migration, tests and estimated total savings for approval or Skip. Handle real defects independently.
 
@@ -500,6 +522,9 @@ For an approved defect regression, write the test and prove it fails for the ori
 defect before changing product code. Then require the regression, original probe and
 adjacent happy path to pass. If that proof cannot run, report the coverage gap and do
 not claim a verified repair. Healthy uncovered contracts need no invented failing bug.
+For stateful defects, on the first repeat failure class (the same invariant failing
+again after a fix), stop spot fixes and switch to comparing against a small
+independent reference model using minimized deterministic virtual-time traces.
 After applying the approved fix, retain its `fixed` action and the original finding metadata in the invocation action list, even if the changed blocks or helper callers are subsequently removed. Approval alone is not a completed fix.
 After verifying an approved regression and repair, output:
 `[FIXED + TEST] [file:line] Problem -> fix + test at [test_path]`
@@ -539,12 +564,17 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 
 ### 1. Re-review after edits
 
-1. A pass covers Steps 3–5, including all reviewers before fixes. Allow at most 3 fix cycles:
+1. A pass covers Steps 3–5, including all reviewers before fixes. Allow at most 3 fix cycles per invocation:
    - Edited: increment CYCLES once, then fill and save the record below with
      `converged:false`. Step 5.0 never treats this invocation's records as prior
-     reviews. Below 3, repeat Steps 3–5 with a new REVIEW_START. At 3, report
-     nonconvergence and coverage gaps, then STOP this invocation without a clean
-     summary or fourth pass.
+     reviews. Treat recurring defects as an engineering lead: when a defect class
+     repeats, test the shared premise and simplify the in-scope approach rather
+     than piling on patches, and stop immediately on an explicit user hold. Below
+     3, repeat Steps 3–5 with a new REVIEW_START. At 3, separate whether this
+     version can ship from whether the goal is worth pursuing — report
+     nonconvergence, unresolved blockers, and coverage gaps as a handoff (never
+     ship unverified), then STOP this invocation without a clean summary or
+     fourth pass.
    - No edits: after a full pass, fill the record below. A fix-range pass is never
      final: repeat Steps 3–5 with a full start.
 2. On a repeat, execute Steps 3–5 in order. At Step 4.7, an edited pass supersedes

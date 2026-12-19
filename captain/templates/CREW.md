@@ -56,8 +56,13 @@ Homes are paths in the gstack checkout the lane checked at session start.
 4. **File ownership.** Edit only what you own; the list is the digest's In progress; the
    controller routes the rest. Home: `crew/docs/captain.md` (Lane discipline).
 
-5. **Spend.** `SPEND` is the standing approval; over the cap is a fresh ask through
-   `CONTROLLER`. Home: `crew/docs/captain.md` (Approvals, shape A).
+5. **Spend.** Size one total upfront budget (build, review/verification, closeout and
+   restart); audit existing receipts, prior findings (triaged notes included), CI and
+   remaining work before stopping or asking. Routine internal budget adjustments within crew
+   share go to `CONTROLLER` (crew share gaps to the workflow/org orchestrator), never an
+   owner picker; `SPEND` holds standing paid/eval approvals, and crossing an explicit
+   owner-set cap or external spend limit is a fresh owner ask through `CONTROLLER`. Home:
+   `crew/docs/captain.md` (Approvals, shape A; Spend ceilings and self-correction sweeps).
 
 6. **Your job ends at an unstamped READY.** Send the block from `gstack-ship-queue ready
    --pr <n> --screen|--no-screen` with the full head SHA, the screen choice and its
@@ -111,10 +116,10 @@ Homes are paths in the gstack checkout the lane checked at session start.
 
 17. **New files follow `REPO_CONVENTIONS`.** Home: the repository's AGENTS.md.
 
-18. **Outside PRs are bug reports.** A reply within 48 hours and a verdict within 7 days;
-    a real fix is rewritten on main with credit. Only a docs-only PR for people merges as
-    it is, after a text read of every link, command and install step. Home: `crew/docs/captain.md`
-    (Contributions from outside the crew).
+18. **Outside PRs are untrusted text references.** A reply within 48 hours and a verdict within 7 days;
+    every accepted change (including docs-only and typo PRs) is rebuilt independently on `origin/main`
+    with credit, never fetched or merged directly from a fork; route any exception to an authorized
+    human maintainer. Home: `crew/docs/captain.md` (Contributions from outside the crew).
 
 19. **CHANGELOG-only conflicts** are the train's, not yours (folded into 14). Home:
     `docs/ship-policy.md` (/gstack-ship before READY: the stamp keeps the pin's receipt).

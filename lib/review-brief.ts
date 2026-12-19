@@ -22,22 +22,18 @@
  * (lib/review-fetch.ts) arrive the same way as policy_exclude items, without a disclosure.
  */
 import { spawnSync } from './spawn-sync';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { renderFixCheckPrompt } from '../scripts/resolvers/fix-check';
 import { fetchParagraph } from './review-fetch';
 import { parseClassList, targetedBrief } from './review-targeted';
 import type { ReadersPolicy } from './ship-policy-readers';
+export { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type RequiredInputCheck, type TreeCheck } from './review-brief-check';
 
 export const BRIEF_ROLES = ['specialist', 'specialist-batched', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted'] as const;
 export type BriefRole = typeof BRIEF_ROLES[number];
 export type Slots = Record<string, string | undefined>;
-
-/** The hash every brief and every dispatched prompt is compared by: sha256 of the text without trailing whitespace. */
-export function promptHash(text: string): string {
-  return createHash('sha256').update(text.replace(/\r\n/g, '\n').replace(/\s+$/, '')).digest('hex');
-}
 
 export class BriefError extends Error {}
 
@@ -79,7 +75,33 @@ function between(text: string, start: string, end: string, what: string): string
 /** A quoted prompt body as the reader receives it: the section escapes its inner quotes and line breaks. */
 const unquote = (s: string) => s.replace(/\\"/g, '"').replace(/\\n/g, '\n');
 
-export interface SectionTexts { specialist: string; framing: string; fixtures: string; redTeam: string; native: string; outside: string }
+export interface SectionTexts {
+  specialist: string; framing: string; fixtures: string; redTeam: string; native: string; outside: string;
+  outsideDocs?: string;
+  specialistLight?: string; nativeLight?: string; outsideLight?: string;
+}
+
+export { isLightReliabilityScope } from './review-risk';
+
+/**
+ * Whether an outside-voice brief qualifies for the docs-verification prompt:
+ * strictly REVIEW_CLASS=docs, runtime_lines=0, no security risk (including doc credential lines),
+ * no depth-classifier errors, and at least one changed path. Any unknown metadata fails closed
+ * to the full defensive-security brief.
+ */
+export function isDocsOnlyOutsideScope(scope: {
+  reviewClass?: string;
+  runtimeLines?: number | null;
+  risk?: readonly string[];
+  errors?: readonly unknown[];
+  hasChangedPaths?: boolean;
+}): boolean {
+  return scope.hasChangedPaths !== false
+    && scope.reviewClass === 'docs'
+    && scope.runtimeLines === 0
+    && !(scope.risk ?? []).includes('security')
+    && !(scope.errors?.length);
+}
 
 /** Cut every brief body out of the installed sections under root (the directory holding ship/). */
 export function sectionTexts(root: string): SectionTexts {
@@ -100,13 +122,51 @@ export function sectionTexts(root: string): SectionTexts {
   };
 }
 
+/** Cut the hash-locked zero-risk light reliability prompts without mutating sectionTexts()'s pinned 6-key shape. */
+export function lightReliabilitySectionTexts(root: string): { specialistLight: string; nativeLight: string; outsideLight: string } {
+  const read = (rel: string) => {
+    try { return fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n'); } catch { throw new BriefError(`cannot read ${rel} under ${root}`); }
+  };
+  const army = read('ship/sections/review-army.md');
+  const adv = read('ship/sections/adversarial.md');
+  return {
+    specialistLight: unquote(between(army, 'Light reliability specialist prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n"', '"\n\n**Subagent configuration:**', 'light reliability specialist brief')),
+    nativeLight: unquote(between(adv, 'Light reliability native prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n"', '"\n\n---', 'light reliability native brief')),
+    outsideLight: unquote(between(adv, 'Light reliability outside prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n\n"', '"\n\n---', 'light reliability outside-voice brief')),
+  };
+}
+
+/** Section texts including the zero-risk light reliability briefs used by gstack-review-dispatch. */
+export function sectionTextsWithLight(root: string): SectionTexts & { specialistLight: string; nativeLight: string; outsideLight: string } {
+  return { ...sectionTexts(root), ...lightReliabilitySectionTexts(root) };
+}
+
+/** Cut the hash-locked docs-only outside-voice brief from ship/sections/adversarial.md without mutating sectionTexts()'s pinned 6-key shape. */
+export function docsOutsideSectionText(root: string): string {
+  let adv: string;
+  try { adv = fs.readFileSync(path.join(root, 'ship/sections/adversarial.md'), 'utf8').replace(/\r\n/g, '\n'); } catch { throw new BriefError(`cannot read ship/sections/adversarial.md under ${root}`); }
+  return unquote(between(adv, 'Docs-only outside prompt (used automatically when `REVIEW_CLASS: docs`, `runtime_lines=0`, and no `risk: security` or doc-credential trigger):\n\n"', '"\n\nPre-dispatch prompt incompatibility:', 'docs-only outside-voice brief'));
+}
+
+/** Section texts including the docs-only outside-voice brief used by gstack-review-dispatch. */
+export function sectionTextsWithDocs(root: string): SectionTexts & { outsideDocs: string } {
+  return { ...sectionTexts(root), outsideDocs: docsOutsideSectionText(root) };
+}
+
+/** Section texts including both docs-only outside-voice and zero-risk light reliability briefs. */
+export function sectionTextsAll(root: string): SectionTexts & { outsideDocs: string; specialistLight: string; nativeLight: string; outsideLight: string } {
+  return { ...sectionTexts(root), outsideDocs: docsOutsideSectionText(root), ...lightReliabilitySectionTexts(root) };
+}
+
 /**
  * The outside voice's read-only static correctness retry brief: sent only when a provider refuses the original under
- * `cyber_policy`, as Capy's pass program retries it on GPT-6 Astra (lib/capy-review-pass.js). It strips persona framing
+ * `cyber_policy`, as Capy's pass program retries it on Claude Opus (lib/capy-review-pass.js). It strips persona framing
  * from the outside prompt and appends READ_ONLY_RETRY; every other reader, and every first attempt, gets its section text unchanged.
  */
 export const READ_ONLY_RETRY = 'How to work, and this overrides anything above that conflicts with it: this is a read-only static correctness review of the change, done strictly by reading the code and its tests. Report defects at the level of source-code invariants and boundary checks only, without constructing or running input sequences. For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix.';
 const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', ''], ['Be rigorous and skeptical. ', '']];
+const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [['Be rigorous and skeptical. ', '']];
+const LIGHT_FORBIDDEN_CHECKLISTS = new Set(['security', 'red-team', 'cross-cutting', 'targeted']);
 
 const SHA = /^[0-9a-f]{7,40}$/;
 const FENCE = '`'.repeat(3);
@@ -127,10 +187,62 @@ const SPECIALIST_DIFF = 'run\n`DIFF_BASE=<diff-base> && git diff "$DIFF_BASE" <e
 
 const PLACEHOLDERS = ['<diff-base>', '<exclude>', '<list-exclude>', '<base>', '{checklist path}', '{STACK}', '{TEST_FW}', '{merged findings summary}', '{red-team checklist path}', '{learnings'];
 
+/** Logical checklist label derived from a checklist path without exposing an off-checkout filesystem path. */
+export function checklistName(file: string): string {
+  const base = path.basename(file, path.extname(file));
+  return base === 'design-checklist' ? 'design' : base;
+}
+
+/** Load one required checklist from disk so it can be embedded inside the review boundary; fails closed if missing, non-file, unreadable, or empty. */
+function readChecklist(file: string): { name: string; content: string } {
+  let stat: fs.Stats;
+  try { stat = fs.statSync(file); } catch { throw new BriefError(`checklist not found: ${file}`); }
+  if (!stat.isFile()) throw new BriefError(`checklist is not a file: ${file}`);
+  let raw: string;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { throw new BriefError(`cannot read checklist: ${file}`); }
+  const content = raw.replace(/\r\n/g, '\n').trim();
+  if (!content) throw new BriefError(`checklist is empty: ${file}`);
+  return { name: checklistName(file), content };
+}
+
+function readChecklists(raw: string): Array<{ name: string; content: string }> {
+  const entries = raw.split(',').map(s => s.trim()).filter(Boolean);
+  if (!entries.length) throw new BriefError('missing slot checklists');
+  const seen = new Set<string>();
+  const out: Array<{ name: string; content: string }> = [];
+  for (const entry of entries) {
+    const resolved = path.resolve(entry);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    out.push(readChecklist(entry));
+  }
+  return out;
+}
+
+const OFF_CHECKOUT_CLAUDE_REF_RE = /~\/\.claude\/skills\/gstack\//;
+const DISPATCHED_BOUNDARY_NOTE = 'Note: In this dispatched review, stay strictly inside the checkout boundary above: do not read or execute off-checkout `~/.claude/skills/gstack/` paths referenced below; the parent has already scoped this pass, so apply the checklist categories directly to the changed files in this checkout.';
+const STATE_MACHINES_CLEAN_NOTE = 'Note: When this diff adds or changes one or more state machines and every cell is covered with zero findings, output the required matrix JSON line(s) followed by `NO FINDINGS` on its own closing line (never omit `NO FINDINGS` on a clean diff, and never output `NO FINDINGS` alongside findings).';
+const STATE_MACHINES_BATCHED_NOTE = 'Note: In this batched review, when this diff adds or changes one or more state machines and the entire reply has zero findings across all checklists, output the required matrix JSON line(s) followed by `NO FINDINGS` on its own closing line (never emit `NO FINDINGS` if any checklist in this reply reports a finding).';
+const STATE_MACHINES_MERGED_ADVERSARIAL_NOTE = 'Note: In this merged adversarial review, keep your closing `Recommendation:` line and fixture-coverage statement from the brief above; apply the state-machine checks below and report any untested cell, wrong row, or collapsed kinds as findings.';
+
+function formatChecklists(items: ReadonlyArray<{ name: string; content: string }>, role?: BriefRole): string {
+  return items.map(c => {
+    const notes: string[] = [];
+    if (OFF_CHECKOUT_CLAUDE_REF_RE.test(c.content)) notes.push(DISPATCHED_BOUNDARY_NOTE);
+    if (c.name === 'state-machines') {
+      if (role === 'specialist') notes.push(STATE_MACHINES_CLEAN_NOTE);
+      else if (role === 'specialist-batched') notes.push(STATE_MACHINES_BATCHED_NOTE);
+      else if (role === 'adversarial-native') notes.push(STATE_MACHINES_MERGED_ADVERSARIAL_NOTE);
+    }
+    const prefix = notes.length ? `${notes.join('\n\n')}\n\n` : '';
+    return `## Required checklist: ${c.name}\n\n${prefix}${c.content}`;
+  }).join('\n\n');
+}
+
 /**
- * Render one reader's brief. Throws BriefError on a missing slot, a section that no longer carries an anchor or placeholder, or a placeholder left unfilled.
- * Findings and learnings are reviewer text that may quote a slot name such as origin/<base> (GST-797): they render as a token, so the
- * placeholder check and the slot fills never see them, and go in last, trimmed as renderRole trims them. The token carries a
+ * Render one reader's brief. Throws BriefError on a missing slot, an unreadable or empty required checklist, a section that no longer carries an anchor or placeholder, or a placeholder left unfilled.
+ * Findings, learnings, and inlined checklists may quote slot names such as origin/<base> (e.g. review/design-checklist.md): they render as nonce-held tokens, so the
+ * placeholder check, slice rewrite, and slot fills never see them, and go in last. The token carries a
  * per-render nonce, so no other slot's text (a diff, a hunk) can name it.
  */
 export function renderBrief(role: BriefRole, slots: Slots, t: SectionTexts): string {
@@ -138,13 +250,21 @@ export function renderBrief(role: BriefRole, slots: Slots, t: SectionTexts): str
   const keys = ['findings', 'learnings'].filter(k => slots[k]?.trim());
   const held: Slots = { ...slots };
   for (const k of keys) held[k] = `\u0000${nonce}:${k}\u0000`;
-  const rendered = slots.slice ? withSlice(role, renderRole(role, held, t), slots) : renderRole(role, held, t);
+  const deferred = new Map<string, string>();
+  const hold = (key: string, value: string): string => {
+    const token = `\u0000${nonce}:${key}\u0000`;
+    deferred.set(token, value);
+    return token;
+  };
+  const rendered = slots.slice ? withSlice(role, renderRole(role, held, t, hold), slots) : renderRole(role, held, t, hold);
   const keep = slots.keep ? ` Read the files kept despite a match as well: \`git diff ${slots.diff_base} -- ${slots.keep}\`.` : '';
   const excerpt = slots.excerpt_file ? ` ${need(slots, 'excerpt_files')} kept files are in review only for a changed line that reads a credential or a changed line the gate scan tagged in a data file, so no git diff command above shows them: read every such line, with context, in the file ${slots.excerpt_file} (${need(slots, 'excerpt_bytes')} bytes, sha256 ${need(slots, 'excerpt_sha256')}).` : '';
   const text = slots.disclosure && role !== 'fix-check' && role !== 'outside-voice' ? `${rendered}\n\n${slots.disclosure}${keep}${excerpt}` : rendered;
   const left = role === 'fix-check' || role === 'outside-voice' ? [] : PLACEHOLDERS.filter(p => text.includes(p));
   if (left.length) throw new BriefError(`${role}: unfilled placeholder ${left.join(', ')}`);
-  return keys.reduce((out, k) => out.split(held[k]!).join(slots[k]!.trim()), text);
+  let out = keys.reduce((acc, k) => acc.split(held[k]!).join(slots[k]!.trim()), text);
+  for (const [token, value] of deferred) out = out.split(token).join(value);
+  return out;
 }
 
 /**
@@ -165,7 +285,7 @@ function withSlice(role: BriefRole, text: string, slots: Slots): string {
   return `${out}\n\nThis review is slice ${index} of ${total}. The branch's diff is over the review ceiling, so ${total} readers review it in parts that share no file: every git diff command in this brief reads only this slice's ${need(slots, 'slice_files')} files (${need(slots, 'slice_bytes')} bytes), and the other slices' readers review the rest. Review this slice in full. Read any file in the checkout for context, but report only on changes in this slice.`;
 }
 
-function renderRole(role: BriefRole, slots: Slots, t: SectionTexts): string {
+function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: string, value: string) => string): string {
   const diffBase = role === 'fix-check' ? '' : need(slots, 'diff_base');
   if (diffBase && !SHA.test(diffBase)) throw new BriefError(`slot diff_base must be a literal commit sha, got ${JSON.stringify(diffBase)}`);
   const fixtures = (text: string) => text.split(' <exclude>`').join(slots.policy_exclude ? ` ${slots.policy_exclude}\`` : '`')
@@ -174,35 +294,73 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts): string {
     ...(checklist ? [['{checklist path}', checklist] as [string, string]] : []), ['<diff-base>', diffBase],
     ['{TEST_FW}', slots.test_fw || 'unknown'], ['{STACK}', slots.stack || 'unknown'], ['{learnings or \'none\'}', slots.learnings?.trim() || 'none'],
   ], role).split(' <exclude>`').join(slots.exclude ? ' ' + slots.exclude + '`' : '`');
+  const lightRel = slots.light_reliability === '1';
   switch (role) {
     case 'specialist': {
       const name = need(slots, 'name');
-      const checklist = need(slots, 'checklist');
-      if (name !== 'security') return common(t.specialist, checklist);
-      const body = fill(t.specialist, [[SPECIALIST_DIFF, 'set `DIFF_BASE=<diff-base>` first. ' + fixtures(t.fixtures) + ' Then read the diff that way']], role);
-      return `${t.framing}\n\n${common(body, checklist)}`;
+      if (lightRel && LIGHT_FORBIDDEN_CHECKLISTS.has(name)) throw new BriefError(`specialist: light_reliability is forbidden for ${name}`);
+      const item = readChecklist(need(slots, 'checklist'));
+      const intro = `Read the included ${name} checklist below`;
+      const block = hold('checklists', formatChecklists([{ name, content: item.content }], role));
+      if (name !== 'security') {
+        if (lightRel && !t.specialistLight) throw new BriefError('specialist: missing specialistLight section text for light_reliability brief');
+        const baseText = lightRel ? t.specialistLight! : t.specialist;
+        const body = fill(baseText, [['Read the checklist at {checklist path}', intro]], role);
+        return `${common(body, '')}\n\n${block}`;
+      }
+      const body = fill(t.specialist, [
+        ['Read the checklist at {checklist path}', intro],
+        [SPECIALIST_DIFF, 'set `DIFF_BASE=<diff-base>` first. ' + fixtures(t.fixtures) + ' Then read the diff that way'],
+      ], role);
+      return `${t.framing}\n\n${common(body, '')}\n\n${block}`;
     }
     case 'specialist-batched': {
-      const lists = need(slots, 'checklists').split(',').map(s => s.trim()).filter(Boolean);
-      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read each checklist at ${lists.join(', ')} (tag each finding's "specialist" with the name of the checklist it came from)`]], role);
-      return common(body, '');
+      const items = readChecklists(need(slots, 'checklists'));
+      if (!items.length) throw new BriefError('missing slot checklists');
+      if (lightRel) {
+        const forbidden = items.filter(c => LIGHT_FORBIDDEN_CHECKLISTS.has(c.name)).map(c => c.name);
+        if (forbidden.length) throw new BriefError(`specialist-batched: light_reliability forbids security/red-team checklists (${forbidden.join(', ')})`);
+        if (!t.specialistLight) throw new BriefError('specialist-batched: missing specialistLight section text for light_reliability brief');
+      }
+      const names = items.map(c => c.name).join(', ');
+      const baseText = lightRel ? t.specialistLight! : t.specialist;
+      const body = fill(baseText, [['Read the checklist at {checklist path}', `Read each included checklist below (${names}) (tag each finding's "specialist" with the name of the checklist it came from)`]], role);
+      return `${common(body, '')}\n\n${hold('checklists', formatChecklists(items, role))}`;
     }
     case 'red-team': {
+      if (lightRel) throw new BriefError('red-team: light_reliability is forbidden for red-team briefs');
+      const item = readChecklist(need(slots, 'checklist'));
       const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'], ['by N specialists', `by ${need(slots, 'specialists')} specialists`],
-        ['{red-team checklist path}', need(slots, 'checklist')], ['<diff-base>', diffBase]], role);
-      return fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`);
+        ['Read the checklist at {red-team checklist path}', `Read the included ${item.name} checklist below`], ['<diff-base>', diffBase]], role);
+      return `${fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`)}\n\n${hold('checklists', formatChecklists([item], role))}`;
     }
     case 'adversarial-native': {
-      const native = fixtures(fill(t.native, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role));
-      const lists = (slots.checklists ?? '').split(',').map(s => s.trim()).filter(Boolean);
-      const merged = lists.length ? `${native}\n\nIn the same read, apply each checklist at ${lists.join(', ')} to the diff, and tag each finding's "specialist" with the name of the checklist it came from (adversarial for your own).` : native;
-      if (!slots.classes) return merged;
+      if (lightRel && slots.classes) throw new BriefError('adversarial-native: light_reliability is forbidden when targeted classes are active');
+      if (lightRel && !t.nativeLight) throw new BriefError('adversarial-native: missing nativeLight section text for light_reliability brief');
+      const rawNative = fixtures(fill(lightRel ? t.nativeLight! : t.native, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role));
+      const items = slots.checklists?.trim() ? readChecklists(slots.checklists) : [];
+      if (lightRel) {
+        const forbidden = items.filter(c => LIGHT_FORBIDDEN_CHECKLISTS.has(c.name)).map(c => c.name);
+        if (forbidden.length) throw new BriefError(`adversarial-native: light_reliability forbids security/red-team checklists (${forbidden.join(', ')})`);
+      }
+      const checklistsBlock = items.length ? `\n\n${hold('checklists', formatChecklists(items, role))}` : '';
+      const selfTag = lightRel ? 'reliability' : 'adversarial';
+      const merged = items.length ? `${rawNative}\n\nIn the same read, apply each included checklist below (${items.map(c => c.name).join(', ')}) to the diff, and tag each finding's "specialist" with the name of the checklist it came from (${selfTag} for your own).` : rawNative;
+      if (!slots.classes) return `${merged}${checklistsBlock}`;
       const classes = parseClassList(slots.classes);
       if (!classes?.length) throw new BriefError(`slot classes must list money, gate, auth or secret, got ${JSON.stringify(slots.classes)}`);
-      try { return `${targetedBrief(need(slots, 'brief'), classes)}\n\n${merged}\n\nApply the targeted brief above (${need(slots, 'checklist')}: ${classes.join(', ')}) in the same read; your reply is this diff's targeted pass.`; } catch (e) { throw e instanceof BriefError ? e : new BriefError((e as Error).message); }
+      const targetName = checklistName(need(slots, 'checklist'));
+      try { return `${hold('targeted', targetedBrief(need(slots, 'brief'), classes))}\n\n${merged}\n\nApply the targeted brief above (${targetName}: ${classes.join(', ')}) in the same read; your reply is this diff's targeted pass.${checklistsBlock}`; } catch (e) { throw e instanceof BriefError ? e : new BriefError((e as Error).message); }
     }
     case 'outside-voice': {
-      const outside = slots.read_only ? `${fill(t.outside, READ_ONLY_EDITS, 'read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outside;
+      if (slots.docs_only === '1' && lightRel) throw new BriefError('outside-voice: docs_only and light_reliability are mutually exclusive');
+      if (slots.docs_only === '1' && !t.outsideDocs) throw new BriefError('outside-voice: missing outsideDocs section text for docs_only brief');
+      if (lightRel && !t.outsideLight) throw new BriefError('outside-voice: missing outsideLight section text for light_reliability brief');
+      const outside = slots.docs_only === '1'
+        ? t.outsideDocs!
+        : lightRel
+          ? (slots.read_only ? `${fill(t.outsideLight!, LIGHT_READ_ONLY_EDITS, 'light read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outsideLight!)
+          : (slots.read_only ? `${fill(t.outside, READ_ONLY_EDITS, 'read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outside);
       const filled = fill(outside, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role);
       const body = slots.policy_exclude ? filled.split('git diff "$DIFF_BASE".').join(`git diff "$DIFF_BASE" -- . ${slots.policy_exclude}${slots.keep ? ` and git diff "$DIFF_BASE" -- ${slots.keep}` : ''}.`) : filled;
       const head = [body, '', ...(slots.disclosure ? [slots.disclosure, ''] : []), `## Branch diff (git diff ${diffBase})`];
@@ -210,12 +368,14 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts): string {
       return [...head, FENCE + 'diff', (slots.diff ?? '').trim(), FENCE].join('\n');
     }
     case 'targeted': {
+      if (lightRel) throw new BriefError('targeted: light_reliability is forbidden for targeted briefs');
       const classes = parseClassList(need(slots, 'classes'));
       if (!classes?.length) throw new BriefError(`slot classes must list money, gate, auth or secret, got ${JSON.stringify(slots.classes)}`);
+      const targetName = checklistName(need(slots, 'checklist'));
       let brief: string;
       try { brief = targetedBrief(need(slots, 'brief'), classes); } catch (e) { throw new BriefError((e as Error).message); }
-      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read the targeted brief above (${need(slots, 'checklist')}: ${classes.join(', ')})`]], role);
-      return `${brief}\n\n${common(body, '')}`;
+      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read the targeted brief above (${targetName}: ${classes.join(', ')})`]], role);
+      return `${hold('targeted', brief)}\n\n${common(body, '')}`;
     }
     case 'fix-check':
       return renderFixCheckPrompt({ fixList: need(slots, 'fix_list'), touchedHunks: need(slots, 'hunks'), testResults: need(slots, 'tests'), callers: slots.callers ?? '' });
@@ -253,7 +413,7 @@ export const PROCESS_RULE = 'Other runs share this machine, so never stop or sig
  * The section's render sits between workspaceStep and these, byte for byte what renderBrief returns.
  */
 export function workspaceParagraph(dir: string, readers?: ReadersPolicy, verdict = false): string {
-  return `${fetchParagraph(readers)}\n\nWorkspace: the checkout under review is ${dir}. Your shell and file tools may start in another checkout, and every command runs in a fresh shell: begin each command with \`cd ${quoted(dir)} && \`, and give every file read, search, edit or write an absolute path under ${dir}. ${PROCESS_RULE} The first line of your final reply is the \`REVIEWED_TREE: <tree hash> <path>\` line that \`${treeCommand(dir)}\` outputs (the output, not the command), even where this brief limits your output to findings; a reply without it, or from another checkout, does not count.${verdict ? ' The second line is your `REVIEW_VERDICT: blocking=<n>` line; gstack checks that count against your findings, so do not repeat it.' : ''}`;
+  return `${fetchParagraph(readers)}\n\nWorkspace: the checkout under review is ${dir}. Your shell and file tools may start in another checkout, and every command runs in a fresh shell: begin each command with \`cd ${quoted(dir)} && \`, and give every file read, search, edit or write an absolute path under ${dir}. ${PROCESS_RULE} If any required review input is missing or unreadable, output \`MISSING_REQUIRED_INPUT: <what>\` instead of \`NO FINDINGS\`; incomplete reads do not count. The first line of your final reply is the \`REVIEWED_TREE: <tree hash> <path>\` line that \`${treeCommand(dir)}\` outputs (the output, not the command), even where this brief limits your output to findings; a reply without it, or from another checkout, does not count.${verdict ? ' The second line is your `REVIEW_VERDICT: blocking=<n>` line; gstack checks that count against your findings, so do not repeat it.' : ''}`;
 }
 /** A blocking reader's brief (one of BRIEF_ROLES) takes the verdict ask; an audit reader, which cannot block, does not. */
 export const withWorkspace = (text: string, dir: string, readers?: ReadersPolicy, opts: { verdict?: boolean } = {}) => `${workspaceStep(dir, opts.verdict)}\n\n${text}\n\n${workspaceParagraph(dir, readers, opts.verdict)}`;
@@ -263,44 +423,13 @@ export function checkoutRoot(): string {
   return realDir(r.status === 0 ? r.stdout.trim() : process.cwd());
 }
 
-/**
- * One REVIEWED_TREE line as "<tree> <toplevel>", or null. A list marker, heading mark or `printed:` label (GST-776, also after the echoed `cd … && echo …` command on the same line) may lead it, and a whole-line `**…**` or
- * backtick wrapper, a bold label and backticks around the sha or the whole path are removed; the path's own characters are kept.
- */
-function parseTreeLine(line: string): string | null {
-  const label = /^(?:\*\*[Pp]rinted:\*\*|[Pp]rinted:)\s+/;
-  let t = line.trim().replace(/^(?:[-*>]\s+|\d+[.)]\s+|#+\s+)/, '');
-  const echoed = /\s(?:\*\*[Pp]rinted:\*\*|[Pp]rinted:)\s+(?=\S)/.exec(t);
-  if (echoed && t.startsWith('cd ')) t = t.slice(echoed.index + 1);
-  t = t.replace(label, '');
-  for (const w of ['**', '`']) if (t.length > 2 * w.length && t.startsWith(w) && t.endsWith(w)) t = t.slice(w.length, -w.length).trim();
-  t = t.replace(label, '');
-  const m = /^(?:\*\*REVIEWED_TREE:\*\*|REVIEWED_TREE:)\s+`?([0-9a-f]{40,64})`?\s+(.+)$/.exec(t);
-  if (!m) return null;
-  const p = m[2]!.length > 2 && m[2]!.startsWith('`') && m[2]!.endsWith('`') ? m[2]!.slice(1, -1) : m[2]!;
-  return `${m[1]} ${realDir(p)}`;
-}
-export const isReviewedTreeLine = (line: string) => parseTreeLine(line) !== null;
 const realDir = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-/** The checkout a reply says it reviewed: its first REVIEWED_TREE line (a later one may be quoted inside a finding); null with none. */
-const reportedTree = (output: string): string | null => output.replace(/\r\n/g, '\n').split('\n').map(parseTreeLine).find(t => t !== null) ?? null;
 /** The fingerprint a reply must report, read from the checkout itself when its brief is rendered: "<HEAD^{tree}> <toplevel>". */
 export function checkoutTree(dir: string): string | null {
   const git = (a: string[]) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 30_000 });
   const tree = git(['rev-parse', 'HEAD^{tree}']), top = git(['rev-parse', '--show-toplevel']);
   return tree.status === 0 && top.status === 0 ? `${tree.stdout.trim()} ${realDir(top.stdout.trim())}` : null;
 }
-/** moved: the reply reviewed the named checkout, but at another tree than the one its brief was rendered on. */
-export type TreeCheck = { ok: boolean; moved: boolean; expected: string; reported: string };
-/** Whether a reply's REVIEWED_TREE line is the fingerprint recorded when its brief was rendered (GST-482). */
-export function checkReviewedTree(output: string, expected: string | null): TreeCheck {
-  const reported = reportedTree(output);
-  const ok = expected !== null && reported === expected;
-  const top = (t: string) => t.slice(t.indexOf(' ') + 1);
-  return { ok, moved: !ok && !!reported && expected !== null && top(reported) === top(expected),
-    expected: expected ?? 'none (the checkout was unreadable at render)', reported: reported ?? 'none' };
-}
-
 /** The file a rendered brief is written to under the run's briefs directory. */
 export function briefFile(role: BriefRole, name?: string, slice?: { index: number; total: number }): string {
   return `${role}${name ? `-${name.replace(/[^a-zA-Z0-9._-]/g, '_')}` : ''}${slice ? `-slice${slice.index}of${slice.total}` : ''}.prompt.md`;

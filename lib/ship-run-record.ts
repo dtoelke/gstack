@@ -12,13 +12,24 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isLabSession } from './lab-provenance';
 import type { RecordError } from './approval-record';
 import { spawnSync } from './spawn-sync';
 
 export type RunState = 'open' | 'stopped' | 'finished' | 'abandoned';
+export interface RunStopBlocked {
+  kind: 'pre_dispatch_incompatible' | 'returned_refusal';
+  reader?: string;
+  role?: string;
+  pass?: string;
+  brief_sha?: string;
+  reason: string;
+  review_complete: false;
+  next_action: string;
+}
 export interface RunRecord {
   v: 1; run: string; state: RunState; pr?: number; head: string; started_at: string; beat_at: string;
-  stop?: { head: string; tree: string };
+  stop?: { head: string; tree: string; blocked?: RunStopBlocked; blocked_all?: RunStopBlocked[] };
   claim?: { grant: string; stop_run?: string; stop_head: string; findings: string[]; pr?: number };
   ended_by?: string; reason?: string;
   /** The harness process preflight ran under (GST-3546): once it is provably gone, abandon takes the run at any age and it stops holding gstack upgrades. */
@@ -106,8 +117,8 @@ const gitOut = (cwd: string, args: string[]) => {
 };
 
 /** The record's path in this checkout's git dir, or '' outside a checkout. */
-export function runRecordPath(cwd: string): string {
-  const p = gitOut(cwd, ['rev-parse', '--git-path', 'gstack-ship-run']);
+export function runRecordPath(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+  const p = gitOut(cwd, ['rev-parse', '--git-path', isLabSession(env) ? 'gstack-ship-run.lab' : 'gstack-ship-run']);
   return p ? path.resolve(cwd, p) : '';
 }
 
@@ -118,11 +129,18 @@ function invalid(o: any): string | null {
   if (!SHA.test(String(o.head)) || !Number.isFinite(Date.parse(o.started_at)) || !Number.isFinite(Date.parse(o.beat_at))) return 'head, started_at or beat_at is missing or malformed';
   if (o.pr !== undefined && !(Number.isInteger(o.pr) && o.pr > 0)) return 'pr is not a PR number';
   if (o.stop !== undefined && !(SHA.test(String(o.stop?.head)) && SHA.test(String(o.stop?.tree)))) return 'stop is not {head, tree}';
+  if (o.stop?.blocked !== undefined) {
+    const b = o.stop.blocked;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || !['pre_dispatch_incompatible', 'returned_refusal'].includes(b.kind)
+      || typeof b.reason !== 'string' || !b.reason.trim() || b.review_complete !== false
+      || typeof b.next_action !== 'string' || !b.next_action.trim()) return 'stop.blocked is malformed';
+  }
   if (o.claim !== undefined && !(typeof o.claim?.grant === 'string' && SHA.test(String(o.claim.stop_head)) && Array.isArray(o.claim.findings))) return 'claim is not {grant, stop_head, findings}';
   return null;
 }
 
-export function readRunRecord(cwd: string, file = runRecordPath(cwd)): RunRead {
+export function readRunRecord(cwd: string, file?: string, env: NodeJS.ProcessEnv = process.env): RunRead {
+  file = file ?? runRecordPath(cwd, env);
   if (!file) return { kind: 'none', file };
   let bytes: Buffer;
   try { bytes = fs.readFileSync(file); } catch (e: any) { return e?.code === 'ENOENT' ? { kind: 'none', file } : { kind: 'unreadable', file, why: `cannot read it (${e?.code ?? e?.message})` }; }
@@ -181,9 +199,9 @@ export type RunChange = { ok: true; record: RunRecord | null; from: From } | { o
  * caller's own `check` on what it read, then write a temp file and rename it over the record (finish removes it). A beat touches only
  * beat_at. Nothing is written when any check fails.
  */
-export function changeRunRecord(cwd: string, cmd: RunCommand, run: string, patch: Partial<RunRecord> = {}, o: { waitMs?: number; check?: (read: RunRead) => string | null } = {}): RunChange {
+export function changeRunRecord(cwd: string, cmd: RunCommand, run: string, patch: Partial<RunRecord> = {}, o: { waitMs?: number; check?: (read: RunRead) => string | null; env?: NodeJS.ProcessEnv } = {}): RunChange {
   const held = withGateLock(cwd, (): RunChange => { try {
-    const read = readRunRecord(cwd);
+    const read = readRunRecord(cwd, undefined, o.env ?? process.env);
     if (!read.file) return { ok: false, why: 'not inside a git checkout' };
     const from: From = read.kind === 'record' ? read.record.state : read.kind;
     const owner = recordRun(read);
@@ -212,11 +230,11 @@ export function changeRunRecord(cwd: string, cmd: RunCommand, run: string, patch
  * gstack-review-log --start/--finish beat the run that owns this checkout's open or stopped record. The token cap's budget marker
  * names a budget run id (lib/ship-budget.ts), never the /ship run id, so it cannot pick the run. A beat never fails the review log.
  */
-export function beatFromReview(cwd: string): void {
+export function beatFromReview(cwd: string, env: NodeJS.ProcessEnv = process.env): void {
   try {
-    const read = readRunRecord(cwd);
+    const read = readRunRecord(cwd, undefined, env);
     if (read.kind !== 'record' || !openRun(read)) return;
-    changeRunRecord(cwd, 'beat', read.record.run, {}, { waitMs: 2_000 });
+    changeRunRecord(cwd, 'beat', read.record.run, {}, { waitMs: 2_000, env });
   } catch { /* a beat is advisory */ }
 }
 
@@ -224,13 +242,13 @@ export function beatFromReview(cwd: string): void {
  * Finish's end of the run (amendment F): remove the record only when the PR body names its run (a stub, stop, grant or receipt entry),
  * or when there is no PR body to read (`named` null), so a late finish never removes another run's record. An unreadable record stays.
  */
-export function finishRun(cwd: string, named: readonly string[] | null): { removed: boolean; line?: string } {
-  const read = readRunRecord(cwd);
+export function finishRun(cwd: string, named: readonly string[] | null, env: NodeJS.ProcessEnv = process.env): { removed: boolean; line?: string } {
+  const read = readRunRecord(cwd, undefined, env);
   const owner = recordRun(read);
   if (read.kind === 'unreadable') return { removed: false, line: `RUN_RECORD: kept (${read.file} ${read.why}; gstack-ship-run status prints the abandon command)` };
   if (!owner || (read.kind === 'record' && !openRun(read))) return { removed: false };
   if (named && !named.includes(owner)) return { removed: false, line: `RUN_RECORD: kept (the PR body names no entry of run ${owner}, so this finish is not its run's; gstack-ship-run status)` };
-  const done = changeRunRecord(cwd, 'finish', owner);
+  const done = changeRunRecord(cwd, 'finish', owner, {}, { env });
   return done.ok ? { removed: true } : { removed: false, line: `RUN_RECORD: kept (${done.why})` };
 }
 

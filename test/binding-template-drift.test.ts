@@ -114,7 +114,7 @@ describe('content-binding template drift', () => {
     expect(army.replace(/\s+/g, ' ')).toContain('Complete items 5–6 exactly once with the original REVIEW_START');
     expect(army).toContain('fixes also require `converged:false`');
     const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
-    expect(army.replace(/\s+/g, ' ')).toContain('**Third fixing cycle reached (`CYCLES >= 3`):** STOP and report recurring findings with `converged:false`; do not run a fourth fixing cycle');
+    expect(army.replace(/\s+/g, ' ')).toContain('**Convergence or cap stop reached (`NEXT: stop` / `PR_ROUND_CAP` on churn, ceiling, or `fixed2` `CYCLES >= 2`):** STOP and report recurring or unresolved findings with `converged:false`; do not run another fixing cycle past a stop');
     expectMentions(ship.replace(/\s+/g, ' '), [['never', 'approvals', 'expands']], 'ship.replace(/\s+/g,  )');
     expect(army).toContain('--start design-review-lite');
     expect(army).toContain('--finish DESIGN_START');

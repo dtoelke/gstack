@@ -260,8 +260,14 @@ A parent bounds a /gstack-ship run with `--token-cap <n>` (or `GSTACK_SHIP_TOKEN
 It is an admission cap: /gstack-ship meters usage, reserves every step and dispatch
 batch before it starts, and stops `status=incomplete` with a `RECOVER:` line
 instead of starting work that would cross the cap. Long runs hand Steps 9–11.5
-and 12–22 to fresh-context children. The flow, the BUDGET line and the result
-codes are in [ship-budget.md](ship-budget.md).
+and 12–22 to fresh-context children. Size one total upfront budget covering build,
+review/verification, closeout, and restart rather than fragmented sub-caps. On a cap stop,
+audit existing receipts, prior findings (including triaged notes), CI, and remaining work
+first; under a crew, routine in-scope cap adjustments within crew share belong to the
+Captain (share gaps to the workflow/org orchestrator) through the supported `resume
+--approved-by --words` command—never an owner picker—while explicit owner-set caps, external
+spend, and other owner-only holds remain with the owner. The flow, the BUDGET line and the
+result codes are in [ship-budget.md](ship-budget.md).
 
 ### The outside voice on Capy
 
@@ -481,7 +487,8 @@ checks its prompt.
    gstack-gate parse <dir>/gate.json --reply "rec except d3b" --gate-rev 1 --json
    gstack-gate decisions <dir>/gate.json --reply "rec except d3b" --gate-rev 1 >> <dir>/decisions.jsonl
    ```
-   A stale revision is `GATE_REV_STALE` and a reply with unparsed tokens is
+   A stale revision is `GATE_REV_STALE` and a reply with unparsed tokens, or
+   a truncated `except` with no tokens after it (`rec except`), is
    `GATE_REPLY_UNPARSED`; both exit `1` and write nothing.
 5. **Read findings and tasks without the prose.**
    ```bash
@@ -789,6 +796,20 @@ Each prompt file ends with this contract; `submit` enforces it.
    `"suggested_owner"` marks a security or data-loss finding the plan does not
    own. An empty fence means no findings; a missing fence is refused.
 3. The whole result is written to the printed `result=` path.
+
+### Adaptive Crossfire in `/autoplan`
+
+Inside `/autoplan`, Adaptive Crossfire replaces the fixed binary Outside Voice so review depth matches change risk and user ambition with zero duplicate calls (shared Outside Voice tooling in `bin/gstack-outside-voice` and `scripts/resolvers/outside-voice.ts` remains unchanged for `/review`, `/gstack-ship`, `/plan-*-review`, `/spec`, and `/office-hours`):
+
+- **Size & risk classification** (`gstack-autoplan classify --plan <file> [--base <ref>] [--json]` or `next --classify-only`):
+  - `small_reversible` (<= 3 files, <= 120 LOC, no irreversible risk): **1 seat** (fast and cheap under `--crossfire auto` or `--kind feature`).
+  - `standard`: **2 parallel distinct model families**.
+  - `large_narrow` (mechanical/bulk migrations): **2 parallel distinct model families** with an **anti-scope-creep lock** (correctness, missed call sites, regressions, rollback only).
+  - `high_risk_irreversible` (data loss, privacy/PII, auth/security, billing/money, or external side effects): **3 parallel distinct model families upfront** regardless of small diff size; disables quiet-apply on `revise` and raises `max_rounds >= 2`.
+- **Orthogonal ambition** (`--ambition narrow|standard|ambitious` or plan scope marker `--ambition=...`; negation-aware inference when unset): controls questioning depth separately from change size so `ambitious` probes for a 10x better outcome and simplest path even on a tiny edit, while `narrow` stays crisp with zero expansion.
+- **Override, privacy & roster honesty:** `--crossfire auto|1|2|3|off`, `--no-outside`, `codex_reviews=disabled`, and `GSTACK_OFFLINE=1` are honored strictly. Same-family clones refuse with `MODEL_FAMILY_CONFLICT`. Unavailable or unconfigured seats produce explicit `CROSSFIRE_COVERAGE:` warnings (`degraded`, `roster_capped`, `single_family`, `disabled`), emit `0` `confirmed` rows with fewer than 2 distinct families, and surface a dedicated high-risk coverage acknowledgment item at the approval gate.
+- **Verified-evidence resolution & "What Actually Changed":** Reviewers receive the `ORIGINAL USER GOAL` verbatim and can attach `evidence` (`file_line` or `diff` with an exact in-repo snippet quote) in `gstack-findings` rows. Verified evidence outweighs unverified disagreement (no voting down verified failures), the strongest dissent is preserved, and `gate.json`, `review-record.md`, and owner/captain briefs render a **What Actually Changed** summary with advisory telemetry before final approval.
+- **Direct API runner Gemini support:** `lib/outside-voice-api.ts` supports `google` models via `GEMINI_API_KEY` (or `GOOGLE_API_KEY`, optional `GEMINI_BASE_URL`) authenticated strictly via the `x-goog-api-key` header, filtering `thought: true` parts and counting thinking tokens toward output usage; `GSTACK_OFFLINE=1` blocks all network calls before egress.
 
 ### Outside-voice runners
 

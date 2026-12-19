@@ -78,10 +78,12 @@ expected result/state, not merely a successful load.
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out "$REPORT_DIR/screenshots" '
 const flow = false;
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<target-url>");
+await pg.goto("<target-url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 console.log((await snapshot(pg, { interactive: true })).tree);
 saveArtifact(flow ? "issue-001-step-1.jpg" : "initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: !flow }));
 if (flow) {
@@ -91,7 +93,7 @@ if (flow) {
   saveArtifact("issue-001-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 }
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
@@ -122,10 +124,9 @@ Select the next candidate from the preceding result. For each page, use the read
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out "$REPORT_DIR/screenshots" '
 const pg = await openTab("<page-url>");
-await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
+await pg.setViewportSize({ width: 375, height: 812 });
 await sleep(300);
 saveArtifact("page-mobile.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
-await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 ```
@@ -223,3 +224,11 @@ Use decimal weights (15% = 0.15): `score = Σ (category_score × weight) / Σ te
 Use `[REDACTED]` for credentials. Follow BROWSER SETUP safety/sentinel rules: one AskUserQuestion listing non-LOCAL mutations per run, BEFORE acting. LOOK is not ACT.
 
 **Never refuse to use the browser for a selected browser surface**, even backend-only app changes. Tests/curl cannot replace it. API/CLI/job/worker/webhook targets do not select it.
+
+## Transient UI Readability Dwell Time
+
+During Phase 4 exploration and Phase 8 repair verification, check every transient UI text element (banners, toasts, captions, temporary cards, and timed reveals). Measure its visible duration and word count, and verify at least one condition holds:
+- **Auto-dismiss floor:** stays visible at least `max(4s, wordCount * 400ms + 2s)`, plus full audio duration and a brief breathing beat when voiced.
+- **Manual advance:** stays visible until explicit manual user advance or dismissal, with no premature auto-dismiss timer.
+
+File any transient text that disappears sooner without explicit manual user advance as a reproducible **UX** readability defect (record word count, observed dwell duration, and required minimum; re-measure after repair).

@@ -18,6 +18,8 @@ import { matchesAny, resolveBaseBranch } from './ship-policy';
 import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
+import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
+import { releaseReviewProblem, saveFinishReviewContext } from './review-eligibility';
 import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
 import { uidSidecars } from './ship-sidecar';
 import type { MechanicalConstant } from './ship-policy-mechanical';
@@ -35,10 +37,12 @@ import { finishPlan, recordFinishPlan } from './plan-record';
 import { PREPUSH_CHECK_IDS } from './pregate/index';
 import { checkBranch, loadPlainTitlePolicy, type PlainFinding } from './plain-title';
 import { buildRunCheck } from './pregate/run-check';
+import { parseGitHost, readHostFlag } from './git-host';
 import { gitPath } from './git-path';
 import { receiptReviewAtHead } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
-import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, gh, git, hostedOrigin, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
+import { isWtreeCachePath } from './wtree-cache';
+import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, laneLine, lanes, mappedLanes, openReadyReviewNumber, openReviewBody, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (ship/SKILL.md)
 
@@ -47,20 +51,14 @@ export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (s
       --keep-current (or --version <current>) keeps VERSION; under bump ask a session no person answers needs --answer before a bump is written
   finish --base <base> --reviewed-tree <tree> [--reviewed-base <sha>] --docs-post <post.json> [--lane <label>=<command>]... [--build <command>]...
          [--trailer <text>] [--docs-rechecked] [--no-lanes-approved] [--context-reviewed <record.json>] [--step-timeout <s>]
-         [--docs-requested <path>... --docs-result <the audit's result JSON>]
-      Step 15's release commit, Step 16 stages 1-4 (your builds, the reviewed-tree route, docs freshness,
-      each lane's receipt run once if stale) and the pregate on the stamped tree; --reviewed-base (the merge base
-      saved with the reviewed tree, or a stack parent's head once the parent landed: REVIEWED_BASE:) routes paths only the base moved, or whose own hunks are unchanged next to moved base context, as base=, and a hunk the base merge spliced as context=;
-      A lane the base branch maps in .gstack/pregate.json ship_lanes_from is carried from a verified CI run at this exact
-      tree, else deferred (EVIDENCE: DEFERRED): the pregate then runs its preflight stage here and its tests stage in accept
-  push --branch <branch-name> [--gate-open <n>] [--gate-open-approved] [--early [--base <base>]] [--step-timeout <s>]
-      Step 17 after its guard block: the saved-branch check, the open-gate check, the sealed guard, the pre-push housekeeping
-      guards (gstack-pregate --stage guards; a pass at HEAD's tree is reused), the idempotency check, git push -u;
+         [--host github|gitlab] [--docs-requested <path>... --docs-result <the audit's result JSON>]
+      Release commit, builds, reviewed-tree route, docs freshness, stale lanes and pregate (--reviewed-base routes base/context).
+      finish and post-review push: [--review-run <dir> --review-since <iso> [--legacy-unique-proof]]
+  push --branch <branch-name> [--gate-open <n>] [--gate-open-approved] [--host github|gitlab] [--early [--base <base>]] [--step-timeout <s>]
+      Step 17: branch, gate, sealed and pre-push guards, idempotency check, git push -u;
       --early (the Phase 2 push before review, so CI runs beside it) also runs pregate's secrets scan on the commits first
   accept --base <base> --lane <label>=<command>... [--wait <s>] [--step-timeout <s>]
-      after push: final-tree CI acceptance. Waits up to --wait seconds (default 170) for the CI run of each mapped profile at
-      the pushed HEAD, carries each mapped lane from that run (a clean tree equal to the run's), reuses or runs the rest,
-      checks every lane FRESH and reruns the pregate on the final tree (its tests stage carries the same run)
+      Wait for final-tree CI (default 170 seconds), carry mapped lanes, check freshness and rerun pregate.
 
 --step-timeout <s> (finish, accept, push): the whole gstack-pregate run's budget, 1 to 86400; unset, the base .gstack/pregate.json
   step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out
@@ -175,12 +173,48 @@ export function version(argv: readonly string[], cwd: string): Report {
 }
 
 function commitRelease(cwd: string, release: string[], trailer: string | undefined, r: Report): boolean {
-  const dirty = git(cwd, ['status', '--porcelain', '-z']).stdout.split('\0').filter(Boolean).map(l => l.slice(3));
-  const feature = dirty.filter(p => !release.includes(p));
-  if (feature.length) { r.stop(`uncommitted changes outside release metadata: ${short(feature, 8)}; commit them in bisectable chunks with their tests and docs (Step 15), then rerun`); return false; }
-  const meta = dirty.filter(p => release.includes(p));
+  const st = git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  if (st.status !== 0) {
+    r.stop(`git status failed while checking release metadata: ${firstLine(st.stderr || st.stdout) || `exit ${st.status}`}`);
+    return false;
+  }
+  const raw = st.stdout.split('\0');
+  const dirty: Array<{ xy: string; path: string; stageable: boolean }> = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry) continue;
+    const xy = entry.slice(0, 2);
+    const p = entry.slice(3);
+    const from = xy.includes('R') || xy.includes('C') ? raw[++i] : undefined;
+    if (xy === '!!') continue;
+    dirty.push({ xy, path: p, stageable: xy[1] !== ' ' });
+    if (xy.includes('R') && from) dirty.push({ xy: 'D ', path: from, stageable: xy[1] === 'R' });
+  }
+  const outside = dirty.filter(e => !release.includes(e.path));
+  const cache = outside.filter(e => e.xy === '??' && isWtreeCachePath(e.path)).map(e => e.path);
+  const feature = outside.filter(e => !(e.xy === '??' && isWtreeCachePath(e.path))).map(e => e.path);
+  if (feature.length && cache.length) {
+    r.stop(`uncommitted changes outside release metadata: ${short(feature, 8)}; commit them in bisectable chunks with their tests and docs (Step 15), and delete or add untracked cache artifacts (${short(cache, 4)}) to .git/info/exclude, then rerun`);
+    return false;
+  }
+  if (feature.length) {
+    r.stop(`uncommitted changes outside release metadata: ${short(feature, 8)}; commit them in bisectable chunks with their tests and docs (Step 15), then rerun`);
+    return false;
+  }
+  if (cache.length) {
+    r.stop(`uncommitted cache artifacts outside release metadata: ${short(cache, 8)}; delete them or add them to .git/info/exclude, then rerun (untracked cache paths are excluded from the gstack-wtree review fingerprint, so no new /gstack-ship review is needed)`);
+    return false;
+  }
+  const meta = [...new Set(dirty.filter(e => release.includes(e.path)).map(e => e.path))];
   if (!meta.length) { r.add('COMMIT: nothing left to commit'); return true; }
-  git(cwd, ['add', '--', ...meta]);
+  const toStage = [...new Set(dirty.filter(e => e.stageable && release.includes(e.path)).map(e => e.path))];
+  if (toStage.length) {
+    const add = git(cwd, ['add', '--', ...toStage]);
+    if (add.status !== 0) {
+      r.stop(`git add of release metadata failed: ${firstLine(add.stderr || add.stdout) || `exit ${add.status}`}`);
+      return false;
+    }
+  }
   const v = meta.includes('VERSION') && fs.existsSync(path.join(cwd, 'VERSION')) ? fs.readFileSync(path.join(cwd, 'VERSION'), 'utf8').trim() : null;
   const msg = `${v ? `chore: bump version and changelog (v${v})` : 'chore: changelog and TODOS'}${trailer ? `\n\n${trailer}` : ''}`;
   const c = git(cwd, ['commit', '-q', '-m', msg]);
@@ -253,7 +287,7 @@ function patchBase(cwd: string, baseRef: string, commit: string, parent: string 
 /** The owner's rulings and gate dispositions finish prints with stage 2's route (GST-1537, GST-2491). */
 function printRulings(cwd: string, r: Report, notes: readonly RuledNote[]): void {
   const reviewRows: Record<string, any>[] = bin(cwd, 'gstack-review-read', [], 60_000).stdout.split('\n---CONFIG---')[0].split('\n')
-    .flatMap(l => { try { const v = JSON.parse(l); return v?.skill === 'review' || v?.skill === 'review-fix-check' ? [v] : []; } catch { return []; } });
+    .flatMap(l => { try { const v = JSON.parse(l); return (v?.skill === 'review' || v?.skill === 'review-fix-check') && isAuthoritativeForChannel(v) ? [v] : []; } catch { return []; } });
   for (const n of notes) if (!n.finding.startsWith('edit:')) r.add(`RULED_NOTE: ${ruledNoteText(n)}`);
   for (const d of readGateDispositions(cwd)) r.add(`GATE_DISPOSITION: ${gateDispositionText(d)}${reviewRows.some(v => dispositionedOn(cwd, v, [d]).length) ? '' : ' (no open gate finding at this fingerprint on a review row whose range holds this head; not applied)'}`);
 }
@@ -422,7 +456,7 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
   const nowDiff = nowBase ? git(cwd, ['diff', '-z', '--name-only', '--no-renames', nowBase]) : null;
   if (!atAudit || (nowDiff && nowDiff.status !== 0)) { r.stop(`git could not list the paths the branch touched against ${baseRef}; documentation freshness is unknown (stage 3)`); return false; }
   const branchAtAudit = new Set([...atAudit, ...record.staged, ...record.unstaged, ...record.untracked]);
-  const branchNow = new Set([...(nowDiff ? nul(nowDiff.stdout) : []), ...nul(git(cwd, ['ls-files', '-z', '--others', '--exclude-standard']).stdout)]);
+  const branchNow = new Set([...(nowDiff ? nul(nowDiff.stdout) : []), ...nul(git(cwd, ['ls-files', '-z', '--others', '--exclude-standard']).stdout).filter(p => !isWtreeCachePath(p))]);
   const changelog = shipPolicy(cwd, base)?.changelog;
   const versionFile = versionAtRef(cwd, 'HEAD');
   const restamped = stale.filter(p => {
@@ -474,18 +508,21 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
  */
 export async function finish(argv: readonly string[], cwd: string): Promise<Report> {
   const { flag } = flagReader(argv);
+  const issue = releaseReviewProblem(cwd, argv, true);
+  if (issue) return new Report().stop(issue);
   const plan = finishPlan(cwd, flag('--base')!, flag('--plan'));
   if (plan.failure) return new Report().add(plan.line!).stop(`${plan.failure.message} (${plan.failure.code}); fix: ${plan.failure.fix}`);
   const r = await finishStages(argv, cwd);
   if (plan.line) r.lines.unshift(plan.line);
   if (r.exit !== 0) return r;
   recordFinishPlan(cwd, flag('--plan') ? plan.record : undefined);
+  saveFinishReviewContext(cwd, argv);
   if (readRunRecord(cwd).kind === 'none') return r;
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
-  const listed = hostedOrigin(cwd) && branch ? gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'body', '--jq', '.[0].body // empty']) : undefined;
-  const body = listed?.status === 0 ? listed.stdout.trim() : '';
-  const ended = listed && listed.status !== 0 ? { line: `RUN_RECORD: kept (gh pr list failed: ${firstLine(listed.stderr)}; finish removes a run record only when the PR body names its run)` }
-    : finishRun(cwd, body ? [...receiptRuns(body), extractReceipt(body).receipt].flatMap(e => typeof e?.run === 'string' ? [runId(e.run)] : []) : null);
+  const explicitHost = parseGitHost(readHostFlag(argv).value);
+  const listed = openReviewBody(cwd, branch, explicitHost);
+  const ended = !listed.ok ? { line: `RUN_RECORD: kept (${listed.error}; finish removes a run record only when the PR/MR body names its run)` }
+    : finishRun(cwd, listed.body ? [...receiptRuns(listed.body), extractReceipt(listed.body).receipt].flatMap(e => typeof e?.run === 'string' ? [runId(e.run)] : []) : null);
   if (ended.line) r.add(ended.line);
   return r;
 }
@@ -688,9 +725,12 @@ export async function push(argv: readonly string[], cwd: string): Promise<Report
 async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promise<string> {
   const { flag, has } = flagReader(argv);
   const refuse = (what: string, code: PushFailure = 'PUSH_REFUSED') => { r.stop(what); return pushFailedLine(code); };
+  if (isLabSession(process.env)) return refuse('LAB_PR_MUTATION_REFUSED: refusing git push from an experimental lab session; roll back to stable gstack before pushing to origin');
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
   if (branch !== flag('--branch')) return refuse(`HEAD is on ${branch}, not the branch Step 1 saved (${flag('--branch')}): check out the saved branch, then rerun push`);
+  const issue = !has('--early') && releaseReviewProblem(cwd, argv);
+  if (issue) return refuse(issue);
   const guard = bin(cwd, 'gstack-config', ['get', 'redact_prepush_hook'], 30_000).stdout.trim() || 'false';
   const prompted = fs.existsSync(path.join(resolveStateRoot(process.env), '.redact-prepush-prompted'));
   const deferred = guard !== 'true' && !prompted && process.env.GSTACK_SESSION_KIND === 'unattended';
@@ -698,10 +738,13 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (guard !== 'true' && !prompted && !deferred) return refuse('Step 17\'s one-time pre-push guard offer is unanswered: run the guard block and ask it, then rerun push');
   const gateOpen = Number(flag('--gate-open') ?? '0');
   if (gateOpen > 0) {
-    if (!hostedOrigin(cwd)) return refuse('open-PR lookup unavailable: origin is a local path, not a hosted remote gh can map; it must succeed before pushing open gate findings');
-    const pr = gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,isDraft', '--jq', '[.[] | select(.isDraft | not) | .number] | first // empty']);
-    if (pr.status !== 0) return refuse(`open-PR lookup failed (${firstLine(pr.stderr)}): it must succeed before pushing open gate findings`);
-    if (pr.stdout.trim() && !has('--gate-open-approved')) return refuse(`${gateOpen} open gate finding(s) and ready PR #${pr.stdout.trim()}: spawned/headless sessions stop here; otherwise ask (resolve now, or publish with the banner and rerun with --gate-open-approved)`);
+    const explicitHost = parseGitHost(readHostFlag(argv).value);
+    const open = openReadyReviewNumber(cwd, branch, explicitHost);
+    if (!open.ok) return refuse(open.error);
+    if (open.number && !has('--gate-open-approved')) {
+      const label = open.kind === 'MR' ? `MR !${open.number}` : `PR #${open.number}`;
+      return refuse(`${gateOpen} open gate finding(s) and ready ${label}: spawned/headless sessions stop here; otherwise ask (resolve now, or publish with the banner and rerun with --gate-open-approved)`);
+    }
   }
   const sealed = bin(cwd, 'gstack-pregate', ['sealed'], 120_000);
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
@@ -751,6 +794,9 @@ export async function release(argv: readonly string[], cwd: string): Promise<{ t
   if (typeof lanes(rest) === 'string') return usage(lanes(rest) as string);
   const answer = flag('--answer');
   if (has('--answer') && (!answer?.trim() || answer.startsWith('--') || /[\r\n]/.test(answer) || answer.length > 200)) return usage('--answer needs the owner\'s words: one non-empty line of at most 200 characters');
+  const hostFlag = readHostFlag(rest);
+  if (hostFlag.present && cmd !== 'finish' && cmd !== 'push') return usage('--host applies to finish and push');
+  if (hostFlag.present && !parseGitHost(hostFlag.value)) return usage('--host must be github or gitlab');
   if (has('--step-timeout') && cmd === 'version') return usage('--step-timeout applies to finish, accept and push');
   if (has('--step-timeout') && !stepTimeoutValid(flag('--step-timeout'))) return usage(STEP_TIMEOUT_USAGE);
   if (cmd === 'finish' && (!flag('--reviewed-tree') || !flag('--docs-post'))) return usage('finish needs --reviewed-tree <the tree saved before Step 12> and --docs-post <Step 14.5\'s post-audit snapshot>');

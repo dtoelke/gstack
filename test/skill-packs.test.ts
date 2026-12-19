@@ -19,8 +19,10 @@ import {
 } from '../lib/skill-packs';
 import {
   FULL_PREAMBLE_REFERENCE_PATH,
+  HOT_PATH_GEMINI_OVERLAY_MAX_BYTES,
   HOT_PATH_PREAMBLE_MAX_BYTES,
   generateHotPathPreambleStub,
+  shouldAppendHotPathOverlay,
 } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { PRELUDE_BYTE_BUDGET } from '../scripts/resolvers/runtime-root';
@@ -191,7 +193,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
       { base: ROOT, cap: HOT_PATH_PREAMBLE_MAX_BYTES },
       ...ALL_HOST_CONFIGS.filter(h => h.name !== 'claude').map(h => ({
         base: path.join(ROOT, h.hostSubdir, 'skills'),
-        cap: HOT_PATH_PREAMBLE_MAX_BYTES + (h.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0),
+        cap: HOT_PATH_PREAMBLE_MAX_BYTES + (h.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0) + (h.name === 'gemini' ? HOT_PATH_GEMINI_OVERLAY_MAX_BYTES : 0),
       })),
     ];
     let checked = 0;
@@ -387,5 +389,104 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
       explicitModel: true,
     });
     expect(fableClaude).toContain('Model-Specific Behavioral Patch (fable-5)');
+
+    // Default --host gemini (explicitModel=false) inherently runs Gemini models and emits
+    // the Gemini overlay on the hot path within the combined base + Gemini overlay cap.
+    const defaultGeminiCtx: TemplateContext = {
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'gemini',
+      paths: HOST_PATHS.gemini,
+      preambleTier: 3,
+      model: 'gemini',
+      explicitModel: false,
+    };
+    expect(shouldAppendHotPathOverlay(defaultGeminiCtx)).toBe(true);
+    const defaultGemini = generateSharedPreambleFile(defaultGeminiCtx);
+    expect(defaultGemini).toContain('Model-Specific Behavioral Patch (gemini)');
+    expect(defaultGemini).toContain('never overrides `/review` verification depth');
+    expect(Buffer.byteLength(defaultGemini, 'utf-8')).toBeLessThanOrEqual(
+      HOT_PATH_PREAMBLE_MAX_BYTES + HOT_PATH_GEMINI_OVERLAY_MAX_BYTES,
+    );
+  });
+});
+
+describe('skill permission manifest', () => {
+  const KNOWN_TOOLS = new Set([
+    'Agent',
+    'AskUserQuestion',
+    'Bash',
+    'Edit',
+    'Glob',
+    'Grep',
+    'Read',
+    'WebSearch',
+    'Write',
+  ]);
+  const SCOPED_BASH_RE = /^Bash\([A-Za-z0-9_~.\/-]+(?::\*)?\)$/;
+  const LOAD_INJECT_GRANT = 'Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)';
+  const SENSITIVE_MUTATING_SKILLS = ['ship', 'land-and-deploy', 'modernize', 'careful', 'freeze', 'guard', 'unfreeze'];
+  const READ_ONLY_SKILLS = ['merge-queue', 'landing-report', 'deslop-shared-libs', 'port', 'scrape'];
+
+  function parseFrontmatter(filePath: string): { allowedTools: string[] | null; sensitive: string | null } {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+    const end = raw.indexOf('\n---', 4);
+    const fm = end > 0 ? raw.slice(0, end) : '';
+    const toolsMatch = /^allowed-tools:\s*\n((?:[ \t]+-[ \t]+.+\n?)+)/m.exec(fm);
+    const allowedTools = toolsMatch
+      ? toolsMatch[1]!.split('\n').map(l => l.replace(/^[ \t]+-[ \t]+/, '').trim()).filter(Boolean)
+      : null;
+    const sensMatch = /^sensitive:\s*(.+)$/m.exec(fm);
+    return { allowedTools, sensitive: sensMatch ? sensMatch[1]!.trim() : null };
+  }
+
+  test('every skill template and rendered SKILL.md declares valid least-privilege allowed-tools and strict sensitive flags', () => {
+    const skillDirs = fs.readdirSync(ROOT, { withFileTypes: true })
+      .filter(d => d.isDirectory() && fs.existsSync(path.join(ROOT, d.name, 'SKILL.md.tmpl')))
+      .map(d => d.name)
+      .sort();
+    expect(skillDirs.length).toBeGreaterThanOrEqual(60);
+
+    for (const listed of [...SENSITIVE_MUTATING_SKILLS, ...READ_ONLY_SKILLS]) {
+      expect(skillDirs, `manifest list entry ${listed} must match an existing skill dir`).toContain(listed);
+    }
+
+    const targets = ['.', ...skillDirs];
+    for (const dir of targets) {
+      const tmplPath = path.join(ROOT, dir, 'SKILL.md.tmpl');
+      const renderedPath = path.join(ROOT, dir, 'SKILL.md');
+      const tmpl = parseFrontmatter(tmplPath);
+      expect(tmpl.allowedTools, `${dir}/SKILL.md.tmpl must declare allowed-tools`).not.toBeNull();
+      expect(tmpl.allowedTools!.length, `${dir}/SKILL.md.tmpl allowed-tools must be non-empty`).toBeGreaterThan(0);
+      expect(new Set(tmpl.allowedTools!).size, `${dir}/SKILL.md.tmpl must not duplicate allowed-tools`).toBe(tmpl.allowedTools!.length);
+
+      for (const tool of tmpl.allowedTools!) {
+        const ok = KNOWN_TOOLS.has(tool) || SCOPED_BASH_RE.test(tool);
+        expect(ok, `${dir}/SKILL.md.tmpl has unrecognized or wildcard allowed-tools entry: ${tool}`).toBe(true);
+      }
+
+      if (tmpl.sensitive !== null) {
+        expect(['true', 'false'].includes(tmpl.sensitive), `${dir}/SKILL.md.tmpl sensitive must be true or false, got ${tmpl.sensitive}`).toBe(true);
+      }
+
+      if (SENSITIVE_MUTATING_SKILLS.includes(dir)) {
+        expect(tmpl.sensitive, `${dir} must declare sensitive: true`).toBe('true');
+      }
+
+      if (READ_ONLY_SKILLS.includes(dir)) {
+        expect(tmpl.allowedTools!.includes('Write'), `read-only skill ${dir} must not grant Write`).toBe(false);
+        expect(tmpl.allowedTools!.includes('Edit'), `read-only skill ${dir} must not grant Edit`).toBe(false);
+      }
+
+      if (dir === 'claude-code') {
+        expect(fs.existsSync(renderedPath), 'claude-code is skipped on Claude host (hosts/claude.ts skipSkills)').toBe(false);
+        continue;
+      }
+      expect(fs.existsSync(renderedPath), `${dir}/SKILL.md must exist`).toBe(true);
+      const rendered = parseFrontmatter(renderedPath);
+      expect(rendered.allowedTools, `${dir}/SKILL.md must declare allowed-tools`).not.toBeNull();
+      const extraTools = rendered.allowedTools!.filter(t => !tmpl.allowedTools!.includes(t));
+      expect(extraTools.every(t => t === LOAD_INJECT_GRANT), `${dir}/SKILL.md added unexpected allowed-tools: ${extraTools.join(', ')}`).toBe(true);
+    }
   });
 });

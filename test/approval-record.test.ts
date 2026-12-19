@@ -758,6 +758,133 @@ describe('APPROVAL_RECORD_INVALID names the failed check and no other command (#
   });
 });
 
+// Value: protects=gstack-approvals rule accepts GitHub comment ids in --owner-ref and GitHub comment URLs in --reason while still refusing real E.164 phone numbers;
+//   fails_when=pii.phone.e164 blocks a GitHub comment URL or <CODE>:issuecomment-<id> owner-ref, or lets a real phone number slip past (#5233);
+//   why_new=existing rule tests only used ISO timestamps for --owner-ref; seam=gstack-approvals rule
+describe('rule accepts GitHub comment references without relaxing phone detection (#5233)', () => {
+  const committed = () => {
+    const cwd = repo();
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd, timeout: 30_000 });
+    return { cwd, env: { GSTACK_STATE_ROOT: tmp('appr-state-') } };
+  };
+
+  test('records rule with GitHub comment owner-ref and URL reason, and still blocks phone numbers', () => {
+    const o = committed();
+    const ok = bin([
+      'rule', '--finding', 'src/a.ts:1:docs', '--head', 'HEAD',
+      '--reason', 'Approved in https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890',
+      '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(ok.status, ok.err).toBe(0);
+
+    const okUnderscoreRepo = bin([
+      'rule', '--finding', 'src/a.ts:1b:docs', '--head', 'HEAD',
+      '--reason', 'Approved in https://github.com/Automattic/_s/issues/1#issuecomment-1234567890',
+      '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(okUnderscoreRepo.status, okUnderscoreRepo.err).toBe(0);
+
+    const okMarkdownAndLongQuery = bin([
+      'rule', '--finding', 'src/a.ts:1c:docs', '--head', 'HEAD',
+      '--reason', 'See **https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890** for approval',
+      '--words', `Approved via https://github.com/OWNER/REPO/issues/1?notification_referrer_id=${'x'.repeat(205)}#issuecomment-1234567890`,
+      '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(okMarkdownAndLongQuery.status, okMarkdownAndLongQuery.err).toBe(0);
+
+    const badRef = bin([
+      'rule', '--finding', 'src/a.ts:2:docs', '--head', 'HEAD',
+      '--reason', 'Approved', '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-+14155552671',
+    ], o);
+    expect([badRef.status, badRef.err]).toEqual([3, expect.stringContaining('field source: pii.phone.e164')]);
+
+    const badReason = bin([
+      'rule', '--finding', 'src/a.ts:3:docs', '--head', 'HEAD',
+      '--reason', 'See https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890 or call +14155552671',
+      '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect([badReason.status, badReason.err]).toEqual([3, expect.stringContaining('field ask: pii.phone.e164')]);
+  });
+});
+
+// Value: protects=gstack-approvals add accepts relayed channel provenance tokens (<channel>:<chat_id>:<msg_id>)
+//   in --source including positive and negative Telegram supergroup IDs without relaxing phone or card detection (#5523);
+//   fails_when=pii.phone.e164 or pii.cc refuses a valid relayed --source token, or lets a phone number or credit card slip past;
+//   seam=lib/approval-record.ts buildRow and bin/gstack-approvals add
+describe('relayed channel provenance tokens in --source (#5523)', () => {
+  test('accepts positive and negative numeric chat IDs in --source and refuses phone numbers, cards, and non-source fields', () => {
+    const cwd = repo();
+    const state = tmp('appr-state-');
+
+    const accepted = [
+      'telegram:1234567890:42',
+      'telegram:-1234567890:42',
+      'telegram:-1001234567890:42',
+      'telegram:-1001234567896:42', // 13-digit supergroup ID whose digits pass Luhn
+      'telegram:-1001234567890:9876543210',
+      'slack:1234567890:42',
+    ];
+    for (const [i, source] of accepted.entries()) {
+      const r = bin([
+        'add', '--outcome', 'standing', '--by', 'owner', '--source', source,
+        '--ask', `Approve relayed ${i}`, '--words', 'do it', '--scope', 'one merge',
+      ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+      expect([source, r.status, r.err]).toEqual([source, 0, '']);
+      const file = /^APPROVAL_RECORDED: a-[0-9a-f]{12} (.*\.jsonl)$/m.exec(r.out)![1]!;
+      expect(fs.readFileSync(file, 'utf8')).toContain(`"source":"${source}"`);
+    }
+
+    const refusedPhones = [
+      'call +14155552671 now',
+      'telegram:+14155552671:42',
+      'telegram:415-555-2671:42',
+      'telegram:1234567890:42 +14155552671',
+      'phone:14155552671:42',
+      'sms:14155552671:42',
+      'whatsapp:14155552671:42',
+      'imessage:14155552671:42',
+      'signal:14155552671:42',
+      'cellphone:14155552671:42',
+      'phone2:14155552671:42',
+      'whatsapp1:14155552671:42',
+      'contact:14155552671:42',
+      'a-14155552671:1:2',
+    ];
+    for (const source of refusedPhones) {
+      const r = bin([
+        'add', '--outcome', 'standing', '--by', 'owner', '--source', source,
+        '--ask', 'Approve', '--words', 'do it', '--scope', 'one merge',
+      ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+      expect([source, r.status, r.err]).toEqual([source, 3, expect.stringContaining('field source: pii.phone.e164')]);
+    }
+
+    for (const source of [
+      'card:4111111111111111:123',
+      'card:-4111111111111111:123',
+      'card:-1001234567896:123',
+      'card:-100123456789014:123',
+      'telegram:-1001234567890:4111111111111111',
+    ]) {
+      const refusedCard = bin([
+        'add', '--outcome', 'standing', '--by', 'owner', '--source', source,
+        '--ask', 'Approve', '--words', 'do it', '--scope', 'one merge',
+      ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+      expect([source, refusedCard.status, refusedCard.err]).toEqual([source, 3, expect.stringContaining('field source: pii.cc')]);
+    }
+
+    const refusedInWords = bin([
+      'add', '--outcome', 'standing', '--by', 'owner', '--source', 'manual',
+      '--ask', 'Approve', '--words', 'telegram:1234567890:42', '--scope', 'one merge',
+    ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+    expect([refusedInWords.status, refusedInWords.err]).toEqual([3, expect.stringContaining('field words: pii.phone.e164')]);
+  });
+});
+
 // Value: protects=GST-3562 part 4 removed the round-grant and fix-check clearing modules with every caller; fails_when=either
 //   comes back as a second path that grants rounds or clears fix-checks; seam=the repository tree
 describe('the grant and fix-check modules stay removed (GST-3562 part 4)', () => {

@@ -41,10 +41,12 @@ _CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe
 _CODEX_CFG=$(~/.claude/skills/gstack/bin/gstack-config get --stored codex_reviews 2>/dev/null)
 _gstack_helper_error=""
 [ -x "$_CODEX_PROBE" ] || _gstack_helper_error="gstack: cannot load gstack-codex-probe; re-run ./setup. https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#sourced-helper-location"
-if [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
+if { case "$(printf '%s' "${GSTACK_NO_VOICE:-}" | tr '\r\n\t\v\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in 1|true) true ;; *) false ;; esac || [ "$(printf '%s' "${CODEX_MODE:-}" | tr '\r\n\t\v\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" = "disabled" ]; } || [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
   _CODEX_MODE="disabled"
 elif { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
   _CODEX_MODE="under_codex"
+elif case "$(printf '%s' "${GSTACK_OFFLINE:-}" | tr '\r\n\t\v\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in ""|0|false|off|no) false ;; *) true ;; esac; then
+  _CODEX_MODE="offline"
 elif ! command -v codex >/dev/null 2>&1; then
   _CODEX_MODE="not_installed"; "$_CODEX_PROBE" log-event codex_cli_missing 2>/dev/null || true
 elif [ -n "$_gstack_helper_error" ]; then
@@ -81,6 +83,7 @@ echo "CODEX_MODE: $_CODEX_MODE"
 
 Branch on the echoed `CODEX_MODE`:
 - **`disabled`** (or a send's `consent_missing` line) — `codex_reviews` is off or unreadable. Skip the Codex passes only; the Claude edge-case audit below STILL runs (inline in the main thread by default, or as a subagent on --army/--deep opt-in). Print: "Codex passes skipped (codex_reviews disabled) — running Claude edge-case audit only."
+- **`offline`** — `GSTACK_OFFLINE` is set; skip Codex passes without probing auth or logging `codex_auth_failed`. Print: "Codex passes skipped (GSTACK_OFFLINE); outside coverage unavailable." Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`helper_unavailable`** — the probe is missing or not executable; relay the line above (cause and fix). Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`not_installed`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: `npm install -g @openai/codex`." Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`under_codex`** — stale artifact selected its own harness. Print: "Codex outside review unavailable: harness mismatch; no outside process started. Missing coverage. Repair: setup --host codex." Skip the outside invocation and follow the workflow's native-review instructions below. Conflicting inherited harness markers are not grounds to guess another provider.
@@ -101,7 +104,7 @@ The Claude edge-case audit always runs: inline in the main thread (0 subagents) 
 
 ### Claude edge-case audit (inline by default; subagent on --army)
 
-**Inline single-pass mode (lean default — `edgeCaseAuditMode: "inline"`, 0 subagents):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present findings under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS`), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.
+**Inline single-pass mode (lean default — `edgeCaseAuditMode: "inline"`, 0 subagents):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present ONLY net-new findings not already reported under `Pre-Landing Review:` under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS` when Step 4 already covered every issue — never re-list Step 4 findings), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.
 
 **Subagent mode (explicit `--army` / `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" opt-in):**
 
@@ -122,7 +125,7 @@ Read the diff for this branch. First list changed files: `DIFF_BASE=$(git merge-
 
 Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production. Look for: edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust-boundary invariant violations. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it would fail a test, break production, or lose data or secrets; end each finding with `Severity: Critical|High|Medium|Low` and `Blocks: yes|no`. After listing findings, end your output with ONE line in the canonical format `Recommendation: <action> because <one-line reason naming the highest-impact finding>` — examples: `Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s` or `Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can't trigger in production`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like 'because it's safer' do not qualify."
 
-Present findings under an `EDGE-CASE AUDIT (Claude subagent):` header. **FIXABLE or `Blocks: yes` findings** are CRITICAL and are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8. **Other INVESTIGATE findings** are informational; `Blocks: no` never lowers a FIXABLE one.
+Present findings under an `EDGE-CASE AUDIT (Claude subagent):` header. **`Blocks: yes` findings and FIXABLE findings that meet Step 4's CRITICAL bar** (verified behavioral defect, silent safety/validation skip, or broken contract) are CRITICAL; `Blocks: no` never lowers a qualifying FIXABLE defect. **Other FIXABLE findings** (such as docs/comment polish or minor non-defect fixes) and **other INVESTIGATE findings** stay INFORMATIONAL. Queue all findings for the parent's Fix-First handling at Step 5; do not edit during Step 4.8.
 
 If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.
 
@@ -228,7 +231,7 @@ A stopped task without a completed response still has incomplete coverage.
 Use the template once per attempt. If it started, `--finish PASS_START` consumes
 its original token. If it never started because it was unavailable, disabled or
 size-gated, omit `--finish PASS_START` and set completed/converged false.
-Do not create or borrow a token just to save a result.
+Do not create or borrow a token just to save a result. In inline mode, if your `"source":"in-host"` `--finish` row already recorded the non-ready `outside_status` and no outside CLI started, do NOT append a second unstarted `status: "unavailable"` row.
 ```bash
 ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"claude","outside_provider":"codex","outside_status":"OUTSIDE_STATUS","phase":"PHASE","tier":"always","gate":"GATE","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START
 ```
@@ -252,7 +255,7 @@ Record `"skill":"edge-case-audit"`; add `"host":"claude","outside_provider":"cod
 
 ### Cross-model synthesis
 
-After all passes complete, synthesize findings across all sources:
+In single-source inline mode (no outside pass completed), skip `EDGE-CASE AUDIT SYNTHESIS` completely — do not re-list findings a third time. When multiple sources completed, synthesize by short `path:line` anchor only (do not re-copy full descriptions):
 
 ```
 EDGE-CASE AUDIT SYNTHESIS (always-on, N lines):

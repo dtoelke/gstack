@@ -205,8 +205,8 @@ at EOF if absent; create that terminal report only at Plan File Review Report.
 Search for relevant learnings from previous sessions:
 
 ```bash
-_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || echo "unset")
-echo "CROSS_PROJECT: $_CROSS_PROJ"
+_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || :)
+echo "CROSS_PROJECT: ${_CROSS_PROJ:-unset}"
 if [ "$_CROSS_PROJ" = "true" ]; then
   { _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --limit 10 --cross-project 2>&1 >&3 3>&-); _LR=$?; } 3>&1
 else
@@ -389,6 +389,13 @@ Put details in descriptions.
 For one fixed approved contract, coverage choices vary implementation or proof
 depth. Apply the preamble's Completeness scores or kind-note accordingly.
 Test-review scores rate existing/proposed tests, not answer status.
+
+**Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*
+- **Reversible speed:** Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it instead of adding speculative ceremony.
+- **Irreversible protection:** Prevent catastrophic data loss, privacy, or security harm before shipping — a fast patch cannot unpublish a document or recover erased history.
+- **Epistemic discipline:** Unknown reversibility is not evidence (unproven != reversible); verify rollback, backups, and external side effects before treating harm as reversible.
+- **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.
+- **In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility without inventing new gates or dropping required coverage.
 
 **Audit the commitments.** Build a separate **comparison grid** for the whole
 brief. Give every selectable
@@ -751,6 +758,17 @@ For shared-code changes, audit existing/missing shared-contract tests (behavior,
 errors, side effects, boundaries) and each migrated caller's integration/differences.
 Rejected extractions still need coverage for real duplicated-code defects.
 
+**Stateful systems (advisory — no new gate):** When the plan changes stateful
+code (locks, leases, queues, retries, caches, workflows, or persisted state),
+require the plan to define externally observable invariants and a small
+independent code-level reference model before patching, plan deterministic
+virtual-time interleavings covering (a) conflict + expiry, (b) cancellation +
+retries, (c) starvation under continuous traffic, and (d) restart recovery as
+applicable, minimize failing traces into permanent regression tests that fail on
+broken behavior and pass on the fix, and switch from spot fixes to comparing
+against the reference model on the first repeat failure class (the same
+invariant failing again after a fix).
+
 Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal. Identify the tests each planned codepath needs. Add required proof for an exact approved behavior without asking again; take new policies or optional verification depth through the decision gate before treating their tests as accepted work. Review the requirements here; do not build the proposed tests.
 
 #### Test Framework Detection
@@ -956,19 +974,23 @@ After the Test review decision gate, record the approved test requirements in an
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
+RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+BRANCH_SOURCE="git-raw"; [ -n "$RAW_BRANCH" ] || { RAW_BRANCH="$BRANCH"; BRANCH_SOURCE="unverified"; }
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"  # sets SLUG and BRANCH
 TEST_PLAN_USER=$(whoami)
 DATETIME=$(date +%Y%m%d-%H%M%S)
+echo "BRANCH_SLUG=$BRANCH RAW_BRANCH=$RAW_BRANCH BRANCH_SOURCE=$BRANCH_SOURCE"
 ```
 
-Use `SLUG` and the sanitized `BRANCH` from gstack-slug, `TEST_PLAN_USER` for {user}, and `DATETIME` for {datetime}. Set {date} to today. Read the local origin URL with `git remote get-url origin` and use its owner/repo; without an origin, write `local-only`. No network request is needed.
+Use `SLUG` and the sanitized `BRANCH` from gstack-slug for the filename, `TEST_PLAN_USER` for {user}, and `DATETIME` for {datetime}. Set `Branch:` to raw `RAW_BRANCH` (preserving slashes like `feature/cart`) separately from the filename slug so `gstack-test-plan-find` ranks exact matches cleanly. Set {date} to today. Read the local origin URL with `git remote get-url origin` and use its owner/repo; without an origin, write `local-only`. No network request is needed.
 
 Write to `<PROJECT_DIR>/{user}-{branch}-eng-review-test-plan-{datetime}.md` (`PROJECT_DIR` printed above):
 
 ```markdown
 # Test Plan
 Generated by /plan-eng-review on {date}
-Branch: {branch}
+Branch: {RAW_BRANCH}
+Branch-Source: {BRANCH_SOURCE}
 Repo: {owner/repo}
 
 ## Affected Pages/Routes
@@ -1021,7 +1043,7 @@ review. The user turns this off only by asking explicitly
 
 ```bash
 
-if ! _OUTSIDE_CFG=$("$HOME/.claude/skills/gstack/bin/gstack-config" get --stored codex_reviews) || [ "$_OUTSIDE_CFG" = disabled ]; then
+if { case "$(printf '%s' "${GSTACK_NO_VOICE:-}" | tr '\r\n\t\v\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in 1|true) true ;; *) false ;; esac || [ "$(printf '%s' "${CODEX_MODE:-}" | tr '\r\n\t\v\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" = "disabled" ]; } || ! _OUTSIDE_CFG=$("$HOME/.claude/skills/gstack/bin/gstack-config" get --stored codex_reviews) || [ "$_OUTSIDE_CFG" = disabled ]; then
   echo 'CODEX_MODE: disabled'
 elif ( # GSTACK_ACTIVE_HOST names the harness, never the model.
 if { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
@@ -1034,7 +1056,7 @@ if { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK
   exit 78
 fi
 ); then
-  if command -v codex >/dev/null 2>&1; then echo 'CODEX_MODE: ready'; else echo 'CODEX_MODE: not_installed'; fi
+  if case "$(printf '%s' "${GSTACK_OFFLINE:-}" | tr '\r\n\t\v\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in ""|0|false|off|no) false ;; *) true ;; esac; then echo 'CODEX_MODE: offline'; elif command -v codex >/dev/null 2>&1; then echo 'CODEX_MODE: ready'; else echo 'CODEX_MODE: not_installed'; fi
 else
   echo 'CODEX_MODE: under_current_harness'
 fi
@@ -1050,7 +1072,7 @@ approval and artifact-write requirements still apply.
 |---|---|
 | Disabled | Record disabled coverage below, then continue to planning decisions. No prompt, outside process or native replacement. |
 | Ready | Construct the prompt and run the foreground outside invocation. |
-| Any other mode (`not_installed`, `under_current_harness`) | Report the probe's diagnosis, construct the same prompt and use Native fallback. |
+| Any other mode (`not_installed`, `offline`, `under_current_harness`) | Report the probe's diagnosis, construct the same prompt and use Native fallback. |
 | Outside execution or output validation fails | Retain its output and diagnosis, finish termination, then use Native fallback. Auth: name the login repair; timeout: report the five-minute limit; empty response: say no response. |
 | Reviewer completes | Present its full output and resolve findings through Decision procedure. |
 | Native fallback unavailable or fails | Record unavailable coverage and continue to planning decisions. No clean-review credit. |
@@ -1298,7 +1320,7 @@ must pass steps 1–4 again.
    failures use the write policy's recovery.
 4. **Publish.** Display the Review Readiness Dashboard, then present the saved
    Completion summary to the user.
-5. **Choose navigation.** Use Next Steps — Review Chaining; wait for its answer.
+5. **Choose navigation.** Use Next Steps — Review Chaining; when it asks a question, wait for its answer.
    A substantive change follows
    **Recovery routing → Late change or missing work** before navigation resumes.
 6. **Finish.** Run Learning hooks, including gated Brain Calibration Write-Back;
@@ -1613,24 +1635,39 @@ explicitly, never as CLEAR. Display a fresh `clean` result as CLEAR and
 
 ## Next Steps — Review Chaining
 
-In finish step 5, offer applicable routes from the published dashboard:
+**Filter by installed availability first.** Check your available-skills list
+before recommending or offering any next skill — never offer to run a skill that
+is not installed (for example, `/plan-design-review` is in the opt-in `design`
+pack and is absent on a default Core-10 install). When UI scope is present and
+`/plan-design-review` is not installed, omit it from the options and note how to
+add it without replacing saved packs:
+`./setup --add-include plan-design-review`.
+
+In finish step 5, offer only applicable, installed routes from the published
+dashboard (omit any uninstalled skill and re-letter remaining options cleanly):
 - **A) Run /plan-design-review:** unreviewed UI scope (frontend, CSS, views or
-  interactions in the diagram/findings).
+  interactions in the diagram/findings), only when `/plan-design-review` is
+  installed (otherwise omit and note `./setup --add-include plan-design-review`).
 - **B) Run /plan-ceo-review:** optionally, an unreviewed significant product change
   (new user-facing features, changed direction or substantial scope expansion).
 - **C) Ready to implement — run /gstack-ship when done**
 
 Flag stale CEO/design reviews from contradictory assumptions or significant commit
-drift. If no further review is needed or `skip_eng_review: true`, state
+drift. If no further installed review is needed or `skip_eng_review: true`, state
 "All relevant reviews complete. Run /gstack-ship when ready."
 
-AskUserQuestion with only the applicable options. This is **navigation only**:
+When at least 2 applicable, installed options remain, call AskUserQuestion with
+only those options. When fewer than 2 options remain (for example, only "Ready
+to implement" after omitting uninstalled or completed reviews), skip
+AskUserQuestion (native questions require 2–4 options), state the completion line
+above, and continue directly to the "Ready to implement" handoff below. This is
+**navigation only**:
 copy the working plan's task prerequisites, dependencies and execution order
 without adding or strengthening them in the question or descriptions. A test
 required before editing one function does not make every independent lane wait.
 A next-step answer approves no implementation change.
 
-When the user chooses C: **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
+When the user chooses "Ready to implement" (option C, or the re-lettered option when a prior option is omitted): **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
 
 ## Learning hooks
 

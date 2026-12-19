@@ -11,6 +11,7 @@ import { spawnSync } from './spawn-sync';
 import { isRegistryUnavailable, loadRegistryFromBase } from './regen';
 import { gitPath } from './git-path';
 import { readPregateFile } from './pregate/index';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { isUnavailable, loadPolicyFromBase, matchesAny, type ShipPolicy } from './ship-policy';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { CARRY_METADATA_GLOBS, CARRY_TEST_GLOBS, classifyCarryPath, landedStackParent } from './ship-receipt';
@@ -72,9 +73,11 @@ function sweepStalePatchDirs(root: string): void {
  * path is an output of an entry with a `command` there. A proven name with glob
  * syntax is product too: the carry uses these paths as pathspec globs.
  */
-export function verifiedOutputs(repoRoot: string, base: string, pregateFile: string | undefined): string[] {
+export function verifiedOutputs(repoRoot: string, base: string, pregateFile: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
   if (!pregateFile) return [];
-  const regen = readPregateFile(pregateFile).file?.checks.find(c => c.id === 'regen');
+  const parsed = readPregateFile(pregateFile).file;
+  if (!parsed || !isAuthoritativeForChannel(parsed, env)) return [];
+  const regen = parsed.checks.find(c => c.id === 'regen');
   if (!regen || regen.status !== 'pass' || !regen.proven?.length) return [];
   const load = loadRegistryFromBase(repoRoot, base);
   if (isRegistryUnavailable(load) || load.errors.length || regen.inputs?.registry !== load.source.label) return [];
@@ -109,12 +112,14 @@ function rederivedHarnessPin(repoRoot: string, from: string, to: string, p: stri
 }
 
 export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[] }
-export function productRules(repoRoot: string, base: string, outputs: readonly string[]): ProductRules {
-  const load = loadPolicyFromBase(repoRoot, base);
-  const policy: ShipPolicy | null = isUnavailable(load) ? null : load.policy;
+export function productRulesFromPolicy(policy: ShipPolicy | null, outputs: readonly string[] = []): ProductRules {
   const fragments = policy?.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
   const extra = { metadata: [...(policy?.stamp_files ?? []), ...(policy?.stamp_paths ?? []), ...(policy?.release_outputs ?? []), ...(policy?.changelog ? [policy.changelog] : [])], outputs, fragments };
   return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...(fragments ? [`${fragments}/*.md`] : []), ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [] };
+}
+export function productRules(repoRoot: string, base: string, outputs: readonly string[]): ProductRules {
+  const load = loadPolicyFromBase(repoRoot, base);
+  return productRulesFromPolicy(isUnavailable(load) ? null : load.policy, outputs);
 }
 
 /**

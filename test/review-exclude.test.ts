@@ -169,7 +169,7 @@ describe('what review_exclude_paths excludes and keeps', () => {
     const before = fs.readFileSync(ledger, 'utf8');
     const r = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', mergeBase(repo), '--out', out]);
     expect(r.status).not.toBe(EXIT.ok);
-    expect(r.err).toContain("review_exclude_paths is active, so the targeted reader renders in the pass manifest's voices stage");
+    expect(r.err).toContain("review_exclude_paths is active, so the targeted reader renders in the pass manifest's specialists stage");
     expect(fs.readFileSync(ledger, 'utf8')).toBe(before);
   }, 120_000);
 
@@ -866,7 +866,7 @@ describe('the receipt binds the selection the reviewers read', () => {
 
     test('another run\'s audit list is refused, at the snapshot and at write', () => {
       const a = twoAudits();
-      const otherPre = a.snapshot('a3', 'a3-other-pre.json', [], '/records/another-run.md');
+      const otherPre = a.snapshot('a3', 'a3-other-pre.json', ['--broad-cap', path.join(a.repo.root, 'other-run-cap.json')], '/records/another-run.md');
       expect({ status: otherPre.status, err: otherPre.err }).toMatchObject({ status: 0 });
       const other = a.snapshot('a3', 'a3-other.json', ['--pre', otherPre.file, '--carry', a.post1], '/records/another-run.md');
       expect({ status: other.status, written: fs.existsSync(other.file) }).toEqual({ status: 1, written: false });

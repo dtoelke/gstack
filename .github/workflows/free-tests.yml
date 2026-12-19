@@ -8,8 +8,6 @@ name: Free Tests
 # provider keys at all — least privilege, and fork PRs get real test signal
 # here (the eval matrix skips fork PRs because repository secrets can't reach
 # them). test/free-tests-workflow-wiring.test.ts fails CI if a secret sneaks in.
-# The one exception is TRUNK_API_TOKEN in the trunk-dynamic-ci observer, which
-# runs no pull-request code and nothing depends on it (see that job).
 #
 # This is a REQUIRED check from day one (branch protection lists it). If it's
 # red, fix or quarantine-with-issue — don't make it advisory; an advisory lane
@@ -43,7 +41,7 @@ on:
   workflow_dispatch:
     inputs:
       free_runner:
-        description: 'Runner-sizing experiments only: Linux runner for the free-suite shards (ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16; empty keeps FREE_SUITE_RUNNER). Never cite such a run as a PR or train Free Tests result.'
+        description: 'Runner-sizing experiments or manual diagnostic fallback: Linux runner for the free-suite shards (ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16; empty keeps FREE_SUITE_RUNNER). Marked sizing_experiment (never cited as a PR or train Free Tests result; switch FREE_SUITE_RUNNER to move shipping runs).'
         type: string
         default: ''
       free_shards:
@@ -58,8 +56,14 @@ on:
 # The one source of the free-suite runner, shard count and sub-shards per
 # shard. pull_request and push runs never see workflow_dispatch inputs, so
 # free-plan resolves these (or a dispatch override) into outputs and the plan
-# that free-suite reads. FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`:
-# each shard runs min(k, its parallel files) sandboxed sub-shards side by side
+# that free-suite reads. Untrusted or fork pull requests (head.repo.full_name !=
+# github.repository, empty/deleted fork, or unknown event) fail closed onto free
+# GitHub-hosted ubuntu-24.04 before actions/checkout and again in free-suite's
+# runs-on expression so unmodified fork PRs (including PR-edited scripts) never
+# consume paid runners; adversarial workflow edits remain gated by repository
+# approval and runner-group ACL settings.
+# FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`: each shard runs
+# min(k, its parallel files) sandboxed sub-shards side by side
 # (scripts/lib/shard-jobs.ts); the exclusive host-state shard stays one child.
 # FREE_SUITE_SETUP_SECONDS is a free-suite job's time outside the "Run free
 # suite" step. --ci-plan adds it to each shard's runner wall and flaky-retry
@@ -67,9 +71,9 @@ on:
 # before the runner can name a hung file. Measured over 110 free-suite jobs in
 # PR runs 41467261350..41478988224: p50 60 s, p90 80 s, max 142 s.
 env:
-  FREE_SUITE_RUNNER: ubuntu-24.04
+  FREE_SUITE_RUNNER: ubicloud-standard-8
   FREE_SUITE_SHARDS: '10'
-  FREE_SUITE_JOBS: '3'
+  FREE_SUITE_JOBS: '4'
   FREE_SUITE_SETUP_SECONDS: '300'
 
 # Keyed on the PR number, not head_ref: a bare branch name carries no fork
@@ -86,41 +90,6 @@ permissions:
   contents: read
 
 jobs:
-  # Trunk Dynamic CI, LEARNING ONLY (GST-1400). Trunk records, for each
-  # same-repository pull request, whether it would have run or skipped the two
-  # named jobs below; every job still runs. It is an observer by construction:
-  # no job needs it, no condition reads it, it re-exports no outputs, so a mode
-  # change in Trunk's dashboard cannot skip anything here. It is the one job in
-  # this workflow that sees a secret, so it checks out nothing and runs no
-  # pull-request code: one pinned action and nothing else, with no GITHUB_TOKEN
-  # scopes (Trunk reads the diff itself) and telemetry off. It never fails the
-  # run: the action never fails its step, the step continues on error and has
-  # its own timeout, and the job continues on error. Fork pull requests, pushes
-  # and dispatches skip the job; a missing token skips its step. Review:
-  # docs/TESTING_INTERNALS.md.
-  trunk-dynamic-ci:
-    name: Trunk Dynamic CI (learning only)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions: {}
-    env:
-      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
-    steps:
-      - name: Record Trunk's verdicts for free-suite and macos-named-regressions (nothing reads them)
-        if: env.TRUNK_API_TOKEN != ''
-        timeout-minutes: 3
-        continue-on-error: true
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
-        env:
-          TRUNK_DISABLE_TELEMETRY: 'true'
-        with:
-          token: ${{ env.TRUNK_API_TOKEN }}
-          job-keys: free-suite,macos-named-regressions
-          github-token: ''
-          enable-annotation: 'true'
-
   # Main pushes and pull requests only, and the one job with actions: read (it
   # reads this repository's runs and their tested-tree artifacts). Every suite
   # job below runs unless this job succeeded and reused a run; a skipped or
@@ -238,8 +207,43 @@ jobs:
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
-      runner: ${{ steps.plan.outputs.runner }}
+      runner: ${{ steps.runner.outputs.runner }}
     steps:
+      # Resolve the free-suite runner BEFORE checking out PR code so PR-edited
+      # scripts cannot touch GITHUB_OUTPUT or hijack runner selection.
+      - id: runner
+        name: Resolve free-suite runner with fail-closed fork protection
+        env:
+          RUNNER_OVERRIDE: ${{ inputs.free_runner }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          runner="${RUNNER_OVERRIDE:-$FREE_SUITE_RUNNER}"
+          case "$runner" in
+            ubuntu-24.04|ubicloud-standard-2|ubicloud-standard-4|ubicloud-standard-8|ubicloud-standard-16) ;;
+            *) echo "::error::free_runner '$runner' is not ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16"; exit 1 ;;
+          esac
+          untrusted_pr=0
+          case "${EVENT_NAME:-}" in
+            push|workflow_dispatch) ;;
+            pull_request)
+              if [ -z "${REPOSITORY:-}" ] || [ -z "${PR_HEAD_REPO:-}" ] || [ "${PR_HEAD_REPO:-}" != "${REPOSITORY:-}" ]; then
+                untrusted_pr=1
+                runner="ubuntu-24.04"
+              fi
+              ;;
+            *)
+              untrusted_pr=1
+              runner="ubuntu-24.04"
+              ;;
+          esac
+          if [ "$untrusted_pr" -eq 1 ]; then
+            printf '%s\n' "- Untrusted or fork run: free-suite shards forced to ubuntu-24.04" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+          echo "untrusted_pr=$untrusted_pr" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -255,18 +259,15 @@ jobs:
         name: Inventory and balance the complete free suite
         # Warns in the job summary when more than 5 files are unseeded.
         env:
-          RUNNER_OVERRIDE: ${{ inputs.free_runner }}
+          RESOLVED_RUNNER: ${{ steps.runner.outputs.runner }}
+          UNTRUSTED_PR: ${{ steps.runner.outputs.untrusted_pr }}
           SHARDS_OVERRIDE: ${{ inputs.free_shards }}
           JOBS_OVERRIDE: ${{ inputs.free_jobs }}
         run: |
           set -euo pipefail
-          runner="${RUNNER_OVERRIDE:-$FREE_SUITE_RUNNER}"
+          runner="$RESOLVED_RUNNER"
           shards="${SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS}"
           jobs="${JOBS_OVERRIDE:-$FREE_SUITE_JOBS}"
-          case "$runner" in
-            ubuntu-24.04|ubicloud-standard-2|ubicloud-standard-4|ubicloud-standard-8|ubicloud-standard-16) ;;
-            *) echo "::error::free_runner '$runner' is not ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16"; exit 1 ;;
-          esac
           case "$shards" in
             ''|*[!0-9]*) echo "::error::free_shards '$shards' is not a whole number"; exit 1 ;;
           esac
@@ -275,12 +276,14 @@ jobs:
             ''|*[!0-9]*) echo "::error::free_jobs '$jobs' is not a whole number"; exit 1 ;;
           esac
           if [ "$jobs" -lt 1 ] || [ "$jobs" -gt 8 ]; then echo "::error::free_jobs $jobs is outside 1-8"; exit 1; fi
-          if [ "$runner" != "$FREE_SUITE_RUNNER" ] || [ "$shards" != "$FREE_SUITE_SHARDS" ] || [ "$jobs" != "$FREE_SUITE_JOBS" ]; then
+          if [ "${UNTRUSTED_PR:-0}" -ne 1 ] && { [ "$runner" != "$FREE_SUITE_RUNNER" ] || [ "$shards" != "$FREE_SUITE_SHARDS" ] || [ "$jobs" != "$FREE_SUITE_JOBS" ]; }; then
             echo "- Runner-sizing experiment: $shards shards on $runner at $jobs sub-shards each (defaults $FREE_SUITE_SHARDS on $FREE_SUITE_RUNNER at $FREE_SUITE_JOBS); not a PR or train Free Tests result" >> "$GITHUB_STEP_SUMMARY"
           fi
-          matrix=$(bun run scripts/test-free-shards.ts --ci-plan "$RUNNER_TEMP/free-plan.json" --shards "$shards" --shard-jobs "$jobs" --job-setup-seconds "$FREE_SUITE_SETUP_SECONDS")
+          matrix=$(env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH bun --no-env-file --config=/dev/null run scripts/test-free-shards.ts --ci-plan "$RUNNER_TEMP/free-plan.json" --shards "$shards" --shard-jobs "$jobs" --job-setup-seconds "$FREE_SUITE_SETUP_SECONDS")
+          case "$matrix" in
+            ''|*$'\n'*|*$'\r'*) echo "::error::free-plan matrix output must be a single non-empty line"; exit 1 ;;
+          esac
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
       - name: Seed growth ratchet (60 s ceiling, shrink-only allowlist)
         run: |
           GSTACK_FREE_SEED_BASE="$(git merge-base HEAD origin/main)" bun test test/free-seed-ratchet.test.ts
@@ -438,7 +441,7 @@ jobs:
         continue-on-error: true
         run: |
           GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait
-          sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb
+          sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb
       # The cache restores the browser; --with-deps still runs apt for system
       # libraries. On 2026-10-21 apt stalled on an archive.ubuntu.com fetch and
       # held free-suite (12) for the whole 20-minute job timeout (run
@@ -498,7 +501,33 @@ jobs:
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile gstack-playwright-chromium %s flags=(unconfined) {\n  userns,\n}\n' "$chrome" | sudo tee "$profile" > /dev/null
           sudo apparmor_parser -r "$profile"
       - name: Install Xvfb + X11 utilities + gate tools
-        run: sudo apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
+        env:
+          SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
+        run: |
+          reinstall=""
+          if [ "$SYSTEM_PACKAGES" = success ]; then
+            pkg_missing=0
+            for pkg in xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh; do
+              if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
+                pkg_missing=1
+                break
+              fi
+            done
+            bin_missing=0
+            if [ "$pkg_missing" -eq 0 ]; then
+              for bin in xvfb-run xdpyinfo pdftotext pdffonts pdftoppm zsh; do
+                command -v "$bin" >/dev/null 2>&1 || { bin_missing=1; break; }
+              done
+            fi
+            if [ "$pkg_missing" -eq 0 ] && [ "$bin_missing" -eq 0 ]; then
+              echo "Cached system packages verified."
+              exit 0
+            fi
+            [ "$bin_missing" -eq 1 ] && reinstall="--reinstall"
+            bash scripts/ci-apt-lock.sh wait
+            sudo apt-get update
+          fi
+          sudo apt-get install -y $reinstall --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
       - name: Keep the system packages this run downloaded
         id: apt_keep
         if: steps.apt_cache.outputs.cache-hit != 'true'
@@ -550,7 +579,7 @@ jobs:
     name: free-suite (${{ matrix.shard }})
     needs: [free-plan, reuse, docs-scope]
     if: ${{ !cancelled() && needs.free-plan.result == 'success' && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
-    runs-on: ${{ needs.free-plan.outputs.runner }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && needs.free-plan.outputs.runner || 'ubuntu-24.04' }}
     # Per shard, from the plan: runner wall + flaky retry + setup (#3850).
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
@@ -580,7 +609,8 @@ jobs:
           name: free-plan
           path: ${{ runner.temp }}
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - id: bun_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.bun/install/cache
           key: linux-bun-${{ hashFiles('bun.lock') }}
@@ -590,6 +620,12 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun_cache.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun_cache.outputs.cache-primary-key }}
 
       - name: Read the Playwright version for the browser cache key
         id: playwright
@@ -635,7 +671,7 @@ jobs:
         continue-on-error: true
         run: |
           GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait
-          sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb
+          sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb
       # The cache restores the browser; --with-deps still runs apt for system
       # libraries. On 2026-10-21 apt stalled on an archive.ubuntu.com fetch and
       # held free-suite (12) for the whole 20-minute job timeout (run
@@ -711,7 +747,33 @@ jobs:
       # in the runner image; without it the bash+zsh portability arms (#2669)
       # skip instead of running.
       - name: Install Xvfb + X11 utilities + gate tools
-        run: sudo apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
+        env:
+          SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
+        run: |
+          reinstall=""
+          if [ "$SYSTEM_PACKAGES" = success ]; then
+            pkg_missing=0
+            for pkg in xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh; do
+              if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
+                pkg_missing=1
+                break
+              fi
+            done
+            bin_missing=0
+            if [ "$pkg_missing" -eq 0 ]; then
+              for bin in xvfb-run xdpyinfo pdftotext pdffonts pdftoppm zsh; do
+                command -v "$bin" >/dev/null 2>&1 || { bin_missing=1; break; }
+              done
+            fi
+            if [ "$pkg_missing" -eq 0 ] && [ "$bin_missing" -eq 0 ]; then
+              echo "Cached system packages verified."
+              exit 0
+            fi
+            [ "$bin_missing" -eq 1 ] && reinstall="--reinstall"
+            bash scripts/ci-apt-lock.sh wait
+            sudo apt-get update
+          fi
+          sudo apt-get install -y $reinstall --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
       - name: Keep the system packages this run downloaded
         id: apt_keep
         if: steps.apt_cache.outputs.cache-hit != 'true'

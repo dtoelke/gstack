@@ -64,10 +64,17 @@ describe('a notes-only /ship review pass (GST-430)', () => {
       ['noted with no blocking field', pass([note(1, 'noted'), note(2, 'noted', { blocking: undefined })])],
     ];
     for (const [name, row] of cases) {
-      expect(run([row]).code).toBe(0);
+      const args = name === 'incomplete' ? [row] : [row, '--finish', run(['--start', 'review']).out.trim()];
+      if (name === 'counts beyond the findings' || name === 'no action') {
+        const r = run(args);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+        continue;
+      }
+      expect(run(args).code).toBe(0);
       expect([name, lastRow().status]).toEqual([name, 'issues_found']);
     }
-  });
+  }, 30_000);
 
   // Value: protects=a claimed clean row cannot carry a gate finding the unattended logger stamped open past Step 11.5;
   //   catches=a reader that trusts the claimed status and counts over the stamped finding (red-team#2, pass 1).
@@ -105,7 +112,7 @@ describe('a notes-only /ship review pass (GST-430)', () => {
     const file = path.join(home, 'findings.jsonl');
     fs.writeFileSync(file, JSON.stringify({ schema_version: 1, run: 'r', phase: 'review', voice: 'native', title: 't', fingerprint: 'lib/a.ts:1:x', severity: 'CRITICAL', action: 'auto-fixed', gate: 'RH1', gate_id: 'g' }) + '\n');
     const token = run(['--start', 'review']).out.trim();
-    run([JSON.stringify({ skill: 'review', via: 'ship', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }), '--findings', file, '--finish', token]);
+    run([JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }), '--findings', file, '--finish', token]);
     const row = lastRow();
     expect([row.findings_open, row.status === 'clean']).toEqual([1, false]);
     expect(reviewFreshness(row, row.wtree)?.status).not.toBe('CURRENT');
@@ -118,7 +125,7 @@ describe('a notes-only /ship review pass (GST-430)', () => {
       const file = path.join(home, 'findings.jsonl');
       fs.writeFileSync(file, JSON.stringify({ schema_version: 1, run: 'r', phase: 'review', voice: 'native', title: 't', fingerprint: 'lib/a.ts:1:x', severity: 'CRITICAL', action: 'auto-fixed', gate: 'RH1', gate_id: 'g', ...extra }) + '\n');
       const token = run(['--start', 'review']).out.trim();
-      run([JSON.stringify({ skill: 'review', via: 'ship', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }), '--findings', file, '--finish', token]);
+      run([JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }), '--findings', file, '--finish', token]);
       expect([JSON.stringify(extra), lastRow().findings_open]).toEqual([JSON.stringify(extra), 1]);
     }
   });

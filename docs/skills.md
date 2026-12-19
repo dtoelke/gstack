@@ -29,7 +29,7 @@ The README shows only the Core and Sprint tiers. Removed skills, such as `/inves
 | **iOS** | QA and fixes on a real iPhone or iPad | `/ios-qa`, `/ios-fix`, `/ios-design-review`, `/ios-clean`, `/ios-sync` |
 | **Docs and memory** | Documents, diagrams, saved context and GBrain | `/document-generate`, `/make-pdf`, `/diagram`, `/learn`, `/context-save`, `/context-restore`, `/setup-gbrain`, `/sync-gbrain` |
 | **Factory (Capy)** | Running many agent threads on Capy | `/captain`, `/runaway-stopper`, `/ubicloud`, `/landing-report` |
-| **Maintainer** | Evals, skill editing, test hygiene and upkeep | `/eval-plan`, `/benchmark-models`, `/write-skill`, `/test-audit`, `/deslop-shared-libs`, `/port`, `/modernize`, `/health`, `/ci-audit`, `/plan-tune`, `/gstack-upgrade` |
+| **Maintainer** | Evals, skill editing, test hygiene and upkeep | `/eval-plan`, `/benchmark-models`, `/write-skill`, `/test-audit`, `/deslop-shared-libs`, `/port`, `/modernize`, `/health`, `/ci-audit`, `/merge-queue`, `/plan-tune`, `/gstack-upgrade` |
 
 ## Which review should I use?
 
@@ -84,12 +84,14 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/context-restore`](../context-restore/SKILL.md) | untested | **Restore State** | Resume from a saved context, even across Conductor workspace handoffs. |
 | [`/health`](../health/SKILL.md) | untested | **Code Quality Dashboard** | Wraps type checker, linter, tests, dead code detection. Computes a weighted 0-10 score; tracks trends over time. |
 | [`/ci-audit`](../ci-audit/SKILL.md) | untested | **CI Speed, Cost & Hygiene Auditor** | Audit GitHub Actions workflows, PR wall-clock critical paths, live runner spend, provider billing CSVs, weekly CI-00 alarms, cache/reuse efficiency, concurrency cancellation, CI history scripts, and ephemeral VMs (static, diff, speed, and run modes) via `bin/gstack-ci-audit`. |
+| [`/complexity-killer`](complexity-killer.md) | untested | **Simplification Auditor** | Read-only audit across CI workflows, hooks, rules, and always-loaded instructions ranking safe simplifications by cost, unique harm prevented, safe cut, and rollback via `bin/gstack-complexity-killer`. Opt-in via `./setup --add-include complexity-killer` (or `--pack ops`). |
 | [`/deslop-shared-libs`](#deslop-shared-libs) | untested | **Shared Code Reviewer** | Find worthwhile shared-code extractions in recent work. Recommendations only. |
 | [`/write-skill`](#write-skill) | untested | **Skill Editor** | Write or improve an agent skill without bloat: edit ladder, size per level, skill-to-bin drift check, full diets with a before/after test. |
 | [`/test-audit`](#test-audit) | untested | **Test Auditor** | Sweep existing tests for low-value, implementation-coupled or duplicate tests. Report-only unless you approve a batch. |
 | [`/port`](../port/SKILL.md) | untested | **Migration Orchestrator** | Plan capped rewrite slices, gate slice PRs with isolated parity tests, track trunk drift, verify base syncs, and run mutation audits via `bin/gstack-port`. |
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |
 | [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Read-only snapshot of the workspace-aware ship queue. Which version slots are claimed, which sibling workspaces have WIP. |
+| [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
 | [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run many coding agents from one controller. Lanes build and send a READY block; the controller validates it, merges through trains (stamp on call, verify, merge with the expected head, verify again; `train land` per slot under `changelog_fragments`), keeps the digest, relays approvals in three fixed shapes and runs a daily flaky-fix pass. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
 | [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Preregister a paid eval (bars, arms, decoys, stop rules), dry-run it for $0 with the stub model, pilot three priced items, then approve the spend from the extrapolation table. |
@@ -315,7 +317,7 @@ Plan-file reviews retain their existing seven-day freshness handling and optiona
 
 ### Plan-to-QA flow
 
-When `/plan-eng-review` finishes the test review section, it writes a test plan artifact to `~/.gstack/projects/`. When you later run `/qa`, it picks up that test plan automatically — your engineering review feeds directly into QA testing with no manual copy-paste.
+When `/plan-eng-review` finishes the test review section, it writes a test plan artifact to `~/.gstack/projects/`. When you later run `/qa` on the same branch, it picks up that branch's test plan automatically (plans from other branches or older unlabelled plans are only offered as labelled fallbacks) — your engineering review feeds directly into QA testing with no manual copy-paste.
 
 ---
 
@@ -673,7 +675,7 @@ Findings get action, not just listed. Obvious mechanical fixes (dead code, stale
 
 ### Lean default, opt-in Review Army, and second-model review
 
-Standalone `/review` runs single-pass inline by default (0 native subagents — core checklist plus inline `EDGE-CASE AUDIT (inline):`), and runs a Codex second-model review when Codex is ready or inconclusive (or skips cleanly when Codex is absent, disabled, or time-budgeted). Pass `--army` (alias of `--deep`), `--all-specialists`, or `--<specialist>` whenever you want the full multi-agent Review Army and Red Team / cross-cutting pass (`/gstack-ship` keeps its full multi-reviewer PR panel unchanged). The end-of-skill contract Stop hook is opt-in (`./setup --skill-contracts`); offline verification stays available via `gstack-skill-contract check`.
+Standalone `/review` runs single-pass inline by default (0 native subagents — core checklist plus inline `EDGE-CASE AUDIT (inline):`), and runs a Codex second-model review when Codex is ready or inconclusive (or skips cleanly when Codex is absent, disabled, offline via `GSTACK_OFFLINE=1` -> `CODEX_MODE: offline`, or time-budgeted). Pass `--army` (alias of `--deep`), `--all-specialists`, or `--<specialist>` whenever you want the full multi-agent Review Army and Red Team / cross-cutting pass (`/gstack-ship` keeps its full multi-reviewer PR panel unchanged). The end-of-skill contract Stop hook is opt-in (`./setup --skill-contracts`); offline verification stays available via `gstack-skill-contract check`.
 
 *Scope note (2026-12-09):* The counted 30-PR held-out confirmation in [context-bill.md](context-bill.md) (`gstack-evals#535 @ fe84a7ba84aa`, measured on `gstack@679b8829`) ran under the previous multi-agent specialist default (now opt-in via `/review --army`). The 0-specialist lean default was validated against the 8-bug + 2-clean-decoy standalone no-loss replay (`test/fixtures/review-pins/replays/review-lean-standalone-noloss.json`: 8/8 recall on both Claude Opus 5.5 and GPT-6.2 Astra) and has not yet been re-run on the 30-PR held-out suite.
 
@@ -718,13 +720,13 @@ The skill no longer installs, and `./setup` removes an existing gstack-owned `in
 
 ## `/build-check`
 
-`/build-check` is the loop you run while you build: change something, run the repo's checks, fix what broke, run again. `gstack-checks detect` finds the checks the repo already declares (a `gstack:verify:` line or a `## Health Stack` section in CLAUDE.md, else package.json scripts, tsconfig, eslint or biome, pyproject, Cargo.toml, go.mod) and never makes one up. `gstack-checks run` runs them plus the tests `/gstack-ship`'s pre-gate selects for your change, using pregate's own selector, so a green `/build-check` predicts a green pre-gate. `/health` finds its tools with the same detector (`gstack-checks detect --for health`), which adds its test, knip, shellcheck and gbrain dimensions.
+`/build-check` is the loop you run while you build: change something, run the repo's checks, fix what broke, run again. `gstack-checks detect` finds the checks the repo already declares (a `gstack:verify:` line in `CLAUDE.md` or a `## Health Stack` section in `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` in that order, else package.json scripts, tsconfig, eslint or biome, pyproject, Cargo.toml, go.mod) and never makes one up. `gstack-checks run` runs them plus the tests `/gstack-ship`'s pre-gate selects for your change, using pregate's own selector, so a green `/build-check` predicts a green pre-gate. `/health` finds its tools with the same detector (`gstack-checks detect --for health`), which adds its test, knip, shellcheck and gbrain dimensions.
 
-It asks once before running any repo command (`gstack-checks trust`) and asks again when a command changes. A touched file no test covers is `UNMAPPED`, a selection that ran zero tests is `ZERO_RUN`, and neither counts as green. A missing tool or service is reported, not worked around. It stops after five runs or when the same failure comes back twice, and asks for a focused failing test and a root-cause trace before another fix to a stubborn red. When everything passes, `gstack-checks status` prints `READY_FOR_SHIP tree=<tree>` without rerunning anything, and you run `/gstack-ship`. It never reviews, bumps versions, pushes or opens a PR.
+It asks once before running any repo command (`gstack-checks trust`) and asks again when a command changes. A touched file no test covers is `UNMAPPED`, a selection that ran zero tests is `ZERO_RUN`, a selection whose files the declared runner cannot run is `INCOMPLETE`, and none counts as green. A missing tool or service is reported, not worked around. It stops on non-progressing churn (failing check/error count stops shrinking, or the same root cause recurs after testing its premise), an `ENV`/`TIMEOUT` blocker, or an explicit user hold rather than a fixed five-run counter, and asks for a focused failing test and a root-cause trace before another fix to a stubborn red. When everything passes, `gstack-checks status` prints `READY_FOR_SHIP tree=<tree>` without rerunning anything, and you run `/gstack-ship`. When `origin/<base>` is unavailable (for example, offline before a fetch or in a local repository with no remote), `gstack-checks` falls back to `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` Health Stack declarations (`gstack:verify:` in `CLAUDE.md`) and local manifests (`package.json`, `pyproject.toml`, `go.mod`, `Makefile`, `Cargo.toml`) with consent checks intact and reports `READY_LOCAL` (`policy=local-fallback`), while `gstack-pregate` remains strictly fail-closed for shipping gates. It never reviews, bumps versions, pushes or opens a PR.
 
 `/build-check` was called `/verify` until this release. Claude Code ships its own `/verify` skill, which checks a change end to end by running your app, and an installed skill with the same name hid it. Since Claude Code 2.1.286 the name alone also made Claude Code run gstack's skill right before every commit (#4593). Upgrading removes gstack's old `verify` and `gstack-verify` entries on every host, but never a `verify` skill of your own, so `/verify` opens Claude Code's built-in again and the before-every-commit instruction goes away.
 
-`/build-check quick` (or `pre-commit`) runs a quick check-only pass instead of the loop: one `gstack-checks quick` call that runs the same checks and selected tests, edits nothing, adds no tests, asks nothing and skips gstack's startup steps, then ends with one line, `VERIFY PASS`, `VERIFY FAIL` or `VERIFY skipped: <reason>`. A check that runs out of time is a `FAIL` (`<check> TIMEOUT`). The checks share one `--timeout` budget, and the test stage starts with what is left. A skip (no `origin` to select tests against, commands you haven't trusted yet, nothing declared) lets the commit go ahead; a `FAIL` makes the model stop and ask you before committing. Nothing starts this pass before a commit on its own any more, so the old `verify_before_commit` setting is retired: it does nothing, and a config file that still sets it keeps working. A `disabled_skills` entry of `verify` (or `gstack-verify`) is read as `build-check`, so a skill you turned off under its old name stays off after you upgrade.
+`/build-check quick` (or `pre-commit`) runs a quick check-only pass instead of the loop: one `gstack-checks quick` call that runs the same checks and selected tests, edits nothing, adds no tests, asks nothing and skips gstack's startup steps, then ends with one line, `VERIFY PASS`, `VERIFY FAIL` or `VERIFY skipped: <reason>`. A check that runs out of time is a `FAIL` (`<check> TIMEOUT`). The checks share one `--timeout` budget, and the test stage starts with what is left. A skip (no pregate context, commands you haven't trusted yet, or nothing declared) lets the commit go ahead; when `origin/<base>` is unavailable on an offline or no-remote repository with commits, `gstack-checks quick` uses the local-manifest fallback above (`READY_LOCAL` in `status`, while `gstack-pregate` stays fail-closed). A `FAIL` makes the model stop and ask you before committing. Nothing starts this pass before a commit on its own any more, so the old `verify_before_commit` setting is retired: it does nothing, and a config file that still sets it keeps working. A `disabled_skills` entry of `verify` (or `gstack-verify`) is read as `build-check`, so a skill you turned off under its old name stays off after you upgrade.
 
 ---
 
@@ -802,7 +804,7 @@ Every `/gstack-ship` run builds a code path map from your diff, searches for cor
 
 ### Review gate
 
-`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the checklist, one batched specialist (Testing and Security, plus the checklists scope selects) and bounded exploratory QA, with its existing approval and completion gates.
+`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the checklist, the risk-scoped specialist dispatch (`testing-reliability.md` on zero-risk light code carrying `brief=light-reliability`, adding `reliability.md` only when runtime lines are above 0; Testing and Security on every other batched code or gate diff; plus scope-selected checklists, with forced specialists dispatched individually at runtime 0 — see [review-policy.md](review-policy.md#batched-checklists)), and bounded exploratory QA, with its existing approval and completion gates.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 
@@ -1011,9 +1013,12 @@ stronger remaining proof, history, what retiring it unlocks, and the validation
 command). Contract tests such as SKILL.md goldens and prompt-byte checks
 (machine-read tokens, not English sentences; see [the value bar](test-value-bar.md))
 are retained. When a fast scoped test command is known, the optional zero-LLM
-`bin/gstack-test-knockout` helper stubs each top-level TS/JS/Python function in a
-throwaway copy (`--file <src>` or `--diff <ref>`, never touching the working tree)
-and flags functions whose tests still pass as `SURVIVED` weak-coverage leads.
+`bin/gstack-test-knockout` helper stubs targeted top-level TS/JS/Python functions
+in a throwaway copy (never touching the working tree) and flags functions whose
+tests still pass as `SURVIVED` weak-coverage leads: `--diff <ref>` / `--diff-base <ref>`
+restricts mutations to functions intersecting unified-diff hunks (including pure
+deletions inside a function, while edits outside functions yield zero targets),
+and `--file <src>` runs full-file discovery.
 The report and a JSON sidecar land in `~/.gstack/projects/<slug>/`.
 Nothing is edited unless you approve a batch; spawned sessions stay report-only.
 Tests marked `gstack:test-value keep reason="..."` are skipped and listed in the
@@ -1099,7 +1104,7 @@ sets the defaults that keep it from coming back.
   own tokens past 250M or active past 3 days (rotate, for a standing thread that wakes on every event; a crew
   thread keeps its PR until it merges or closes and checks in with its Captain once past 500M, and no thread holding an
   open PR rotates), a subagent past 50M (stop), empty wakes past 25% of the
-  last 40 turns (warm-wait check-ins are left out), and review rounds past 2 per PR. Captains are reported, never rotated.
+  last 40 turns (warm-wait check-ins are left out), and review rounds past 2 per PR (advisory warning; under default convergence mode, check convergence state before stopping a converging loop). Captains are reported, never rotated.
   The `RUNAWAY:` line also prices the wakes it read: `cold_wakes` and `empty_wakes` are their shares by count,
   `cold_extra_spend` the share of spend that cold model calls add over warm ones (a wake that starts after the
   5-minute prompt cache lapsed, or a call after a tool that ran that long), and `empty_spend` the share the empty wakes cost. `scan --wakes` prints one `WAKE:` line per wake with its cost in warm model calls.
@@ -1108,7 +1113,7 @@ sets the defaults that keep it from coming back.
   its PRs is open, through `gstack-archive-check thread`. A thread
   mid-/ship or mid-merge gets `DEFER:` and nothing happens until that work finishes.
 - **Prevent.** One wait on all pending operations, quiet wakes, compact program returns, /gstack-ship run in the pull
-  request's own thread rather than a subagent, two review rounds, and a fresh thread per automation run.
+  request's own thread rather than a subagent, convergence-gated review loops (or two rounds under `fixed2` opt-out), and a fresh thread per automation run.
 
 Sample scan output from an earlier threshold configuration (today only a thread marked standing gets `ROTATE`, past 250M; a crew thread past 500M gets `CHECK_IN`; a
 subagent past 50M gets `STOP` or `LOOK`; and a thread holding an open PR never rotates):
@@ -1250,7 +1255,7 @@ Claude: Submitting the signup form on staging.myapp.com creates a real
 
 You:    yes
 
-Claude: [gstack-aside-repl: console hook → openTab → goto /signup → snapshot
+Claude: [gstack-aside-repl: openTab → goto /signup (commit) → console hook → snapshot
          → fill → click Submit → snapshot → screenshot → closeTab]
 
         DIFF_START … heading "Welcome — set up your workspace" … DIFF_END
@@ -1465,7 +1470,7 @@ This is my **second opinion mode**.
 `/codex` brings OpenAI Codex CLI to review the same diff independently. It is available on every harness except Codex itself. External harnesses install it as `/gstack-codex`. Compare its findings with the native review to distinguish corroborated findings from issues only one reviewer caught.
 
 Without a role, gstack-owned Codex calls select a request-specific model, then
-`GSTACK_CODEX_MODEL`, then Codex native settings, falling back to `gpt-6.2-astra`.
+`GSTACK_CODEX_MODEL`, then Codex native settings, falling back to `gpt-6.3-astra`.
 This also applies to resumed consultations. Generated commands pass the selection
 through `-c model=...`, overriding the CLI's configured model for that call.
 Native review also sets `-c review_model=...` to that selection, overriding any
@@ -1538,7 +1543,7 @@ Four skills that add safety rails to any Claude Code session. They work via Clau
 
 ### `/careful`
 
-Say "be careful" or run `/careful` when you're working near production, running destructive commands, or just want a safety net. Every Bash and PowerShell command gets checked against known-dangerous patterns:
+Say "careful mode" or run `/careful` when you're working near production, running destructive commands, or just want a safety net. Every Bash and PowerShell command gets checked against known-dangerous patterns:
 
 - `rm -rf` / `rm -r` of anything that isn't scratch — recursive delete
 - `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)

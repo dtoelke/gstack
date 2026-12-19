@@ -23,7 +23,7 @@
  *   --pdf <out.pdf> [--paper letter|a4|... | --paper-in WxH] [--margin <len>] [--margin-top <len>] ...
  *                   [--header <html>] [--footer <html>] [--page-numbers] [--tagged] [--outline]
  *                   [--print-background] [--prefer-css-page-size] [--landscape] [--wait-pagedjs]
- *   --screenshot <out> [--width <px>] [--height <px>] [--selector <css>] [--viewport-only] [--jpeg [--quality <n>]]
+ *   --screenshot <out> [--width <px> [--height <px>]] [--selector <css>] [--viewport-only] [--jpeg [--quality <n>]]
  *   --eval <js> [--out <file>]    evaluate in the page (promises awaited); with --out the result is
  *                                 written to the file (strings verbatim, data: URLs decoded to bytes,
  *                                 anything else as JSON); without --out it is printed as EVAL <i>: ...
@@ -52,7 +52,7 @@ import {
 } from '../lib/aside-render';
 import type { VerifyDiagramOptions, VerifyTargetInput } from '../lib/diagram-verify';
 
-const USAGE = 'usage: gstack-render <file.html|file.svg> [--serve-root DIR] [--wait-selector SEL] [--wait-expr JS] [--wait-timeout MS] [--timeout MS] [--quiet] [--verify [--verify-width PX] [--verify-max-pixels N] [--verify-json]] (--pdf OUT [pdf opts] | --screenshot OUT [--width N] [--height N] [--selector CSS] [--jpeg] | --eval JS [--out FILE])...';
+const USAGE = 'usage: gstack-render <file.html|file.svg> [--serve-root DIR] [--wait-selector SEL] [--wait-expr JS] [--wait-timeout MS] [--timeout MS] [--quiet] [--verify [--verify-width PX] [--verify-max-pixels N] [--verify-json]] (--pdf OUT [pdf opts] | --screenshot OUT [--width N [--height N]] [--selector CSS] [--viewport-only] [--jpeg [--quality N]] | --eval JS [--out FILE])...';
 
 const argv = process.argv.slice(2);
 const hasVerifyArg = argv.some((a) => a === '--verify' || a.startsWith('--verify-'));
@@ -92,7 +92,15 @@ const num = (flag: string): number => {
   return v;
 };
 let current: RenderStep | null = null;
-const commit = () => { if (current) spec.steps.push(current); current = null; };
+const commit = () => {
+  if (current) {
+    if (current.kind === 'screenshot' && current.height !== undefined && current.width === undefined) {
+      usage('--height requires --width');
+    }
+    spec.steps.push(current);
+  }
+  current = null;
+};
 const pdfOf = (): PdfStepOptions => {
   if (!current || current.kind !== 'pdf') usage('pdf option given before --pdf');
   current.options ??= {};
@@ -165,8 +173,20 @@ for (; i < argv.length; i++) {
     case '--landscape': pdfOf().landscape = true; break;
     case '--wait-pagedjs': pdfOf().waitForPagedJs = true; break;
     // screenshot options
-    case '--width': shotOf().width = num(a); break;
-    case '--height': shotOf().height = num(a); break;
+    case '--width': {
+      const s = shotOf();
+      const w = num(a);
+      if (w <= 0) usage('--width must be > 0');
+      s.width = w;
+      break;
+    }
+    case '--height': {
+      const s = shotOf();
+      const h = num(a);
+      if (h <= 0) usage('--height must be > 0');
+      s.height = h;
+      break;
+    }
     case '--selector': shotOf().selector = take(a); break;
     case '--viewport-only': shotOf().fullPage = false; break;
     case '--jpeg': shotOf().type = 'jpeg'; break;
@@ -195,6 +215,14 @@ if (!engine.engine) {
 if (standaloneSvgVerify) {
   const dv = await import('../lib/diagram-verify');
   const verified = await dv.verifySvgFile(file, { ...verifyOpts, timeoutMs: spec.timeoutMs });
+  if (verified.summary.exitCode !== 0 && !verified.engine) {
+    const after = pickEngine();
+    if (!after.engine) {
+      console.log(after.probe.reason);
+      console.error(`ERROR: ${verified.renderError ?? after.error}`);
+      process.exit(2);
+    }
+  }
   console.log(`ENGINE=${verified.engine ?? engine.engine}`);
   if (verified.renderError) console.error(`ERROR: ${verified.renderError}`);
   for (const line of dv.formatVerifySummaryLines(verified.summary)) console.log(line);
@@ -240,14 +268,21 @@ if (standaloneSvgVerify) {
   let exitCode = 0;
   try {
     const result = await render(spec);
-    // The engine is reported from the RESULT: render() may have fallen back to
-    // gstack's own browser when Aside died mid-run, and this line must say so.
-    console.log(`ENGINE=${result.engine ?? engine.engine}`);
-    if (!result.ok) {
+    const after = !result.ok && !result.engine ? pickEngine() : null;
+    if (after && !after.engine) {
+      console.log(after.probe.reason);
+      console.error(`ERROR: ${result.error ?? after.error}`);
+      if (!quiet && result.stdout.trim()) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
+      exitCode = verify ? 2 : 1;
+    } else if (!result.ok) {
+      console.log(`ENGINE=${result.engine ?? engine.engine}`);
       console.error(`ERROR: ${result.error}`);
       if (!quiet) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
       exitCode = verify ? 2 : 1;
     } else {
+      // The engine is reported from the RESULT: render() may have fallen back to
+      // gstack's own browser when Aside died mid-run, and this line must say so.
+      console.log(`ENGINE=${result.engine ?? engine.engine}`);
       for (const out of result.outputs) {
         if (fallbackSvgPath && out === fallbackSvgPath) continue;
         console.log(`OK ${out}`);

@@ -11,7 +11,14 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { spawnSync } from '../../lib/spawn-sync';
+import {
+  decodeZipEntryPayload,
+  fdZipSource,
+  readZipCentralDirectory,
+  readZipLocalPayload,
+} from '../../lib/zip-reader';
 import type { FlakeLedgerEntry } from '../test-free-shards';
 
 // --- Clients ---
@@ -244,28 +251,237 @@ export function listWeeklyRuns(opts: { repo: string; workflow: string; branches:
   return [...runs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+const MAX_ZIP_ENTRIES = 10_000;
+const MAX_ZIP_CD_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_EXTRACTION_RATIO = 16;
+const MAX_EXTRACTED_BYTES_CEILING = 1024 * 1024 * 1024;
+const CACHE_MARKER_VERSION = 2;
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+interface CacheMarker {
+  version: typeof CACHE_MARKER_VERSION;
+  compressedBytes: number;
+  extractedBytes: number;
+}
+
+function resolveSafeZipEntryPath(rawName: string, isDir: boolean, resolvedRoot: string): { destPath: string | null; safeParts: string[] } {
+  if (!rawName || rawName.includes('\0')) throw new Error(`unsafe zip entry path: ${JSON.stringify(rawName)}`);
+  const normalized = rawName.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) throw new Error(`unsafe zip entry path: ${rawName}`);
+  const trimmed = isDir ? normalized.replace(/\/+$/, '') : normalized;
+  if (!isDir && trimmed.endsWith('/')) throw new Error(`unsafe zip entry path: ${rawName}`);
+  const rawParts = trimmed === '' ? [] : trimmed.split('/');
+  const safeParts: string[] = [];
+  for (const part of rawParts) {
+    if (part === '..') throw new Error(`unsafe zip entry path (traversal): ${rawName}`);
+    if (part === '') throw new Error(`unsafe zip entry path: ${rawName}`);
+    if (part === '.') continue;
+    if (part.includes(':')) throw new Error(`unsafe zip entry path (colon not allowed): ${rawName}`);
+    if (WINDOWS_RESERVED_NAME.test(part.replace(/[. ]+$/, ''))) throw new Error(`unsafe zip entry path (reserved name): ${rawName}`);
+    safeParts.push(part);
+  }
+  if (safeParts.length === 0) {
+    if (isDir) return { destPath: null, safeParts };
+    throw new Error(`unsafe zip entry path: ${rawName}`);
+  }
+  const firstSegment = safeParts[0]!.replace(/[. ]+$/, '').toLowerCase();
+  if (safeParts.length === 1 && (firstSegment === '.complete' || firstSegment === 'artifact.zip')) {
+    throw new Error(`unsafe zip entry path (reserved): ${rawName}`);
+  }
+  const target = path.resolve(resolvedRoot, ...safeParts);
+  const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+  if (!target.startsWith(rootPrefix)) throw new Error(`unsafe zip entry path (escapes root): ${rawName}`);
+  return { destPath: target, safeParts };
+}
+
+function extractZipFile(zipPath: string, destDir: string, maxBytes: number, maxExtractedBytes: number): { compressedBytes: number; extractedBytes: number } {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) throw new Error(`invalid maxBytes: ${maxBytes}`);
+  if (!Number.isFinite(maxExtractedBytes) || maxExtractedBytes < 0) throw new Error(`invalid maxExtractedBytes: ${maxExtractedBytes}`);
+  const fd = fs.openSync(zipPath, 'r');
+  try {
+    const compressedBytes = fs.fstatSync(fd).size;
+    if (compressedBytes > maxBytes) throw new Error(`archive exceeds size limit (${compressedBytes} > ${maxBytes} bytes)`);
+    const source = fdZipSource(fd, compressedBytes);
+    const { cdOffset, entries } = readZipCentralDirectory(source, {
+      maxEntries: MAX_ZIP_ENTRIES,
+      maxCdBytes: MAX_ZIP_CD_BYTES,
+    });
+    const resolvedRoot = fs.realpathSync(destDir);
+
+    let declaredTotal = 0;
+    const seenFiles = new Set<string>();
+    const seenDirs = new Set<string>();
+    const requiredDirs = new Set<string>();
+    const validated = entries.map(entry => {
+      if ((entry.flags & 0x0041) !== 0) throw new Error(`encrypted zip entry not supported: ${entry.name}`);
+      const hostOs = entry.versionMadeBy >>> 8;
+      const unixType = (entry.externalAttr >>> 16) & 0o170000;
+      if (unixType === 0o120000) throw new Error(`symlink zip entry rejected: ${entry.name}`);
+      if (unixType !== 0 && unixType !== 0o100000 && unixType !== 0o040000) {
+        throw new Error(`special file zip entry rejected: ${entry.name}`);
+      }
+      if ((hostOs === 0 || hostOs === 10 || hostOs === 11 || hostOs === 14) && (entry.externalAttr & 0x0400) !== 0) {
+        throw new Error(`reparse-point zip entry rejected: ${entry.name}`);
+      }
+      const isDir = entry.name.endsWith('/') || entry.name.endsWith('\\')
+        || ((hostOs === 3 || hostOs === 19) && unixType === 0o040000)
+        || ((hostOs === 0 || hostOs === 10 || hostOs === 14) && (entry.externalAttr & 0x10) !== 0 && entry.uncompressedSize === 0);
+      if (entry.method !== 0 && entry.method !== 8) throw new Error(`unsupported zip compression method ${entry.method} for ${entry.name}`);
+      if (isDir && entry.uncompressedSize !== 0) throw new Error(`corrupt zip: directory entry has payload: ${entry.name}`);
+      if (entry.method === 0 && entry.compressedSize !== entry.uncompressedSize) {
+        throw new Error(`corrupt zip: stored entry size mismatch for ${entry.name}`);
+      }
+      if (entry.uncompressedSize > maxExtractedBytes || declaredTotal > maxExtractedBytes - entry.uncompressedSize) {
+        throw new Error(`zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`);
+      }
+      declaredTotal += entry.uncompressedSize;
+      const { destPath, safeParts } = resolveSafeZipEntryPath(entry.name, isDir, resolvedRoot);
+      const relKey = safeParts.join('/').toLowerCase();
+      for (let depth = 1; depth < safeParts.length; depth++) requiredDirs.add(safeParts.slice(0, depth).join('/').toLowerCase());
+      if (isDir) {
+        if (relKey) seenDirs.add(relKey);
+      } else {
+        if (seenFiles.has(relKey)) throw new Error(`duplicate zip entry path: ${entry.name}`);
+        seenFiles.add(relKey);
+      }
+      return { entry, isDir, destPath };
+    });
+    for (const fileKey of seenFiles) {
+      if (seenDirs.has(fileKey) || requiredDirs.has(fileKey)) {
+        throw new Error(`conflicting file and directory zip entry: ${fileKey}`);
+      }
+    }
+
+    let extractedBytes = 0;
+    for (const { entry, isDir, destPath } of validated) {
+      const compressed = readZipLocalPayload(source, entry, cdOffset);
+      if (isDir) {
+        if (entry.method === 8 && compressed.length > 0) {
+          const decoded = zlib.inflateRawSync(compressed, { maxOutputLength: 1 });
+          if (decoded.length !== 0 || (zlib.crc32(decoded) >>> 0) !== entry.crc32) {
+            throw new Error(`corrupt zip: directory entry has payload: ${entry.name}`);
+          }
+        }
+        if (destPath !== null) fs.mkdirSync(destPath, { recursive: true });
+        continue;
+      }
+      const remaining = maxExtractedBytes - extractedBytes;
+      const data = decodeZipEntryPayload(compressed, entry, {
+        maxOutputBytes: remaining,
+        limitErrorMessage: `zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`,
+      });
+      extractedBytes += data.length;
+      fs.mkdirSync(path.dirname(destPath!), { recursive: true });
+      fs.writeFileSync(destPath!, data);
+    }
+    return { compressedBytes, extractedBytes };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readCacheMarker(dir: string): CacheMarker | null {
+  const markerPath = path.join(dir, '.complete');
+  try {
+    if (!fs.lstatSync(markerPath).isFile()) return null;
+    const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    if (parsed && parsed.version === CACHE_MARKER_VERSION
+      && Number.isSafeInteger(parsed.compressedBytes) && parsed.compressedBytes >= 0
+      && Number.isSafeInteger(parsed.extractedBytes) && parsed.extractedBytes >= 0) {
+      return parsed as CacheMarker;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function enforceCacheMarkerLimits(marker: CacheMarker, artifactName: string, maxBytes: number, maxExtractedBytes: number): void {
+  if (marker.compressedBytes > maxBytes) {
+    throw new Error(`unzip failed for ${artifactName}: archive exceeds size limit (${marker.compressedBytes} > ${maxBytes} bytes)`);
+  }
+  if (marker.extractedBytes > maxExtractedBytes) {
+    throw new Error(`unzip failed for ${artifactName}: zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`);
+  }
+}
+
+function publishExtractedDir(stageOut: string, dir: string, runDir: string, artifactName: string, maxBytes: number, maxExtractedBytes: number): void {
+  if (fs.existsSync(dir)) {
+    const existing = readCacheMarker(dir);
+    if (existing) {
+      enforceCacheMarkerLimits(existing, artifactName, maxBytes, maxExtractedBytes);
+      return;
+    }
+    const staleDir = path.join(runDir, `.stale-${artifactName}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    try {
+      fs.renameSync(dir, staleDir);
+      fs.rmSync(staleDir, { recursive: true, force: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+        const raced = readCacheMarker(dir);
+        if (raced) { enforceCacheMarkerLimits(raced, artifactName, maxBytes, maxExtractedBytes); return; }
+      }
+      if (code !== 'ENOENT') throw error;
+    }
+  }
+  try {
+    fs.renameSync(stageOut, dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM' || code === 'EACCES') {
+      const winner = readCacheMarker(dir);
+      if (winner) {
+        enforceCacheMarkerLimits(winner, artifactName, maxBytes, maxExtractedBytes);
+        return;
+      }
+    }
+    throw error;
+  }
+}
+
 /**
  * Download the artifacts of one run whose names match into a per-run cache
  * directory (reused on later calls) and return the extracted directories.
  * Oversized or oddly named artifacts are skipped: downloads are data only.
  */
 export function downloadRunArtifacts(opts: { repo: string; run: Pick<WeeklyRun, 'id'>; match: (name: string) => boolean; cacheDir: string;
-  fetcher?: HistoryFetcher; maxBytes?: number; artifacts?: RunArtifact[] }): string[] {
+  fetcher?: HistoryFetcher; maxBytes?: number; maxExtractedBytes?: number; artifacts?: RunArtifact[] }): string[] {
+  if (!Number.isSafeInteger(opts.run.id) || opts.run.id < 0) throw new Error(`invalid run id: ${opts.run.id}`);
   const fetcher = opts.fetcher ?? GH_HISTORY;
+  const maxBytes = opts.maxBytes ?? TRIAL_OUTCOMES_MAX_BYTES;
+  const maxExtractedBytes = opts.maxExtractedBytes ?? Math.max(maxBytes, Math.min(maxBytes * DEFAULT_MAX_EXTRACTION_RATIO, MAX_EXTRACTED_BYTES_CEILING));
+  const runDir = path.join(opts.cacheDir, `${opts.run.id}`);
   const dirs: string[] = [];
   for (const artifact of opts.artifacts ?? fetcher.listArtifacts(opts.repo, opts.run.id)) {
-    if (!opts.match(artifact.name) || !/^[A-Za-z0-9._-]+$/.test(artifact.name)) continue;
-    if (artifact.size > (opts.maxBytes ?? TRIAL_OUTCOMES_MAX_BYTES)) continue;
-    const dir = path.join(opts.cacheDir, `${opts.run.id}`, artifact.name);
-    if (!fs.existsSync(path.join(dir, '.complete'))) {
-      fs.rmSync(dir, { recursive: true, force: true });
-      fs.mkdirSync(dir, { recursive: true });
-      const zip = path.join(dir, 'artifact.zip');
+    if (!opts.match(artifact.name) || artifact.name === '.' || artifact.name === '..' || !/^[A-Za-z0-9._-]+$/.test(artifact.name)) continue;
+    if (WINDOWS_RESERVED_NAME.test(artifact.name.replace(/[. ]+$/, ''))) continue;
+    if (!Number.isFinite(artifact.size) || artifact.size < 0 || artifact.size > maxBytes) continue;
+    const dir = path.join(runDir, artifact.name);
+    const cached = readCacheMarker(dir);
+    if (cached) {
+      enforceCacheMarkerLimits(cached, artifact.name, maxBytes, maxExtractedBytes);
+      dirs.push(dir);
+      continue;
+    }
+    fs.mkdirSync(runDir, { recursive: true });
+    const stageDir = fs.mkdtempSync(path.join(runDir, `.tmp-${artifact.name}-`));
+    const zip = path.join(stageDir, 'artifact.zip');
+    const stageOut = path.join(stageDir, 'out');
+    try {
+      fs.mkdirSync(stageOut, { recursive: true });
       fetcher.downloadZip(opts.repo, artifact.id, zip);
-      const unzip = spawnSync('unzip', ['-o', '-q', zip, '-d', dir], { timeout: 120_000 });
-      if (unzip.status !== 0) throw new Error(`unzip failed for ${artifact.name}: ${String(unzip.stderr || unzip.error || '')}`);
-      fs.rmSync(zip, { force: true });
-      fs.writeFileSync(path.join(dir, '.complete'), '');
+      let stats: { compressedBytes: number; extractedBytes: number };
+      try {
+        stats = extractZipFile(zip, stageOut, maxBytes, maxExtractedBytes);
+      } catch (error) {
+        throw new Error(`unzip failed for ${artifact.name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const marker: CacheMarker = { version: CACHE_MARKER_VERSION, compressedBytes: stats.compressedBytes, extractedBytes: stats.extractedBytes };
+      fs.writeFileSync(path.join(stageOut, '.complete'), JSON.stringify(marker));
+      publishExtractedDir(stageOut, dir, runDir, artifact.name, maxBytes, maxExtractedBytes);
+    } finally {
+      fs.rmSync(stageDir, { recursive: true, force: true });
     }
     dirs.push(dir);
   }
@@ -278,7 +494,7 @@ export function filesUnder(dir: string, match: (base: string) => boolean): strin
   return (fs.readdirSync(dir, { recursive: true }) as string[])
     .filter(name => match(path.basename(name)))
     .map(name => path.join(dir, name))
-    .filter(full => fs.statSync(full).isFile());
+    .filter(full => { try { return fs.lstatSync(full).isFile(); } catch { return false; } });
 }
 
 // --- Free-lane flake ledgers (W7a) ---

@@ -20,6 +20,8 @@ import { TEMP_DIR } from './platform';
 import { reassertDevice, refuseWhileDevice, screenshotTab } from './device-emulation';
 import { resolveConfig } from './config';
 import { filterSessionCookies } from './session-persist';
+import { didCommandResultNotReachPage, isProvablyReadOnlyCommand } from './error-diagnostics';
+import { containsNestedRunCode } from './run-code-constants';
 import type { Frame } from 'playwright';
 
 /**
@@ -315,7 +317,7 @@ function buildPdfOptions(parsed: ParsedPdfArgs): Record<string, unknown> {
 export interface MetaCommandOpts {
   chainDepth?: number;
   /** Callback to route subcommands through the full security pipeline (handleCommandInternal) */
-  executeCommand?: (body: { command: string; args?: string[]; tabId?: number }, tokenInfo?: TokenInfo | null) => Promise<{ status: number; result: string; json?: boolean }>;
+  executeCommand?: (body: { command: string; args?: string[]; tabId?: number }, tokenInfo?: TokenInfo | null) => Promise<{ status: number; result: string; json?: boolean; didNotReachPage?: boolean }>;
   /** The port the daemon is listening on (needed by `$B skill run` to point spawned scripts at the daemon). */
   daemonPort?: number;
 }
@@ -388,6 +390,10 @@ export async function handleMetaCommand(
       const innerRaw = args[0];
       const innerName = canonicalizeCommand(innerRaw);
       const innerArgs = args.slice(1);
+
+      if (containsNestedRunCode(innerName, innerArgs, canonicalizeCommand)) {
+        throw new Error('RUN_CODE_NESTED: run-code cannot be nested inside tab-each. Target one tab directly with $B run-code --tab-id <N>.');
+      }
 
       // Scope check the inner command before fanning out, so a single
       // permission failure aborts the whole batch instead of partially
@@ -607,18 +613,20 @@ export async function handleMetaCommand(
       const originalViewport = page.viewportSize();
       const results: string[] = [];
 
-      for (const vp of viewports) {
-        await page.setViewportSize({ width: vp.width, height: vp.height });
-        const screenshotPath = `${prefix}-${vp.name}.png`;
-        validateOutputPath(screenshotPath);
-        await page.screenshot({ path: screenshotPath, fullPage: true });
-        await guardScreenshotPath(screenshotPath);
-        results.push(`${vp.name} (${vp.width}x${vp.height}): ${screenshotPath}`);
-      }
-
-      // Restore original viewport
-      if (originalViewport) {
-        await page.setViewportSize(originalViewport);
+      try {
+        for (const vp of viewports) {
+          await page.setViewportSize({ width: vp.width, height: vp.height });
+          const screenshotPath = `${prefix}-${vp.name}.png`;
+          validateOutputPath(screenshotPath);
+          await page.screenshot({ path: screenshotPath, fullPage: true });
+          await guardScreenshotPath(screenshotPath);
+          results.push(`${vp.name} (${vp.width}x${vp.height}): ${screenshotPath}`);
+        }
+      } finally {
+        // Restore original viewport even if a screenshot throws mid-loop
+        if (originalViewport) {
+          await page.setViewportSize(originalViewport).catch(() => {});
+        }
       }
 
       return results.join('\n');
@@ -656,6 +664,11 @@ export async function handleMetaCommand(
         return { rawName, name, args: cmdArgs };
       });
 
+      // Preflight-reject nested run-code (including inside nested tab-each/chain) BEFORE executing step 0.
+      if (commands.some(c => containsNestedRunCode(c.name, c.args, canonicalizeCommand))) {
+        throw new Error('RUN_CODE_NESTED: run-code cannot be nested inside chain. Run $B run-code directly outside chain.');
+      }
+
       // Pre-validate ALL subcommands against the token's scope before executing any.
       // Uses canonical name so aliases don't bypass scope checks.
       if (tokenInfo && tokenInfo.clientId !== 'root') {
@@ -675,12 +688,16 @@ export async function handleMetaCommand(
       // events (chain emits 1 event), increment chain depth (recursion guard).
       const executeCmd = opts?.executeCommand;
       const results: string[] = [];
+      const completedSteps: string[] = [];
+      let mutatingActionsCompleted = 0;
       let lastWasWrite = false;
+      let chainFailed = false;
 
       if (executeCmd) {
         // Full security pipeline via handleCommandInternal.
         // Pass rawName so the server's own canonicalization is a no-op (already canonical).
-        for (const c of commands) {
+        for (let i = 0; i < commands.length; i++) {
+          const c = commands[i];
           const cr = await executeCmd(
             { command: c.name, args: c.args },
             tokenInfo,
@@ -688,13 +705,37 @@ export async function handleMetaCommand(
           const label = c.rawName === c.name ? c.name : `${c.rawName}→${c.name}`;
           if (cr.status === 200) {
             results.push(`[${label}] ${cr.result}`);
+            completedSteps.push(label);
+            if (!isProvablyReadOnlyCommand(c.name, c.args)) {
+              mutatingActionsCompleted++;
+            }
+            lastWasWrite = WRITE_COMMANDS.has(c.name);
           } else {
-            // Parse error from JSON result
+            // Parse error from JSON result and fail-fast without running remaining steps.
             let errMsg = cr.result;
             try { errMsg = JSON.parse(cr.result).error || cr.result; } catch (err: any) { if (!(err instanceof SyntaxError)) throw err; }
             results.push(`[${label}] ERROR: ${errMsg}`);
+
+            const stepDidNotReachPage = didCommandResultNotReachPage(cr, c.name, c.args);
+            const safeToRetry = mutatingActionsCompleted === 0 && stepDidNotReachPage;
+            const skippedCount = commands.length - i - 1;
+            const completedSummary = completedSteps.length > 0
+              ? `${completedSteps.length} (${completedSteps.join(', ')})`
+              : '0 (none)';
+            const retryReason = safeToRetry
+              ? 'no mutating actions ran and failed step did not reach the page'
+              : mutatingActionsCompleted > 0
+                ? `${mutatingActionsCompleted} prior mutating action${mutatingActionsCompleted === 1 ? '' : 's'} completed; inspect page state before retrying`
+                : `failed step "${label}" may have reached or mutated the page; inspect page state before retrying`;
+
+            results.push(
+              `[chain] FAILED at step ${i + 1}/${commands.length} (${label}); skipped ${skippedCount} remaining step${skippedCount === 1 ? '' : 's'}\n` +
+              `actions_completed: ${completedSummary}\n` +
+              `safe_to_retry: ${safeToRetry} (${retryReason})`,
+            );
+            chainFailed = true;
+            break;
           }
-          lastWasWrite = WRITE_COMMANDS.has(c.name);
         }
       } else {
         // No fallback dispatcher. The old direct-dispatch branch here
@@ -706,9 +747,9 @@ export async function handleMetaCommand(
         throw new Error('chain requires the browse server (no executeCommand context)');
       }
 
-      // Wait for network to settle after write commands before returning
-      if (lastWasWrite) {
-        await bm.getPage().waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      // Wait for network to settle (domcontentloaded only — never block 2s on polling/SSE)
+      if (!chainFailed && lastWasWrite) {
+        await bm.getPage().waitForLoadState('domcontentloaded', { timeout: 2000 }).catch(() => {});
       }
 
       return results.join('\n\n');
@@ -788,9 +829,11 @@ export async function handleMetaCommand(
       if (bm.getConnectionMode() !== 'headed') {
         return 'Not in headed mode — nothing to disconnect.';
       }
-      // Signal that we want a restart in headless mode
+      // Signal that we want a restart in headless mode.
+      // Return the acknowledgement before shutting down so the HTTP 200
+      // response flushes to the CLI instead of resetting the connection (#5422).
       console.log('[browse] Disconnecting headed browser. Restarting in headless mode.');
-      await shutdown();
+      setTimeout(() => { void shutdown(); }, 25).unref?.();
       return 'Disconnected. Server will restart in headless mode on next command.';
     }
 

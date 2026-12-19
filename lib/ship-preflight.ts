@@ -17,10 +17,14 @@ import { reviewPlanTimeoutMs } from './review-collect';
 import { classifyDiff } from './review-depth';
 import { wtreeFingerprint } from './script-invocation';
 import { audit } from './ship-audit';
+import { branchPreflightLines, readBranchRoundSummary, recordExternalPrHistory } from './branch-review-rounds';
+import { parsePlanHistoryArgs } from './branch-review-starts';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
+import { isLabSession } from './lab-provenance';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
-import { bin, binAsync, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
+import { bin, binAsync, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
+import { isWtreeCachePath } from './wtree-cache';
 
 export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Step 5's pregate and lanes in one call (ship/SKILL.md)
 
@@ -48,7 +52,7 @@ export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Ste
       a base that names no commit stops with SHIP_BASE_UNKNOWN instead of an empty diff
       (CONTEXT, TODOS, COVERAGE_MAP, Coverage, PLAN_*, READER: coverage=needed|none plan=needed|none)
 
-Prints at most 30 lines: BRANCH, STATUS, DIFF, PR/CARRY, APPLE, SCOPE, MERGE, DISTRIBUTION, POLICY,
+Prints at most 30 lines: BRANCH, STATUS, UNTRACKED_CACHE/UNTRACKED (when present), DIFF, PR/CARRY, APPLE, SCOPE, MERGE, DISTRIBUTION, POLICY,
 RUNTIME_LINES, PREGATE (with up to three PREGATE_DETAIL lines when it does not pass), LANES, CI_RECORD_TIMEOUT (when a lane is mapped), one LANE line per lane
 (a lane the base maps in .gstack/pregate.json ship_lanes_from is carried from a verified CI run at this exact clean tree:
 LANE: <label> carried run=<id>/<attempt> tests_ran=<n>, else CI_CARRY: none (<reason>) and STOP: SHIP_LANE_NOT_CARRIED, or with
@@ -69,12 +73,31 @@ const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
  * is ended first (endClosedRun, GST-4109); one whose ledger is still open keeps blocking.
  */
 function shipRunClear(cwd: string, base: string, run: string | undefined, r: Report): boolean {
-  const ended = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(process.env));
+  const ended = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(process.env), process.env);
   if (ended) r.add(ended);
-  const read = readRunRecord(cwd);
+  const read = readRunRecord(cwd, undefined, process.env);
   const open = openRun(read);
   if (open && (open.state !== 'stopped' || !run)) {
     r.stop(`/ship run ${open.run} is open on this checkout and past its preflight (${read.file}; ${open.detail}): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish`);
+    return false;
+  }
+  // Keep run-record writes channel-isolated, but never merge origin/<base> under an active run from the opposite channel.
+  const otherChannel = isLabSession(process.env) ? 'stable' : 'lab';
+  const otherEnv: NodeJS.ProcessEnv = otherChannel === 'lab'
+    ? { ...process.env, GSTACK_LAB_ACTIVE: 'lab' }
+    : { ...process.env, GSTACK_LAB_ACTIVE: '' };
+  // Stable may auto-close an already-closed lab run; lab sessions keep stable run records strictly read-only.
+  if (otherChannel === 'lab') {
+    const otherEnded = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(otherEnv), otherEnv);
+    if (otherEnded) r.add(otherEnded);
+  }
+  const otherRead = readRunRecord(cwd, undefined, otherEnv);
+  const otherOpen = openRun(otherRead);
+  if (otherOpen && otherOpen.state !== 'stopped') {
+    const channelHint = otherChannel === 'lab'
+      ? otherOpen.detail.replace(/gstack-ship-run abandon /, 'gstack-ship-run abandon --channel lab ')
+      : 'switch back to stable (unset GSTACK_LAB_ACTIVE) to finish or abandon the stable /ship run';
+    r.stop(`/ship run ${otherOpen.run} is open on this checkout in the ${otherChannel} channel (${otherRead.file}; ${channelHint}): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish`);
     return false;
   }
   if (run && read.kind === 'record' && read.record.run === run) {
@@ -96,6 +119,23 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   if (!shipRunClear(cwd, base, run, r)) return false;
   const status = git(cwd, ['status', '--porcelain']).stdout.split('\n').filter(Boolean);
   r.add(`STATUS: modified=${status.filter(l => !l.startsWith('??')).length} untracked=${status.filter(l => l.startsWith('??')).length} (uncommitted changes ship with this run)`);
+  const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (topRes.status !== 0) {
+    r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const top = topRes.stdout.replace(/\r?\n$/, '') || cwd;
+  const cacheLs = git(top, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']);
+  if (cacheLs.status !== 0) {
+    r.stop(`git ls-files failed while scanning untracked files: ${firstLine(cacheLs.stderr) || `exit ${cacheLs.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const untrackedCache = cacheLs.stdout.split('\0').filter(p => p && isWtreeCachePath(p));
+  if (untrackedCache.length) {
+    r.add(`UNTRACKED_CACHE: ${short(untrackedCache, 8)}`);
+    r.stop(`untracked cache artifacts in the working tree (${short(untrackedCache, 8)}): Step 16 refuses uncommitted files outside release metadata; delete them, or add them to .gitignore or .git/info/exclude, then rerun`);
+    return false;
+  }
   const fetch = git(cwd, ['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], 300_000);
   if (fetch.status !== 0) { r.stop(`git fetch origin ${base} failed: ${firstLine(fetch.stderr)}; restore access first`); return false; }
   const remoteHead = git(cwd, ['ls-remote', '--symref', 'origin', 'HEAD'], 60_000);
@@ -108,8 +148,16 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   r.add(`DIFF: ${stat || 'no changes'}; commits=${commits || 0}${lines > 200 ? '; over 200 lines: recommend /plan-eng-review or /autoplan' : ''}`);
   const pr = hostedOrigin(cwd) ? gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty']) : null;
   const n = pr?.stdout.trim() ?? '';
-  if (!pr) r.add('PR: not checked (origin is a local path, not a hosted remote gh can map; Step 0 uses git-native commands)');
-  else if (pr.status !== 0) r.add(`CARRY: not checked (gh pr list failed: ${firstLine(pr.stderr)})`);
+  const addBranchHistory = () => {
+    try {
+      const summary = readBranchRoundSummary(cwd, process.env);
+      if (summary && (summary.rounds > 0 || summary.unconsumed_starts.length > 0)) for (const l of branchPreflightLines(summary)) r.add(l);
+    } catch (e: unknown) {
+      r.add(`PR_REVIEW_ROUTE: first (branch round ledger unreadable: ${(e as Error)?.message ?? String(e)})`);
+    }
+  };
+  if (!pr) { r.add('PR: not checked (origin is a local path, not a hosted remote gh can map; Step 0 uses git-native commands)'); addBranchHistory(); }
+  else if (pr.status !== 0) { r.add(`CARRY: not checked (gh pr list failed: ${firstLine(pr.stderr)})`); addBranchHistory(); }
   else if (/^\d+$/.test(n)) {
     if (!prSized(cwd, base, n, r)) return false;
     const carry = bin(cwd, 'gstack-ship-receipt', ['carry', '--pr', n, '--base', base, '--dry-run'], 120_000);
@@ -120,9 +168,24 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
     const hist = bin(cwd, 'gstack-ship-receipt', ['history', '--pr', n, '--base', base, ...(run ? ['--run', run] : [])], 120_000);
     const histLines = hist.stdout.split('\n').filter(l => /^PR_REVIEW_(HISTORY|FLAGS|ROUTE|RUN_USED): /.test(l));
     histLines.forEach(l => r.add(l));
+    const flagsLine = histLines.find(l => l.startsWith('PR_REVIEW_FLAGS: '));
+    if (flagsLine) {
+      const parsedFlags = parsePlanHistoryArgs(flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim().split(/\s+/));
+      if (parsedFlags.priorRounds > 0 || parsedFlags.priorFull > 0) {
+        const persisted = recordExternalPrHistory(cwd, process.env, { priorRounds: parsedFlags.priorRounds, priorFull: parsedFlags.priorFull });
+        if (!persisted.ok) { r.stop(`could not persist PR #${n} review history (${flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim()}) into branch round ledger: ${persisted.error}`); return false; }
+      }
+    }
     const reused = histLines.find(l => l.startsWith('PR_REVIEW_RUN_USED: '));
     if (reused) { r.stop(`${reused.slice('PR_REVIEW_RUN_USED: '.length)} in PR #${n}'s body: a run id names one /ship run, so each head's rounds count once; start this /ship with a new --run id (gstack-evals#406)`); return false; }
-    if (hist.status !== 0 || !histLines.some(l => l.startsWith('PR_REVIEW_FLAGS: '))) r.add('PR_REVIEW_FLAGS: --prior-rounds 0').add(`PR_REVIEW_ROUTE: first (history unavailable: ${firstLine(hist.stderr) || `gstack-ship-receipt history exit ${hist.status}`}; the plan counts this run's rounds only)`);
+    if (hist.status !== 0 || !histLines.some(l => l.startsWith('PR_REVIEW_FLAGS: '))) {
+      const localSummary = (() => { try { return readBranchRoundSummary(cwd, process.env); } catch { return null; } })();
+      if (localSummary && (localSummary.rounds > 0 || localSummary.unconsumed_starts.length > 0)) {
+        for (const l of branchPreflightLines(localSummary)) r.add(l);
+      } else {
+        r.add('PR_REVIEW_FLAGS: --prior-rounds 0').add(`PR_REVIEW_ROUTE: first (history unavailable: ${firstLine(hist.stderr) || `gstack-ship-receipt history exit ${hist.status}`}; the plan counts this run's rounds only)`);
+      }
+    }
     if (line.startsWith('CARRY: would carry')) {
       r.next(`carry route (Step 1.4): fix what the base merge broke (CHANGELOG, size caps), commit, gstack-ship-release push --branch ${branch} --early, gstack-ci-carry wait --base ${base} (CI_CARRY: none is not a stop), gstack-pregate --allow-repo-commands, then gstack-ship-receipt carry --pr ${n} --base ${base} --pregate .gstack/tmp/pregate.json`);
       return false;
@@ -131,7 +194,7 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
       r.next(`carry route (Step 1.4): the base edited context next to reviewed hunks: fix what the base merge broke (CHANGELOG, size caps), commit and push; then gstack-ship-receipt carry --pr ${n} --base ${base} writes the packet for that head; one scoped reader (not a review round) reads it; gstack-pregate --allow-repo-commands, then carry again with --scoped-review <record.json> --pregate .gstack/tmp/pregate.json; a blocking finding runs Steps 2-16`);
       return false;
     }
-  } else r.add('PR: none open');
+  } else { r.add('PR: none open'); addBranchHistory(); }
   const apple = git(cwd, ['ls-files', '--', '*.xcodeproj/*', '*.xcworkspace/*', 'Package.swift']).stdout.split('\n').filter(Boolean).map(p => p.replace(/(\.xcodeproj|\.xcworkspace)\/.*$/, '$1'));
   if (apple.length) r.add(`APPLE: ${short([...new Set(apple)], 3)}`).next('Step 0.9: for an App Store/TestFlight ask, confirm the app target and follow apple-release.md; otherwise ignore');
   const scope = bin(cwd, 'gstack-diff-scope', [`origin/${base}`], 60_000).stdout;
@@ -205,6 +268,22 @@ function merge(cwd: string, base: string, r: Report): boolean {
       .next('Step 2: read each candidate (and manifests for new binaries or exports); a new distributable without a pipeline needs Step 2\'s question');
   }
   r.add(`POLICY: ${['bump', 'queue_mode', 'review_scope', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
+  const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (topRes.status !== 0) {
+    r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const top = topRes.stdout.replace(/\r?\n$/, '') || cwd;
+  const release = releasePaths(policy, top, 'HEAD', base);
+  const untrackedLs = git(top, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']);
+  if (untrackedLs.status !== 0) {
+    r.stop(`git ls-files failed while listing untracked files: ${firstLine(untrackedLs.stderr) || `exit ${untrackedLs.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const nonReleaseUntracked = untrackedLs.stdout.split('\0').filter(p => p && !isWtreeCachePath(p) && !release.includes(p));
+  if (nonReleaseUntracked.length) {
+    r.add(`UNTRACKED: ${short(nonReleaseUntracked, 8)} (non-ignored untracked file(s) outside release metadata: Step 9 binds them into the reviewed tree and Step 16 refuses uncommitted files; commit intended files in Step 15, or remove / add unintended ones to .gitignore or .git/info/exclude before Step 9)`);
+  }
   const planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preflight-plan-'));
   let runtime = 'unknown';
   try {

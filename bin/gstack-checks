@@ -4,20 +4,20 @@
  */
 import { spawnSync } from 'node:child_process';
 import { boundFailureLines, cancelActive } from '../lib/pregate/supervise';
-import { MAX_FAIL_LINES, QUICK_RED_LINES, TESTS, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, quickLine, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
+import { MAX_FAIL_LINES, QUICK_RED_LINES, TESTS, formatLocalRunner, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, quickLine, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
 
 const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
 
   detect                 list the checks run would execute and whether they are trusted (reads files only)
   detect --for health    /health's dimensions: DIMENSION <name> <command>  (<source>), or DIMENSION <name> none
-                         (<reason>); a CLAUDE.md Health Stack section wins (reads files and PATH only)
+                         (<reason>); a Health Stack section in CLAUDE.md, AGENTS.md, or GEMINI.md wins (reads files and PATH only)
   trust                  trust the current command set for this repo (checks, the pregate runner and its
                          selection manifest commands); any change to one of them needs trust again
   run [--only a,b] [--allow-repo-commands] [--timeout <s>]
                          run the checks and the tests pregate selects for the change; one line per check:
-                         CHECK <name> PASS|FAIL|ZERO_RUN|UNMAPPED|TOO_BROAD|ENV|TIMEOUT|INCOMPLETE <secs>
-  status                 READY_FOR_SHIP when the last run passed every check at this tree, else NOT_READY;
-                         runs nothing
+                         CHECK <name> PASS|DEFERRED|FAIL|ZERO_RUN|UNMAPPED|TOO_BROAD|ENV|TIMEOUT|INCOMPLETE <secs>
+  status                 READY_FOR_SHIP when the last run passed every check at this tree (or READY_LOCAL
+                         under local-fallback without remote base policy), else NOT_READY; runs nothing
   quick [--timeout <s>]  the pre-commit pass: run's checks and tests with no consent prompt, ending with one line,
                          VERIFY PASS|FAIL|skipped: <what>; untrusted commands or no pregate context
                          skip instead of stopping; exit 1 only on FAIL, and a TIMEOUT
@@ -91,14 +91,22 @@ async function main(argv: string[]): Promise<number> {
   if (verb === 'detect') {
     for (const c of l.checks) process.stdout.write(`CHECK ${c.name} ${c.command}${c.body ? ` (runs: ${c.body})` : ''}  (${c.source})\n`);
     if (!l.checks.length) process.stdout.write('CHECKS: tests only (no gstack:verify: line, Health Stack section or manifest check)\n');
-    const selection = Object.values(l.ctx.config.selection ?? {});
-    process.stdout.write(`TESTS pregate selection against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${l.ctx.config.runner ?? 'detected per file'}${selection.length ? `; selection commands: ${selection.join(' | ')}` : ''})\n`);
+    if (l.localFallback) {
+      const tr = l.localFallback.testRunner;
+      const extra = l.localFallback.extraRunners;
+      const baseLabel = tr ? `${formatLocalRunner(tr)}  (${tr.source})` : 'detected per file';
+      const runnerLabel = extra.length ? `${baseLabel}; per-file: ${extra.join(' | ')}` : baseLabel;
+      process.stdout.write(`TESTS local fallback against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${runnerLabel})\n`);
+    } else {
+      const selection = Object.values(l.ctx.config.selection ?? {});
+      process.stdout.write(`TESTS pregate selection against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${l.ctx.config.runner ?? 'detected per file'}${selection.length ? `; selection commands: ${selection.join(' | ')}` : ''})\n`);
+    }
     process.stdout.write(`TRUST ${trusted ? 'trusted' : 'untrusted (run gstack-checks trust after the user agrees, or pass --allow-repo-commands)'}\n`);
     return 0;
   }
   if (verb === 'trust') {
-    recordTrust(root, l.set, l.checks, l.ctx.config);
-    process.stdout.write(`gstack-checks: trusted ${l.checks.length} check(s) and the pregate test commands for ${root}\n`);
+    recordTrust(root, l.set, l.checks, l.ctx.config, process.env, l.localFallback?.testRunner, l.localFallback?.extraRunners);
+    process.stdout.write(`gstack-checks: trusted ${l.checks.length} check(s) and the ${l.localFallback ? 'local fallback' : 'pregate'} test commands for ${root}\n`);
     return 0;
   }
   if (verb === 'status') {
@@ -109,7 +117,13 @@ async function main(argv: string[]): Promise<number> {
   if (!trusted && !args.includes('--allow-repo-commands')) {
     process.stderr.write(`gstack-checks: these commands are not trusted for ${root}; nothing was run (CHECKS_CONSENT_REQUIRED)\n`);
     for (const c of l.checks) process.stderr.write(`  ${c.name}: ${c.command}\n`);
-    process.stderr.write(`  tests: ${l.ctx.config.runner ?? 'the runner pregate detects'} on the files pregate selects${Object.keys(l.ctx.config.selection ?? {}).length ? ' (and its selection manifest commands)' : ''}\n`);
+    const tr = l.localFallback?.testRunner;
+    process.stderr.write(tr
+      ? `  tests: ${formatLocalRunner(tr)} (${tr.source})\n`
+      : `  tests: ${l.ctx.config.runner ?? 'the runner pregate detects'} on the files pregate selects${Object.keys(l.ctx.config.selection ?? {}).length ? ' (and its selection manifest commands)' : ''}\n`);
+    if (l.localFallback?.extraRunners.length) {
+      process.stderr.write(`  tests (per-file): ${l.localFallback.extraRunners.join(' | ')}\n`);
+    }
     process.stderr.write('fix: ask the user, then gstack-checks trust; or pass --allow-repo-commands when the session was launched to run them\n');
     return 3;
   }
@@ -119,11 +133,22 @@ async function main(argv: string[]): Promise<number> {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { cancelActive(); process.exit(signal === 'SIGINT' ? 130 : 143); });
   const { outcomes, ledger } = await runChecks(l, { root, only, timeoutMs: timeoutS * 1000, maxFailLines: MAX_FAIL_LINES });
   for (const o of outcomes) {
-    process.stdout.write(`CHECK ${o.name} ${o.verdict} ${(o.ms / 1000).toFixed(1)}s${o.verdict === 'PASS' ? '' : `  ${o.detail}`}\n`);
+    const passNote = o.verdict === 'PASS' ? (o.detail && (/\b\d+\s+skipped\b/.test(o.detail) || (o.unsupported?.length ?? 0) > 0) ? `  ${o.detail}` : '') : `  ${o.detail}`;
+    process.stdout.write(`CHECK ${o.name} ${o.verdict} ${(o.ms / 1000).toFixed(1)}s${passNote}\n`);
     if (o.verdict !== 'PASS') { for (const line of (o.lines.length > MAX_FAIL_LINES ? boundFailureLines(o.lines, MAX_FAIL_LINES) : o.lines)) process.stdout.write(`  | ${line}\n`); if (o.log) process.stdout.write(`  log: ${o.log}\n`); }
   }
-  if (ledger.notCovered.length) process.stdout.write(`NOT_COVERED ${ledger.notCovered.join(' ')} (platform lanes /ship's pregate owns)\n`);
-  if (outcomes.every(o => o.verdict === 'PASS')) return 0;
+  if (ledger.notCovered.length) {
+    const unsupSet = new Set(ledger.unsupported ?? []);
+    const unsup = ledger.notCovered.filter(x => unsupSet.has(x));
+    const ci = ledger.notCovered.filter(x => !unsupSet.has(x));
+    const note = unsup.length && ci.length
+      ? `not run here; unsupported by declared runner, not owned by CI: ${unsup.join(', ')}; deferred/platform CI tiers /ship's pregate owns: ${ci.join(', ')}`
+      : unsup.length
+        ? 'not run here; unsupported by declared runner, not owned by CI'
+        : "not run here; deferred/platform CI tiers /ship's pregate owns";
+    process.stdout.write(`NOT_COVERED ${ledger.notCovered.join(' ')} (${note})\n`);
+  }
+  if (outcomes.every(o => o.verdict === 'PASS' || o.verdict === 'DEFERRED')) return 0;
   return outcomes.some(o => o.verdict === 'FAIL' || o.verdict === 'ZERO_RUN' || o.verdict === 'UNMAPPED' || o.verdict === 'TOO_BROAD' || o.verdict === 'INCOMPLETE') ? 1 : 2;
 }
 

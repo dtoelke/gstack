@@ -7,7 +7,7 @@ session or edits the host's native configuration.
 
 | Tier | Default job | Anthropic | OpenAI |
 | --- | --- | --- | --- |
-| `frontier` | Independent plan review | `claude-fable-5-2` | `gpt-6.2-astra` |
+| `frontier` | Independent plan review | `claude-fable-5-2` | `gpt-6.3-astra` |
 | `smart` | Implementation recommendation | `claude-opus-5-5` | `gpt-6.2-sol` |
 
 Each entry is the newest model of its family, read from `lib/model-families.ts`,
@@ -49,7 +49,7 @@ Choose the less expensive review tier, then inspect the effective result:
 Pin a provider's model within a tier, or reset a pin to the shipped default:
 
 ```bash
-"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6.2-astra
+"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6.3-astra
 "$GSTACK_ROOT/bin/gstack-config" set model_frontier_claude claude-fable-5-2
 "$GSTACK_ROOT/bin/gstack-config" unset model_frontier_openai
 "$GSTACK_ROOT/bin/gstack-config" unset plan_review_tier
@@ -209,7 +209,7 @@ a different provider family than the model that authored the work — never the
 same family reviewing itself. When an Anthropic model authors UX/UI work (for
 example `ux_design_model: fable` resolving to `anthropic/claude-fable-5-2`),
 cross-family reviewers must resolve to a non-Anthropic family (OpenAI or Google,
-such as `openai/gpt-6.2-astra` or `google/gemini-4-neon`), never Anthropic.
+such as `openai/gpt-6.3-astra` or `google/gemini-4-neon`), never Anthropic.
 Likewise, a Google authoring model pairs with Anthropic or OpenAI reviewers, and
 an OpenAI authoring model pairs with Anthropic or Google reviewers.
 `gstack-models resolve --role ux_design` (and `--role design`) prints both
@@ -218,7 +218,7 @@ this cross-family constraint and the UI-only vs backend `scope` alongside its
 `primary`, and `recommended`). For pre-handoff UI visual checks
 (`gstack-first-use visual-gate`), Anthropic-authored UI requires at least two
 distinct recognized non-Anthropic visual judge families — recommended
-`google/gemini-4-carbon` + `openai/gpt-6.2-astra` — with every judge bound to
+`google/gemini-4-carbon` + `openai/gpt-6.3-astra` — with every judge bound to
 `build_fingerprint` and captured `screenshot_sha256s`, failing closed if any
 judge shares the UI builder's provider family or uses an unrecognized model
 family.
@@ -246,6 +246,31 @@ maps each family to the id in its table (today they agree: `opus` is
 `anthropic/claude-opus-5-5` and `fable` is `anthropic/claude-fable-5-2`).
 Anything it can't use means the session keeps its own model (or falls back to
 `agent_model` for UX/design) and says so.
+
+### Task-class routing defaults
+
+Outside explicit user pins, eval subjects, and UX/UI specialist work, route
+engineering work by task class and actual execution host without adding a second
+router or extra gates:
+
+| Task class | Default route | Host & execution rule |
+| --- | --- | --- |
+| Routine Capy work, bounded bugs, and production reviews | `google/gemini-4-neon` (`xhigh` reasoning) via `agent_model` | Default for Capy engineering threads, bounded bug fixes, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol. |
+| Mechanical Step 11 cross-family `outside-voice` (`COLLECT_SAME_FAMILY`) and `cyber_policy` retry fallback | `anthropic/claude-opus-5-5` | Used solely when Step 11 requires a non-Google second family (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback). |
+| Explicit local Codex execution host (`gstack-crew --harness codex`) | Explicitly requested model (e.g. `openai/gpt-6.3-astra` at `high` reasoning effort) in **Codex** | **Codex is the actual execution host, not just a model label** (only when explicitly requested on an installed, authenticated `codex` CLI; unattended Codex workers pin `model_reasoning_effort="high"`). When the Codex host is unavailable, keep the applicable existing route and note the host gap in the run report instead of silently swapping. |
+| Hard problem (complementary parallel split) | Complementary parallel split: **implementer vs. independent breaker** | Assign parallel voices to **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change, and never auto-select Astra on Capy. |
+
+**Boundaries that stay unchanged:**
+
+- **No mid-run model flips:** pick the route for the task at start; do not swap
+  models mid-run on an in-flight lane (escalations follow the existing bounded
+  handoff path below).
+- **Existing escalation, specialist, review, eval, and budget rules stay
+  intact:** hard-task preflight, file ownership, and deterministic
+  auto-escalation (`gstack-models classify`), UX/UI specialist routing
+  (`ux_design_model`, such as `anthropic/claude-fable-5-2`), family-independent
+  `/gstack-ship` cross-family review, eval-subject immunity, frozen work and
+  benchmarks, and existing spend ceilings are all preserved unchanged.
 
 ### When to pay for the frontier tier
 
@@ -318,10 +343,10 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 
 | Available providers | Blind read-only audit (`<$5`) | Core build / coding | Parallel slices | Review |
 | --- | --- | --- | --- | --- |
-| Multi-provider (Anthropic + OpenAI + Google) | `claude-fable-5-2`, `gpt-6.2-astra`, `gemini-4-carbon` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.2-astra` |
-| Claude + Codex (Anthropic + OpenAI) | `claude-fable-5-2`, `gpt-6.2-astra` | `claude-fable-5-2` | none | `gpt-6.2-astra` |
+| Multi-provider (Anthropic + OpenAI + Google) | `claude-fable-5-2`, `gpt-6.3-astra`, `gemini-4-carbon` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.3-astra` |
+| Claude + Codex (Anthropic + OpenAI) | `claude-fable-5-2`, `gpt-6.3-astra` | `claude-fable-5-2` | none | `gpt-6.3-astra` |
 | Claude-only (Anthropic) | `claude-fable-5-2` | `claude-fable-5-2` (from `claude-opus-5-5`, strict scope cap) | none | `claude-fable-5-2` |
-| Codex-only (OpenAI) | `gpt-6.2-astra` | `gpt-6.2-astra` (from `gpt-6.2-sol`) | none | `gpt-6.2-astra` |
+| Codex-only (OpenAI) | `gpt-6.3-astra` | `gpt-6.3-astra` (from `gpt-6.2-sol`) | none | `gpt-6.3-astra` |
 
 ### CLI and JSON output
 
@@ -355,7 +380,7 @@ Pass `--builder-provider <anthropic|openai|google|particle|deepseek>` when class
 when a third provider is available, the original builder (e.g. `google/gemini-4-carbon` in
 multi-provider mode for an OpenAI builder). Google never reviews a Google builder: in
 2-provider `anthropic,google` or `openai,google` mode with `--builder-provider google`,
-review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.2-astra`) with
+review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.3-astra`) with
 `review_cross_family: false`.
 
 ### Guardrails
@@ -370,7 +395,7 @@ Cross-modal evaluations of plans, specs, designs, docs, and writing keep all
 three frontier provider families seated together on the judge panel:
 
 - **Anthropic:** `anthropic/claude-opus-5-5` (or `anthropic/claude-fable-5-2`)
-- **OpenAI:** `openai/gpt-6.2-astra`
+- **OpenAI:** `openai/gpt-6.3-astra`
 - **Google (read-only judge):** `google/gemini-4-carbon`
 
 Keep `google/gemini-4-carbon` seated alongside the Anthropic and OpenAI frontier
@@ -403,11 +428,45 @@ stored setting, then the default each gate ships with.
 
 Levels: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. Support is
 model-dependent, so an unsupported level for your model fails at request time
-through the usual model error. An invalid value never reaches Codex:
+through the usual model error. `persistent` is intentionally excluded from
+`codex_effort` because `codex_effort` governs read-only outside reviews where
+Persistent mode is unsupported. An invalid value never reaches Codex:
 `gstack-config set` rejects it, and `gstack-codex-probe run-with-timeout --effort
 <default>` (which resolves the order above and appends the flag) stops the call
 before anything is sent, naming the source to fix. `gstack-codex-probe
 check-effort <default>` prints the same resolution without a call.
+
+### Persistent mode guardrail
+
+Codex Persistent mode (`model_reasoning_effort = "persistent"` on `gpt-6.3-astra`)
+uses an auto-renewing 24-hour deadline with no USD cap and can keep iterating past
+green tests on routine edits, ports, or reviews. gstack therefore does not
+proactively prompt users to enable Persistent mode on standard skills, and applies
+two safety guards instead:
+
+- **Unattended worker effort pin:** `gstack-crew` Codex workers always pass
+  `-c model_reasoning_effort="high"` (replacing any inherited effort in
+  `~/.codex/config.toml`) and reject `persistent`, so unattended runs never
+  silently inherit `model_reasoning_effort = "persistent"`. Codex host test
+  runners default to `high`, accept validated non-`persistent` caller overrides,
+  and refuse `persistent` unless explicitly opted in via
+  `GSTACK_CODEX_ALLOW_PERSISTENT=1`.
+- **Interactive session safety notice (`persistent_guard`):** When an interactive
+  Codex session (`>=0.177.3`) is actively running `gpt-6.3-astra` with
+  `effort: "persistent"` in its rollout `turn_context`, `bin/gstack-skill-start`
+  emits a concise one-line notice once per thread and safety class (`general` for
+  standard skills; `deploy-safety` for `/gstack-ship`, `/land-and-deploy`, and
+  `/canary`) with zero static bytes added to generated `SKILL.md` files. To switch
+  back for the current session without modifying `~/.codex/config.toml`, run
+  `/model --reasoning=high` in the Codex TUI (do not press Enter inside the
+  `/model` picker, which saves globally). To disable the notice:
+
+```bash
+gstack-config set persistent_guard off
+```
+
+Restore it with `gstack-config set persistent_guard on` or
+`gstack-config unset persistent_guard`.
 
 For one request, `/codex review --effort medium` (or `--effort=<level>`; `--xhigh` is
 shorthand for `--effort xhigh`) outranks the other three, including an exported
@@ -427,8 +486,11 @@ set, because a higher effort would spend the time the gate is sized for.
 The core checklist, the Red Team, the native adversarial pass and the
 fix-check run at `full` effort, the lane's reasoning. Specialists run at
 `medium`, reasoning medium on the same model (verified in no-loss evaluation
-controls); light's batched specialist carries the Red
-Team prompt and stays `full`. `gstack-review-plan` names each dispatch's effort, and `host` for the outside voice (its provider and
+controls), including a zero-runtime light batched reader (tests or
+registered-output-only code); on positive-runtime light code (`runtime > 0`),
+light's batched specialist carries `reliability.md` on zero-risk light code
+(`brief=light-reliability`, or the Red Team prompt otherwise;
+[`lib/review-depth.ts`](../lib/review-depth.ts)) and stays `full`. `gstack-review-plan` names each dispatch's effort, and `host` for the outside voice (its provider and
 `codex_effort` above). Only work that cannot block runs `light`, the same
 model at a medium or low setting and never a cheaper model family: the coverage,
 plan-completion and docs audits, decision-trail reviewers and watchers
@@ -492,7 +554,7 @@ Five overlays for models no longer in the recommended tier table stay in
 Current catalog models without a dedicated model-pinned overlay — including
 `claude-opus-5-5`, `claude-sonnet-5-5`, and `gpt-6.2-sol` — deliberately resolve
 to the generic `claude` or `gpt` overlay so newer generations never inherit
-behavioral nudges written for an older release. `gpt-6.2-astra` maps to
+behavioral nudges written for an older release. `gpt-6.3-astra` maps to
 `gpt-6-astra` and `claude-fable-5-2` maps to `fable-5`.
 
 ## First completed outside review

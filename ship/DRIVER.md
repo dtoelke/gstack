@@ -14,12 +14,12 @@ up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at t
 
 **Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with STOP/repeat, plus a keep-alive per 200 s waited under ~80 min (longer: one wait; no 10-15m polls).
 
-**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (R and C are host readings; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
---dispatched-credits <C> --readers <n>`) and, under `--token-cap`, `verdict=stop`: the one stop check on spend.
+**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (R and C are host readings; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. No default cap; the pass note keeps the reader pair (`--dispatched-at <R>
+--dispatched-credits <C> --readers <n>`) and, under explicit `--token-cap`, `verdict=stop`: the one stop check (audit evidence first; never an owner picker).
 
 **Waits.** No call waits past 200 s: a program returns what still runs 200 s after its first line; the next
 call resumes the poll. Lanes, pregate, `finish` run in background; after a restart, rerun the same command. Never end the turn while
-readers run. A small waiting child saves nothing. Past 100 minutes: `STOP: past 100 minutes` (`stop.json`). Returns:
+readers run. Never hand-poll subagent_list/subagent_get/pr_get_checks across turns: use one wait for ops/CI or the pass program. A small waiting child saves nothing. Elapsed clock is observational (`CLOCK:`, never stops). Returns:
 ≤32 KB per program; split longer reads at headings, each byte once, before first use: phase programs
 end with `gstack-ship-parts next --run <run dir> --phase <n+1> --room <32000 - its output>`; on
 `NEXT: parts` run it alone.
@@ -27,7 +27,7 @@ end with `gstack-ship-parts next --run <run dir> --phase <n+1> --room <32000 - i
 **One program per pass.** Each review pass, Step 11 and the Step 14.5 audit is one program, and the
 parent makes no other call while it runs: (1) `gstack-review-dispatch pass`: `gstack-review-plan --base <base>`
 with Step 9's plan flags, then its staged manifest (Step 14.5: one reader, `docs`); (2) `gstack-review-log --start
-<skill>` once per row the step logs; (3) `BEFORE`; (4) `sent` (`BRIEF_MISMATCH` voids it), then one
+<skill>` once per row the step logs (`mark --log-start`); (3) `BEFORE`; (4) `sent` (`BRIEF_MISMATCH` voids it), then one
 subagent per reader on its rendered file;
 (5) a poll until every reader settles (status `done` or `failed`, or a final summary; a fresh `idle`
 has not run); (6) `note` with the reading pair; a later batch (the Red Team,
@@ -45,7 +45,7 @@ Install check, this file.
 line. `ship_lanes_from`: push early (`sections/tests.md#ci-carry`). Lane passes on `tests_ran: N`, exit 0 (`0` = ZERO-RUN; `unknown` = count unavailable).
 In-branch failures stop; after a repair rerun `--tests-only`.
 `requires-remote` needs `gstack-pregate clear` before Step 18. Prompt/eval edits: run eval selector + pre-merge (detached >30m); else `evals: none affected`.
-Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p> --hops <n>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, `cap_usd`/`next_hops`). Step 6.5 runs only if `gstack-greptile-early detect` finds
+Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, explicit `--cap-usd` if set). Step 6.5 runs only if `gstack-greptile-early detect` finds
 Greptile. Then `gstack-ship-preflight --audit --base <base> --out <run dir>` writes the diff once
 (`CONTEXT:`) and the TODOS.md items on touched paths (`TODOS:`); prints the coverage map,
 plan candidates and `READER: coverage=<needed|none> plan=<needed|none>`; Phase 3 never runs the coverage reader; the plan reader only on `plan=needed`.
@@ -63,26 +63,25 @@ both run as written. `Coverage:` and Step 8's line come from `--audit`.
 On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L). The core checklist, Steps
 9.3, 9.4 and the repeat decision as written (`JUDGMENT: ok` before any fix), fixes and persistence in
 one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `full`
-(every round 2): one program runs the failing test, fix, `--tests-only` and Phase 3, each gated (`diffBase` RANGE_BASE on a `full` round 2 only, never
-on the `READ_ONLY:` final review, which reads the whole PR and takes no fix); `done` or `voices`: that program runs Step 11 from
-`sections/adversarial.md` as written (above), only the voices the last full-pass plan lists (none:
+(round 2+): one program runs the failing test, fix, `--tests-only` and Phase 3, each gated (`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated,
+`PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` is label only); `done` or `voices`: that program runs Step 11 from
+`sections/adversarial.md` as written (above), only the last full-pass plan's voices (none:
 `ADVERSARIAL: skipped (review plan)`).
 
 ## 5. Voices, bind and version: Steps 11, 11.5, 12
 
 Judge the voices; missing outside coverage is `unavailable`, never clean; queued fixes rerun Phases
-3-4. Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: the final Step 9 and 11 native rows (or `CURRENT` freshness
+3-4 (unless stopped). On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: Step 9 and 11 native rows (or `CURRENT` freshness
 after a planned skip) agree on one tree; save it (or `--stop`'s) and base `<b>`. Then
 `gstack-ship-release version --base <base> [--bump micro|patch] --why '<line>'`; MINOR, MAJOR, `BUMP_ANSWER_REQUIRED`:
 approvals; `VERSION: skipped|kept`: no write.
 
 ## 6. Notes and documentation: Steps 13, 14, 14.5
 
-Step 13: one user-facing entry from the commits file where `NEXT:` says;
+Step 13: user entry where `NEXT:` says;
 `gstack-prose-lint <it> --base origin/<base> --gate` until `PROSE_LINT: ok`. Step 14 is skipped (L). Step 14.5, every ship: read `sections/documentation.md` and run its audit as written, as
 one program (above), then `gstack-ship-receipt docs-caps --base <base>`; print `Documentation:`.
-One re-audit at most. It edits the docs discovery finds, never a `SKILL.md` or
-`SKILL.md.tmpl`; a skill edit after review costs the next round.
+One re-audit at most. Edit discovered docs only, never `SKILL.md`/`SKILL.md.tmpl` (costs next round).
 
 ## 7. Release: Steps 15, 16, 17
 
@@ -114,7 +113,7 @@ repo gates run with CI. Unattended, push defers the pre-push offer; else its STO
 - plan items NOT DONE or UNVERIFIABLE: `sections/plan-completion.md#gate-logic`
 - `NEXT: stop`: `sections/review-army.md#decide-whether-to-repeat-step-9`
 - a `REVIEW_SCOPE_*` refusal, the review-log row: `sections/review-army.md#step-94-fix-first-and-persistence`
-- native adversarial incomplete, queued fixes: `sections/adversarial.md#finish-the-adversarial-phase`
+- `REVIEW_BLOCKED:`, native incomplete, queued fixes: `sections/adversarial.md#finish-the-adversarial-phase`
 - Step 11.5 mismatch: `sections/release-prep.md#step-115-bind-the-reviews`
 - a `version` STOP: `sections/release-prep.md#step-12-version-bump-auto-decide`
 - `Documentation: blocked` or a `DOCS_CAP:` over: `sections/documentation.md#blocked-recovery`

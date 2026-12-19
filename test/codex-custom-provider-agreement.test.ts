@@ -25,6 +25,7 @@ fs.writeFileSync(FAKE, `
 import { appendFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'sandbox') process.exit(0);
+if (args[0] === 'debug') process.exit(1);
 if (args[0] === '--version') { console.log('codex-cli 0.160.0'); process.exit(0); }
 const probe = args.includes('reply OK');
 appendFileSync(process.env.CALLS!, JSON.stringify({ probe, model: args.find(a => a.startsWith('model=')) ?? null }) + '\\n');
@@ -79,12 +80,12 @@ function both(configToml: string) {
 
 describe('role-ready and the codex-cli runner agree on a custom provider (GST-3089)', () => {
   test('config.toml names the frontier catalog model: both accept it and run it', () => {
-    const r = both(CUSTOM('gpt-6.2-astra'));
-    expect({ status: r.ready.status, model: r.ready.model }).toEqual({ status: 0, model: 'gpt-6.2-astra' });
-    expect(r.ready.calls.filter(c => c.probe).map(c => c.model)).toEqual(['model="gpt-6.2-astra"']);
-    expect(r.voice.meta).toMatchObject({ runner: 'codex-cli', model: 'gpt-6.2-astra' });
+    const r = both(CUSTOM('gpt-6.3-astra'));
+    expect({ status: r.ready.status, model: r.ready.model }).toEqual({ status: 0, model: 'gpt-6.3-astra' });
+    expect(r.ready.calls.filter(c => c.probe).map(c => c.model)).toEqual(['model="gpt-6.3-astra"']);
+    expect(r.voice.meta).toMatchObject({ runner: 'codex-cli', model: 'gpt-6.3-astra' });
     expect(r.voice.meta.reason).not.toBe('model_unselected');
-    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model=gpt-6.2-astra']);
+    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model=gpt-6.3-astra']);
   });
 
   test('config.toml names a non-frontier model: both refuse with the same reason code and send nothing', () => {
@@ -124,8 +125,8 @@ describe('role-ready and the codex-cli runner agree on a custom provider (GST-30
 
   test('negative control: the stock OpenAI provider keeps the catalog frontier model in both, whatever config.toml names', () => {
     const r = both('model = "gpt-6.2-sol"\n');
-    expect({ status: r.ready.status, model: r.ready.model }).toEqual({ status: 0, model: 'gpt-6.2-astra' });
-    expect(r.voice.meta).toMatchObject({ model: 'gpt-6.2-astra' });
-    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model=gpt-6.2-astra']);
+    expect({ status: r.ready.status, model: r.ready.model }).toEqual({ status: 0, model: 'gpt-6.3-astra' });
+    expect(r.voice.meta).toMatchObject({ model: 'gpt-6.3-astra' });
+    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model=gpt-6.3-astra']);
   });
 });

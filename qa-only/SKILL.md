@@ -2,7 +2,7 @@
 name: qa-only
 preamble-tier: 4
 version: 1.0.0
-description: "Report browser/API/CLI/job/worker/webhook bugs. Use for: qa report only, just report bugs, test but dont fix. (gstack)"
+description: "Report browser/API/CLI/job/worker/webhook bugs without editing code (to fix bugs, use /qa). Use for: qa report only, just report bugs. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -20,7 +20,7 @@ triggers:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/qa-only/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/qa-only/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/qa-only/sections/preamble.md`
 
@@ -98,10 +98,13 @@ and adjacent behavior. Do not discover a browser merely because no URL was suppl
 ## Test Plan Context
 
 Look for a test plan in this conversation. If this session already knows the
-project's state directory, also Read its newest `*-test-plan-*.md` when permitted.
-Do not create state or run bookkeeping helpers just to find optional context.
-Prefer the plan covering more requested contracts; break ties by recency.
-If neither exists, use git diff analysis.
+project's slug and branch and is permitted to read project state, look up the
+matching plan with read-only `~/.claude/skills/gstack/bin/gstack-test-plan-find -- "$SLUG" "$BRANCH"`
+(exact `Branch:` match first; if stderr labels an off-branch or legacy fallback,
+verify it fits the requested scope before using it). Do not create state or run
+bookkeeping helpers just to find optional context. Prefer the plan covering more
+requested contracts on the current branch; break ties by recency. If neither
+exists or fits, use git diff analysis.
 
 ## Prior Learnings
 
