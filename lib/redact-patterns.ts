@@ -526,27 +526,6 @@ function isReviewLoopSha(span: string, match: RegExpExecArray): boolean {
 }
 
 /**
- * gstack-approvals gate records the owner's gate disposition with scope `gate_disposition <fingerprint> <gate_id> <head>`
- * and ask `gate_disposition <fingerprint> <gate_id> at <head>: <reason>` (lib/gate-dispositions.ts). A gate_id is a
- * 12-character hex hunk identity; about one in 280 is all digits (`686688317665`), and pii.phone.e164 read it as a phone
- * number, so gstack-approvals refused the disposition (APPROVAL_RECORD_SECRET). Only the position decides: a digits-only
- * span that is the whole third token after `gate_disposition` at the start of a line, followed by ` at <40-hex head>: `
- * or by ` <40-hex head>` at the end of the line. The reason, the words, a number with a `+`, spaces or dashes, and the
- * same digits anywhere else still report.
- */
-const GATE_ID_BEFORE = /^gate_disposition \S+ $/;
-const GATE_ID_AFTER = /^ (?:at [0-9a-f]{40}: |[0-9a-f]{40}$)/;
-function isGateDispositionId(span: string, match: RegExpExecArray): boolean {
-  if (!/^\d+$/.test(span)) return false;
-  const input = match.input ?? "";
-  const { start } = spanBounds(match);
-  const lineStart = input.lastIndexOf("\n", start - 1) + 1;
-  const lineEnd = input.indexOf("\n", start);
-  return GATE_ID_BEFORE.test(input.slice(lineStart, start)) &&
-    GATE_ID_AFTER.test(input.slice(start + span.length, lineEnd < 0 ? input.length : lineEnd));
-}
-
-/**
  * GitHub comment, review, and timeline-event URL fragments carry 10+ digit
  * numeric ids (`https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890`,
  * `/pull/1#pullrequestreview-1234567890`, `/commit/<sha>#commitcomment-...`,
@@ -2303,8 +2282,7 @@ export const PATTERNS: RedactPattern[] = [
     // their id positions (isCiRunIdentifier), GitHub comment/review URL
     // fragments and OWNER_REF comment anchors (isGithubCommentIdentifier), a
     // short sha after review_loop_grant or review_loop_exception
-    // (isReviewLoopSha), a gate_id in its gate_disposition row position
-    // (isGateDispositionId), and bare powers of two and hash/PRNG constants
+    // (isReviewLoopSha), and bare powers of two and hash/PRNG constants
     // (isNumericConstant).
     validate: (span, match) =>
       !insideUuid(match) &&
@@ -2317,8 +2295,7 @@ export const PATTERNS: RedactPattern[] = [
       !isNumericMetadataValue(span, match) &&
       !isCiRunIdentifier(span, match) &&
       !isGithubCommentIdentifier(span, match) &&
-      !isReviewLoopSha(span, match) &&
-      !isGateDispositionId(span, match),
+      !isReviewLoopSha(span, match),
   },
   {
     id: "pii.ssn",

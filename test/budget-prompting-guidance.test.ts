@@ -14,8 +14,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { bunIsolationArgs } from '../lib/bun-isolation';
-import { changeRunRecord } from '../lib/ship-run-record';
 import { budgetHarness, type Harness } from './helpers/ship-budget-harness';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -82,8 +80,9 @@ describe('budget-prompting guidance alignment', () => {
   });
 
   test('audits existing valid evidence first, removes default agent caps from wrappers/driver, and avoids owner pickers for routine cost', () => {
+    expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/check open findings, CI and remaining work first/i);
+    expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/never (?:raise )?an owner picker/i);
     const core = [
-      'capy/skill/gstack/SKILL.md',
       'docs/unattended.md',
     ];
     for (const rel of core) {
@@ -206,35 +205,6 @@ describe('verification scenarios: real cap stop vs non-budget owner-hold control
     const closed = h.sb(['close', '--record', rec, '--reading', '55000000', '--credits', '550']);
     expect(closed.code, closed.out + closed.err).toBe(0);
     expect(closed.out).toContain('BUDGET_FINAL:');
-  });
-
-  test('non-budget owner-hold control: shipping past a genuine blocker during an open run still requires --owner-ref', () => {
-    const h = budgetHarness();
-    harnesses.push(h);
-    const head = h.git('rev-parse', 'HEAD');
-
-    // Open a /gstack-ship run record on this checkout.
-    const opened = changeRunRecord(h.repo, 'preflight', 'control-run-1');
-    expect(opened.ok).toBe(true);
-
-    // Attempting to rule past a genuine blocker without --owner-ref still refuses (real owner-only hold intact).
-    const refused = spawnSync(
-      process.execPath,
-      [
-        ...bunIsolationArgs(),
-        path.join(ROOT, 'bin', 'gstack-approvals'),
-        'rule',
-        '--finding', 'app.ts:1:logic',
-        '--head', head,
-        '--reason', 'ship with open blocker',
-        '--by', 'Captain Crew Minder',
-        '--words', 'ship it anyway',
-      ],
-      { cwd: h.repo, env: h.env, encoding: 'utf8', timeout: 30_000 },
-    );
-    expect(refused.status).toBe(2);
-    expect(refused.stderr).toContain('APPROVAL_RULING_RUN_OPEN');
-    expect(refused.stderr).toContain('--owner-ref');
   });
 
   test.skipIf(process.platform === 'win32')('runtime capy-asks block emits Captain routing for routine budgets while keeping owner-only holds', () => {

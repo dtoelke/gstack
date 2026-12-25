@@ -26,8 +26,16 @@
         "## Step 2: Distribution Pipeline Check",
         "## Step 3: Merge the base branch (BEFORE tests)"
       ],
+      "sections/change-check.md": [
+        "## Step 9: Check the change",
+        "### 1. Name the harm a revert won't undo",
+        "### 2. Gate scan",
+        "### 3. Step 9.2.1: Run the plan's checks (before any fix)",
+        "### 4. Fix what they found",
+        "### 5. Report the gate edits",
+        "### 6. Required-check gate"
+      ],
       "sections/release-prep.md": [
-        "## Step 11.5: Bind the reviews",
         "## Step 12: Version bump (auto-decide)",
         "## Step 14: TODOS.md (auto-update)",
         "## Step 14.5: Documentation audit (every ship)",
@@ -36,7 +44,7 @@
       "sections/verify-and-push.md": [
         "## Step 16: Verification Gate",
         "### 1. Finish writers and prepare outputs",
-        "### 2. Choose the change route",
+        "### 2. Recheck what changed since Step 5",
         "### 3. Resolve documentation freshness",
         "### 4. Verify the frozen candidate",
         "### 5. Report, then push",
@@ -45,9 +53,6 @@
         "## Step 20: Persist ship metrics",
         "## Step 21: Plan-tune discoverability nudge (first-successful-ship only)",
         "## Step 22: Terminal line (every run)"
-      ],
-      "sections/adversarial.md": [
-        "## Step 11: Outside voice"
       ],
       "sections/changelog.md": [
         "## Step 13: CHANGELOG (auto-generate)"
@@ -65,14 +70,6 @@
       ],
       "sections/pr-body.md": [
         "## Step 19: Create PR/MR"
-      ],
-      "sections/review-army.md": [
-        "## Step 9: Pre-Landing Review",
-        "## Step 9.1: Red Team (on `DISPATCH: red-team`)",
-        "### Step 9.2: Collect and merge findings",
-        "### Step 9.2.1: Run the plan's checks (before any fix)",
-        "### Step 9.3: Cross-review finding dedup",
-        "## Step 9.4: Fix-First and persistence"
       ],
       "sections/test-coverage.md": [
         "## Step 7: Test Coverage Audit"

@@ -20,13 +20,6 @@ never carries a local edit.
     that includes it; the `vitest_scripts` config key limits which scripts'
     configs run; a nested package.json that declares no runner defers to the
     next package.json up.
-- **Review slices by attribute** (`lib/review-slices.ts`, `lib/review-brief.ts`,
-  `lib/review-pass.ts`, `lib/review-exclude.ts`, `bin/gstack-review-dispatch`,
-  `docs/review-policy.md#review-ceiling`, `test/review-slices.test.ts`): a slice
-  reader's commands select its paths through a per-slice attributes file
-  (`git -c core.attributesFile=<file> diff -- ':(top,attr:gstack-slice-<id>)'`)
-  instead of naming them, so a diff whose renames cross directories is sliced
-  instead of refused for a command over 24,000 argument bytes.
 - **Test-policy hook** (`scripts/resolvers/testing.ts`, generated into
   `plan-eng-review/sections/review-sections.md` and
   `ship/sections/test-coverage.md`): when a project's instructions carry a
@@ -37,13 +30,6 @@ never carries a local edit.
   `## Test Coverage` keys from the policy file when that file has the section.
   `docs/context-bill.md` stays as upstream ships it: upstream regenerates it at
   each release, so a fork copy conflicts. Never commit a regenerated one here.
-- **Gate-id phone exemption** (`lib/redact-patterns.ts`,
-  `test/redact-context-exemptions.test.ts`, `test/approval-record.test.ts`):
-  the secret scanner does not read an all-digit gate_id as a phone number in
-  its own position in a `gate_disposition` row's ask or scope, so
-  `gstack-approvals gate` records a disposition whose gate_id is all digits
-  instead of refusing it with `APPROVAL_RECORD_SECRET`. A phone number in the
-  row's reason or words, or the same digits anywhere else, still refuses.
 - **Fork wiring** (`bin/gstack-update-check`, `fork/`): the version check
   reads this fork instead of upstream, and merges upstream into the fork
   first.
