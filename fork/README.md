@@ -29,22 +29,14 @@ never carries a local edit.
   instead of refused for a command over 24,000 argument bytes.
 - **Test-policy hook** (`scripts/resolvers/testing.ts`, generated into
   `plan-eng-review/sections/review-sections.md` and
-  `ship/sections/test-coverage.md`; `review/specialists/testing.md`): when a
-  project's instructions carry a `## Tests` section or point to a test policy
-  file, that policy overrides the coverage rules of the plan review's test
-  section, of ship's coverage audit and test generation, and of the review's
-  testing specialist, so a test the policy excludes is not proposed, required,
-  generated or counted as a gap. Ship's coverage gate reads its
+  `ship/sections/test-coverage.md`): when a project's instructions carry a
+  `## Tests` section or point to a test policy file, that policy overrides the
+  coverage rules of the plan review's test section and of ship's coverage
+  audit and test generation, so a test the policy excludes is not proposed,
+  required, generated or counted as a gap. Ship's coverage gate reads its
   `## Test Coverage` keys from the policy file when that file has the section.
-  Two files stay as upstream ships them, because a fork copy of either
-  conflicts at upstream's next change to it: `docs/context-bill.md` (it does
-  not count the hook's sentences) and the content pin of
-  `review/specialists/testing.md` under `test/fixtures/review-pins/` (no
-  no-loss replay admits the fork's bytes). So the freshness tests in
-  `test/context-bill-doc.test.ts`, `test/gen-skill-docs.test.ts` and
-  `test/gen-skill-docs-idempotency.test.ts`, and the pin tests in
-  `test/review-packets-removed.test.ts`, fail on the fork and pass upstream.
-  Never commit a regenerated `docs/context-bill.md` here.
+  `docs/context-bill.md` stays as upstream ships it: upstream regenerates it at
+  each release, so a fork copy conflicts. Never commit a regenerated one here.
 - **Gate-id phone exemption** (`lib/redact-patterns.ts`,
   `test/redact-context-exemptions.test.ts`, `test/approval-record.test.ts`):
   the secret scanner does not read an all-digit gate_id as a phone number in
@@ -100,6 +92,9 @@ git push origin main
 
 Compare the test failures with the same run on `upstream/main`: only a test
 that fails on the merge and passes upstream is the merge's doing.
+On a Mac the pregate tests fail on both, because they expect Linux. Run them
+with a preload that sets `process.platform` to `linux`
+(`BUN_OPTIONS="--preload=<file>" bun test ...`), or they hide a real break.
 
 `FORK_SYNC_FAILED ...` means GitHub refused the merge call; the line carries
 GitHub's reason (a login without push access to the fork, or a token without

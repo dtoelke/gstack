@@ -8,7 +8,7 @@ GSTACK_DOCTOR_COMPONENTS="claude codex patch codex-cli browse-bundle browser hel
 GSTACK_DOCTOR_CORE="runtime pins state-root privacy cores revision floor wrapper"
 GSTACK_DOCTOR_HOSTS="claude codex"
 GSTACK_DOCTOR_OPTIONAL="codex-cli"
-GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion design-taste devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit complexity-killer claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report merge-queue learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
+GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse design-consultation design-html design-motion design-taste devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit complexity-killer claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report merge-queue learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
 GSTACK_BROWSER_LAZY_REASON="lazy; gstack-browser-ensure installs on first use"
 GSTACK_DOCTOR_HELPERS="gstack-pregate gstack-plan-reality gstack-artifact gstack-autoplan"
 GSTACK_DOCTOR_NOT_NEEDED="none"
@@ -65,7 +65,7 @@ gstack_doctor_skill_requires() {
   case "$1" in
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
     codex) printf '%s' 'claude codex patch codex-cli' ;;
-    browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
+    browse|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
     benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
     review-voice) printf '%s' 'helpers' ;;
     *) return 1 ;;
@@ -77,7 +77,7 @@ gstack_doctor_skill_optional() {
   case "$1" in
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
     codex) printf '%s' '' ;;
-    browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
+    browse|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
     benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
     review-voice) printf '%s' '' ;;
     *) return 1 ;;
@@ -123,8 +123,6 @@ gstack_result_anchor() {
     ARTIFACT_COUNT_MISMATCH) printf '%s' 'artifact-count-mismatch' ;;
     ARTIFACT_RUN_INTERRUPTED) printf '%s' 'artifact-run-interrupted' ;;
     ARTIFACT_REVIEWER_MISSING) printf '%s' 'artifact-reviewer-missing' ;;
-    ARTIFACT_GUARD_LINE_MISSING) printf '%s' 'artifact-guard-line-missing' ;;
-    GUARD_NOT_INSTALLED) printf '%s' 'guard-not-installed' ;;
     REVIEW_STATUS_MISMATCH) printf '%s' 'review-status-mismatch' ;;
     GATE_REV_STALE) printf '%s' 'gate-rev-stale' ;;
     GATE_REPLY_UNPARSED) printf '%s' 'gate-reply-unparsed' ;;
@@ -398,6 +396,7 @@ gstack_result_anchor() {
     PUSH_REJECTED) printf '%s' 'push-rejected' ;;
     PUSH_GIT_FAILED) printf '%s' 'push-git-failed' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'spawn-output-incomplete' ;;
+    REVIEW_RECORDS_MISSING) printf '%s' 'review-records-missing' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'receipt-review-incomplete' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'stage-resume-stale-tree' ;;
     REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'review-finish-token-missing' ;;
@@ -464,6 +463,7 @@ gstack_result_anchor() {
     EVAL_AA_INCONCLUSIVE) printf '%s' 'eval-aa-inconclusive' ;;
     EVAL_GRADER_TAMPERED) printf '%s' 'eval-grader-tampered' ;;
     EVAL_GRADER_LOCK_INVALID) printf '%s' 'eval-grader-lock-invalid' ;;
+    PLAN_DISCLOSURES_MISSING) printf '%s' 'plan-disclosures-missing' ;;
     OFFICE_HOURS_PROBE_REFUSED) printf '%s' 'office-hours-probe-refused' ;;
     TASKS_SUPERSEDE_REFUSED) printf '%s' 'tasks-supersede-refused' ;;
     REALITY_RECEIPT_UNRESOLVED) printf '%s' 'reality-receipt-unresolved' ;;
@@ -471,7 +471,6 @@ gstack_result_anchor() {
     CHOICE_PAGE_LEAK) printf '%s' 'choice-page-leak' ;;
     ARTIFACT_NOT_AUTOPLAN_RUN) printf '%s' 'artifact-not-autoplan-run' ;;
     ARTIFACT_JOURNAL_MISMATCH) printf '%s' 'artifact-journal-mismatch' ;;
-    GUARD_ENFORCED) printf '%s' 'guard-enforced' ;;
     CEO_ONLY_CONFLICT) printf '%s' 'ceo-only-conflict' ;;
     CEO_ONLY_AFTER_INIT) printf '%s' 'ceo-only-after-init' ;;
     CEO_ONLY_NO_GATE) printf '%s' 'ceo-only-no-gate' ;;
@@ -479,6 +478,7 @@ gstack_result_anchor() {
     ARTIFACT_OWNER_WORDS) printf '%s' 'artifact-owner-words' ;;
     CROSSFIRE_FLAG_INVALID) printf '%s' 'crossfire-flag-invalid' ;;
     CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crossfire-coverage-degraded' ;;
+    PRIOR_ART_CHECK_FAILED) printf '%s' 'prior-art-check-failed' ;;
     AUTOPLAN_INTERNAL) printf '%s' 'autoplan-internal' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'browse-tab-unrecoverable' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'browse-session-invalid' ;;
@@ -636,8 +636,6 @@ gstack_result_doc() {
     ARTIFACT_COUNT_MISMATCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_RUN_INTERRUPTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_REVIEWER_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    ARTIFACT_GUARD_LINE_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    GUARD_NOT_INSTALLED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_STATUS_MISMATCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
     GATE_REV_STALE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     GATE_REPLY_UNPARSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -911,6 +909,7 @@ gstack_result_doc() {
     PUSH_REJECTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PUSH_GIT_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
+    REVIEW_RECORDS_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -977,6 +976,7 @@ gstack_result_doc() {
     EVAL_AA_INCONCLUSIVE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_GRADER_TAMPERED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_GRADER_LOCK_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    PLAN_DISCLOSURES_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     OFFICE_HOURS_PROBE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     TASKS_SUPERSEDE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REALITY_RECEIPT_UNRESOLVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -984,7 +984,6 @@ gstack_result_doc() {
     CHOICE_PAGE_LEAK) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_NOT_AUTOPLAN_RUN) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_JOURNAL_MISMATCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    GUARD_ENFORCED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CEO_ONLY_CONFLICT) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CEO_ONLY_AFTER_INIT) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CEO_ONLY_NO_GATE) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -992,6 +991,7 @@ gstack_result_doc() {
     ARTIFACT_OWNER_WORDS) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CROSSFIRE_FLAG_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    PRIOR_ART_CHECK_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     AUTOPLAN_INTERNAL) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'docs/troubleshooting.md' ;;

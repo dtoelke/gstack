@@ -178,6 +178,7 @@ function isReadInCorpus(arm: string, corpus: string): boolean {
     `(?:gstack-config|\\$\\{?[A-Z_]*CONF[A-Z_]*\\}?)["']?[ \\t]+(?:get|has)[ \\t]+["']?${k}`,
     `['"](?:get|has)['"]\\s*,\\s*['"]${k}`,
     `(?:readConfigKey|readConfigKeyWithRoot|readGstackConfigYamlKey|readSkillSwitch|configValue|configGet|gstack_read_config_key|gstack_config_select)\\(?[ \\t]*['"\`]?${k}`,
+    `parseConfigKey\\([^,()]+,[ \\t]*['"\`]${k}`,
     `\\^${k}${wildcard ? '' : ':'}`,
   ].join('|'));
   return re.test(corpus);
@@ -252,14 +253,15 @@ describe('gstack-config defaults (gate, free)', () => {
         "readConfigKey('key_four')",
         "readGstackConfigYamlKey('key_eight')",
         "readSkillSwitch('key_nine')",
+        "parseConfigKey(yaml, 'key_ten')",
         'grep -E "^key_five_${hash}:" "$F"',
       ].join('\n'));
       fs.writeFileSync(path.join(root, 'docs', 'prose.md'), 'gstack-config get key_six\n');
       fs.writeFileSync(path.join(root, 'skill.md.tmpl'), 'gstack-config get key_seven\n');
       const corpus = readerCorpus(root);
-      const read = ['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_six', 'key_seven', 'key_eight', 'key_nine', 'key_one_more']
+      const read = ['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_six', 'key_seven', 'key_eight', 'key_nine', 'key_ten', 'key_one_more']
         .filter((k) => isReadInCorpus(k, corpus));
-      expect(read).toEqual(['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_seven', 'key_eight', 'key_nine']);
+      expect(read).toEqual(['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_seven', 'key_eight', 'key_nine', 'key_ten']);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -335,6 +337,17 @@ describe('verify_before_commit (retired, #4593)', () => {
     }
     expect(get('verify_before_commit')).toEqual({ out: '', code: 1 });
     for (const verb of ['list', 'defaults']) expect(run(verb).stdout).not.toContain('verify_before_commit');
+  });
+});
+
+describe('brain_calibration_writeback (removed)', () => {
+  // Value: protects=an old script that sets the removed key still works and is told it does nothing;
+  //   fails_when=set errors or stores the value silently; seam=none
+  test('set succeeds with a note and stores nothing', () => {
+    const r = spawnSync('bash', [CONFIG_BIN, 'set', 'brain_calibration_writeback', 'true'], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE } });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('brain_calibration_writeback was removed and has no effect');
+    expect(get('brain_calibration_writeback')).toEqual({ out: '', code: 1 });
   });
 });
 

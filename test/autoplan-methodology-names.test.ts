@@ -3,8 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createSnapshot, prepareMethodology } from '../bin/gstack-autoplan-snapshot';
-import { AUTOPLAN_SIBLING_METHODOLOGIES } from '../scripts/discover-skills';
+import { createSnapshot, prepareMethodology, adaptMacOsAsideBlocks } from '../bin/gstack-autoplan-snapshot';
 
 const ROOT = resolve(import.meta.dir, '..');
 const owned: string[] = [];
@@ -23,16 +22,14 @@ function fixture(phase: string, layout: string) {
     });
     expect(generated.status, generated.stderr).toBe(0);
   }
-  // /autoplan reads a sibling methodology file beside its own SKILL.md on external hosts.
-  const siblingInline = layout === 'inlineCodex' && AUTOPLAN_SIBLING_METHODOLOGIES.includes(skill);
-  const source = layout === 'inlineCodex' ? join(dir, '.agents/skills', siblingInline ? 'gstack-autoplan' : `gstack-${skill}`) : join(ROOT, skill);
-  const fileName = siblingInline ? `${skill}.md` : 'SKILL.md';
-  const target = join(dir, siblingInline ? 'gstack-autoplan' : skill);
+  const source = layout === 'inlineCodex' ? join(dir, '.agents/skills', `gstack-${skill}`) : join(ROOT, skill);
+  const fileName = 'SKILL.md';
+  const target = join(dir, skill);
   mkdirSync(target);
   cpSync(join(source, fileName), join(target, fileName));
   // C4: Codex carves plan-ceo-review too, so an install that has sections/ copies it.
   // Every tier 2+ skill ships sections/preamble.md; carving is the review section.
-  const carved = !siblingInline && existsSync(join(source, 'sections', 'review-sections.md'));
+  const carved = existsSync(join(source, 'sections', 'review-sections.md'));
   if (existsSync(join(source, 'sections'))) cpSync(join(source, 'sections'), join(target, 'sections'), { recursive: true });
   if (layout === 'patchedClaude') {
     const result = spawnSync('bash', [join(ROOT, 'bin/gstack-patch-names'), dir, 'true'], { encoding: 'utf8', timeout: 10_000 });
@@ -54,7 +51,10 @@ describe('installed methodology identities', () => {
       expect(bundle.sources).toHaveLength(f.carved ? 2 : 1);
       if (layout !== 'inlineCodex') expect(f.carved).toBe(true);
       const bytes = readFileSync(bundle.methodologyPath);
-      for (const source of bundle.sources) expect(bytes.subarray(source.startByte, source.endByte)).toEqual(readFileSync(source.path));
+      for (const source of bundle.sources) expect(bytes.subarray(source.startByte, source.endByte)).toEqual(Buffer.from(adaptMacOsAsideBlocks(readFileSync(source.path, 'utf8')), 'utf8'));
+      const darwinBundle = prepareMethodology(phase, f.file, f.restore, 'darwin');
+      const darwinBytes = readFileSync(darwinBundle.methodologyPath);
+      for (const source of darwinBundle.sources) expect(darwinBytes.subarray(source.startByte, source.endByte)).toEqual(readFileSync(source.path));
       expect(readFileSync(createSnapshot(phase, f.active, f.restore, bundle.methodologyPath).snapshotPath, 'utf8')).toBe('Build the widget.\n');
     });
   }

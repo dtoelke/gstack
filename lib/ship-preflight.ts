@@ -200,7 +200,7 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   const scope = bin(cwd, 'gstack-diff-scope', [`origin/${base}`], 60_000).stdout;
   const scopeError = /^SCOPE_ERROR=(?!unmatched)(\S+)/m.exec(scope)?.[1];
   if (scopeError) r.add(`SCOPE: unknown (gstack-diff-scope origin/${base}: SCOPE_ERROR=${scopeError})`);
-  else r.add(`SCOPE: frontend=${/SCOPE_FRONTEND=true/.test(scope)}${/SCOPE_FRONTEND=true/.test(scope) ? ' (Step 9 runs the static design lite check only, no preview declared; mention /design-review when no design review exists)' : ''}`);
+  else r.add(`SCOPE: frontend=${/SCOPE_FRONTEND=true/.test(scope)}${/SCOPE_FRONTEND=true/.test(scope) ? ' (Step 9 checks no design; say so when no design review exists)' : ''}`);
   if (!merge(cwd, base, r)) return false;
   if (!run) return true;
   const owner = thisRunOwner();
@@ -409,6 +409,7 @@ async function tests(cwd: string, base: string, list: { label: string; command: 
     const branch = git(cwd, ['branch', '--show-current']).stdout.trim() || '<branch>';
     const rerun = run.testsOnly ? 'rerun this command' : `rerun with --tests-only --base ${base} and the same --lane flags`;
     r.stop(`SHIP_LANE_NOT_CARRIED: ${lane} did not carry from a verified CI run at this tree, and preflight never starts a mapped lane on its own: nothing ran here (docs/troubleshooting.md#ship-lane-not-carried)`);
+    if (!refused.some(l => /(run|job)_not_success/.test(l.carryNone!))) r.next("don't wait for CI to review: once the project's quick tests pass here, go on to Step 6 and start Step 9's reviewers while CI runs; landing still needs CI green at the exact commit");
     if (workflows.length || !pushOnly.length) r.next(`commit and push this tree, then ${workflows.length ? workflows.map(w => `gh workflow run ${w} --ref ${branch}`).join(' and ') : 'run its CI workflow on the branch'} and gstack-ci-carry wait --base ${base}; once it prints CI_WAIT: green, ${rerun}`);
     if (pushOnly.length) r.next(`${pushOnly.join(' and ')} cannot be dispatched for this run profile: merge origin/${base} into ${branch} and push it, or ask the pull request's author to; then gstack-ci-carry wait --base ${base}; once it prints CI_WAIT: green, ${rerun}`);
     r.next(`or ${rerun}${run.testsOnly ? ' with' : ', adding'} --run-uncarried-here to run ${lane} on this machine`);

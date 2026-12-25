@@ -8,8 +8,8 @@ import { EVAL_POLICY } from '../../test/helpers/periodic-exclude-data';
 import { STALL_WINDOW_MS } from '../../test/helpers/eval-budgets';
 import {
   isFinalizedEvalResultFile, credentialRejection, failureClassOf, panelVerdict, sanitizeTrialError, formatTrialOutcomes, TRIAL_OUTCOME_SCHEMA, TRIAL_OUTCOMES_FILE,
-  type EvalCaseKind, type PanelVerdict, type TrialFailureClass, type TrialOutcome, type TrialOutcomeRecord,
-  trialFailureFields, trialSessions, type TrialFailureDetail,
+  UNRECORDED_JUDGE, type EvalCaseKind, type PanelVerdict, type TrialFailureClass, type TrialOutcome, type TrialOutcomeRecord,
+  recordedJudges, trialFailureFields, trialSessions, type TrialFailureDetail,
 } from '../../test/helpers/eval-store';
 import { readSessionLedger, type SessionLedgerRow } from '../../test/helpers/session-ledger';
 import { publishedFence, sanitizeFixedFenceLine } from './published-text';
@@ -25,7 +25,7 @@ import type { RunShardsOptions } from '../test-paid-shards';
 import { attributeCommands, formatMapGap, mapGaps, readShardCommands } from '../exercised-map';
 import { checkoutExercisedConsumers } from '../pr-dependencies';
 import { PR_FULL_GATE_FILES, PR_PROFILE_MAPS } from '../test-pr-profile';
-import { FLAKE_RECORDS_FILE, flakeRecords, flakyShards, formatFlakyLine, gateProblems, rerunSpend, rerunState } from './paid-rerun';
+import { FLAKE_RECORDS_FILE, caseResults, failedTwice, flakeRecords, flakyShards, formatFlakyLine, gateProblems, plannedCases, rerunSpend, rerunState } from './paid-rerun';
 
 // ─── Local diagnosis: one case through the CI panel runner (A9) ────────────
 
@@ -301,6 +301,7 @@ export function junitCensus(manifest: PaidRunManifest, artifacts: ReportArtifact
         const named = records.filter((r: any) => r?.name === id || r?.case_id === id || (byCase.size === 1 && !r?.case_id));
         const mine = [...named, ...records.filter((r: any) => r?.cost_case_id === id && !named.includes(r) && !byCase.has(r?.name))];
         const failedRecord = named.find((r: any) => r.passed === false);
+        const judges = recordedJudges(named);
         const recorded: TrialFailureClass | undefined = !failed ? undefined
           : failed.failureType === 'TimeoutError' ? 'timeout' : failedRecord ? failureClassOf(failedRecord) : 'assertion';
         const sessions = caseSessions(ledger, id, byCase.size === 1);
@@ -321,14 +322,14 @@ export function junitCensus(manifest: PaidRunManifest, artifacts: ReportArtifact
         census.ruleCases.push({ id, kind, outcome: caseOutcome, key, slice: result.sliceIndex, ...(failureClass ? { failureClass } : {}), ...(error && failed ? { error } : {}),
           costUsd: cost.cost_usd, costKnown: cost.cost_known !== false,
           ...(failed ? { line: `✗ ${id}  ${kind}  FAIL  ${failureClass}${failedRecord?.exit_reason === 'timeout' && failedRecord?.timeout_at_turn !== undefined ? ` at turn ${failedRecord.timeout_at_turn}` : ''}${error ? ` — ${error}` : ''}`
-            + `${diagnosisText(diagnosis, error)}  [slice ${result.sliceIndex}, attempt ${result.attempt ?? 1}]`
+            + `${diagnosisText(diagnosis && { ...diagnosis, ...judges }, error)}  [slice ${result.sliceIndex}, attempt ${result.attempt ?? 1}]`
             + `${evidencePointer(sliceArtifactName(root, result.sliceIndex, result.attempt ?? 1), key, typeof base.run_id === 'string' ? base.run_id : undefined, id)}`
             + `  after a repair: ${afterRepairCommand(manifest.tier, id, shardFile(key))}` } : {}) });
         census.history.push({ ...base, case: id, file: shardFile(key), kind, trial: 1, panel: { n: 1, k: 1 }, outcome: caseOutcome,
           ...(failureClass ? { failure_class: failureClass } : {}), ...(failedRecord?.exit_reason ? { exit_reason: String(failedRecord.exit_reason) } : {}),
           ...(error && failed ? { error } : {}), ...diagnosis, ...trialSessions(sessions), duration_ms: Math.min(cases.reduce((sum, tc) => sum + tc.timeMs, 0), outcome.elapsedMs),
           ...cost,
-          ...(typeof named[0]?.model === 'string' ? { model: named[0].model } : {}), ...(cliVersion ? { cli_version: cliVersion } : {}),
+          ...(typeof named[0]?.model === 'string' ? { model: named[0].model } : {}), ...judges, ...(cliVersion ? { cli_version: cliVersion } : {}),
           quarantined: false, execution: outcome.reused ? 'reused' : 'executed', source: 'junit' } as TrialOutcomeRecord);
       }
       census.shardSkipReasons.set(key, reasons);
@@ -397,7 +398,7 @@ export function panelReports(manifest: PaidRunManifest, results: SliceResult[], 
         ...(got.outcome.reused ? { execution: 'reused' as const } : {}),
         ...(t.timeout_at_turn !== undefined ? { timeout_at_turn: t.timeout_at_turn } : {}),
         ...(t.failure_cause ? { failure_cause: t.failure_cause } : {}), ...(t.failure_cause_evidence ? { failure_cause_evidence: t.failure_cause_evidence } : {}),
-        ...(t.failure_detail ? { failure_detail: t.failure_detail } : {}) }];
+        ...(t.failure_detail ? { failure_detail: t.failure_detail } : {}), ...(t.judge_model ? { judge_model: t.judge_model } : {}) }];
     });
     const verdict = panelVerdict({ case: shardCaseId(key)!, kind: plan.kind, panel: plan.panel, trials, quarantined: plan.quarantined });
     // Reuse is whole-panel only: every trial reused from one run, or none.
@@ -410,14 +411,14 @@ export function panelReports(manifest: PaidRunManifest, results: SliceResult[], 
   });
 }
 
-type TrialDiagnosis = { failure_cause?: string; failure_cause_evidence?: string; failure_detail?: TrialFailureDetail };
+type TrialDiagnosis = { failure_cause?: string; failure_cause_evidence?: string; failure_detail?: TrialFailureDetail; judge_model?: string };
 
-/** Cause (when it says more than the class), its evidence and the failure detail, appended to a red line. */
+/** Cause (when it says more than the class), its evidence and the failure detail (judge scores name their judge), appended to a red line. */
 function diagnosisText(d: TrialDiagnosis | undefined, error?: string): string {
   if (!d?.failure_cause) return '';
   const evidence = d.failure_cause_evidence && d.failure_cause_evidence !== error ? `: ${d.failure_cause_evidence}` : '';
   const detail = !d.failure_detail ? ''
-    : 'judge' in d.failure_detail ? `  ${d.failure_detail.judge.map(j => `${j.dimension} ${j.mean} < ${j.threshold} (${j.samples} samples)${j.rationale ? ` "${j.rationale}"` : ''}`).join('; ')}`
+    : 'judge' in d.failure_detail ? `  ${d.failure_detail.judge.map(j => `${j.dimension} ${j.mean} < ${j.threshold} (${j.samples} samples)${j.rationale ? ` "${j.rationale}"` : ''}`).join('; ')}  [judge ${d.judge_model ?? UNRECORDED_JUDGE}]`
       : `  Expected: ${d.failure_detail.expected} · Received: ${d.failure_detail.received}`;
   return `  · cause ${d.failure_cause}${evidence}${detail}`;
 }
@@ -663,12 +664,13 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
     console.log(`[test:paid] report: ⚠ ${flaky.length} cases with multiple attempts this run: (paid evals never retry; each record counts)`);
     for (const f of flaky) console.log(`  ⚠ ${f.name} (x${f.attempts}) — ${f.file}`);
   }
-  if (manualProblems.length) verdict.problems.push(...manualProblems);
-  if (evidence.failed > flakyCollectorFailures) verdict.problems.push(`${evidence.failed - flakyCollectorFailures} unapproved final collector failure(s)`);
+  const reportProblems = [...manualProblems];
   if (files.reduce((sum, file) => sum + file.total, 0) !== evidence.passed + evidence.failed + evidence.manual_accepted
     || files.reduce((sum, file) => sum + file.executed + file.reused, 0) !== evidence.executed + evidence.reused) {
-    verdict.problems.push('Collector summary totals are inconsistent');
+    reportProblems.push('Collector summary totals are inconsistent');
   }
+  const collectorProblem = (explained: number) => (evidence.failed > explained ? [`${evidence.failed - explained} unapproved final collector failure(s)`] : []);
+  verdict.problems.push(...reportProblems, ...collectorProblem(flakyCollectorFailures));
 
   // Panel verdicts: one function, computed here only.
   const panels = panelReports(manifest, results, primary);
@@ -717,7 +719,7 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
         ...(t.outcome === 'failed' && t.failure_cause ? { failure_cause: t.failure_cause } : {}),
         ...(t.outcome === 'failed' && t.failure_cause_evidence ? { failure_cause_evidence: t.failure_cause_evidence } : {}),
         ...(t.outcome === 'failed' && t.failure_detail ? { failure_detail: t.failure_detail } : {}), ...(t.sessions ? { sessions: t.sessions } : {}),
-        duration_ms: t.duration_ms, cost_usd: t.cost_usd, ...(t.cost_known === false ? { cost_known: false } : {}), ...(t.model ? { model: t.model } : {}),
+        duration_ms: t.duration_ms, cost_usd: t.cost_usd, ...(t.cost_known === false ? { cost_known: false } : {}), ...(t.model ? { model: t.model } : {}), ...(t.judge_model ? { judge_model: t.judge_model } : {}),
         ...(outcome.reused ? { input_identity: outcome.reused.inputKey } : {}),
         quarantined: t.quarantined, execution: outcome.reused ? 'reused' : 'executed', source: 'shard' } as TrialOutcomeRecord);
     }
@@ -728,6 +730,17 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
     common(primary), env.GSTACK_CLAUDE_CLI_VERSION);
   history.push(...census.history);
   const { ruleCases } = census;
+  // On a green lane every executed case passed, one beside an unattributed testcase included.
+  const onGreen = verdict.problems.length ? [] : [...ruleCases.filter(c => c.outcome === 'passed').map(c => c.id), ...panels.filter(p => p.status === 'PASS').map(p => p.case)];
+  // What is left once every failed case is set aside: nothing, or a runner loss that already leaves its own cases without a result. Anything else makes every pass of this run suspect.
+  const cases = { ...Object.fromEntries(onGreen.map(id => [id, 'passed'])), ...caseResults(rerun, [...ruleCases.filter(c => c.outcome === 'skipped').map(c => c.id), ...panels.filter(p => p.status === 'SKIPPED' || (p.status === 'FAIL' && !p.failsLane)).map(p => p.case)]) };
+  // The release gate refuses a rerun whose planned cases cannot be listed; every other lane ignores the list.
+  let plannedIds: string[] | null = null;
+  try { plannedIds = [...plannedCases(manifest).keys()]; } catch { /* a planned test file is not in this checkout */ }
+  const explained = new Set(rerun.resolutions.keys());
+  const explainedShards = flakyShards(rerun.observations.filter(o => o.attempt === primary && o.phase === 'first'), explained);
+  const unexplained = [...reportProblems, ...gateProblems(rerun.sets, rerun.observations, explained),
+    ...collectorProblem(files.filter(f => explainedShards.has(normalizeRelativePath(shardOf(f.file)?.file ?? ''))).reduce((sum, f) => sum + f.failed, 0))];
   const allSkipped = results.flatMap((r) => r.outcomes.filter(isAllSkippedPass));
   const hollowWithoutJUnit = allSkipped.filter(outcome => !census.shardSkipReasons.has(normalizeRelativePath(outcome.files[0] ?? '')));
   if (allSkipped.length > 0) {
@@ -815,7 +828,7 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
   if (!manualProblems.length) fs.writeFileSync(summaryPath, JSON.stringify({ version: 2, files, totals: {
     ...evidence, total: evidence.passed + evidence.failed + evidence.manual_accepted,
     flaky: files.reduce((sum, file) => sum + file.flaky, 0),
-  }, verdict: headline, headline: headlineLines,
+  }, verdict: headline, headline: headlineLines, planned: plannedIds, cases, failedTwice: failedTwice(rerun.resolutions.values()), passesCount: unexplained.length === 0 || infraOnly(unexplained),
   census: { skipped: census.skipped, deselected: Object.fromEntries(census.deselected), unattributed: census.unattributed },
   panels: panels.map(p => ({ case: p.case, kind: p.kind, status: p.status, passed: p.passed, n: p.panel.n, k: p.panel.k,
     marks: p.marks, split: p.split, quarantined: p.quarantined, failsLane: p.failsLane, redClass: p.redClass, reason: p.reason,

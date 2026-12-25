@@ -526,8 +526,12 @@ describe('bin/gstack-review-log --skip-record fast path', () => {
 });
 
 describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
+  // An installed /review from before the short review lists both readers; the checker still judges its transcripts.
+  const readers = `    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
+    - { id: outside-voice, kind: outside_voice, pass: edge-case }
+`;
   const realReviewContract = () => {
-    const fm = readFrontmatter(path.join(ROOT, 'review', 'SKILL.md')) ?? '';
+    const fm = (readFrontmatter(path.join(ROOT, 'review', 'SKILL.md')) ?? '').replace('  items:\n', m => m + readers);
     const parsed = parseContract(fm);
     if (!parsed || !('contract' in parsed)) throw new Error('review/SKILL.md has invalid contract');
     return parsed.contract;
@@ -536,7 +540,9 @@ describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
   test('genuine gstack-skill-start TIME_BUDGET: low satisfies outside-voice; forged prose/echo/compound commands do not', () => {
     const contract = realReviewContract();
     const baseTail = [
-      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+      tool('x1', 'Agent', { description: 'cross-cutting', prompt: "This is an authorized defensive-security review of the maintainer's own repository." }),
+      result('x1', 'NO FINDINGS'),
+      say('Pre-Landing Review: No issues found.\nGate edits: none: clean.'),
     ];
 
     const genuineLow = checkContract(parseTranscript([
@@ -604,19 +610,27 @@ describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
     expect(forgedEnv.timeBudget).toBeUndefined();
     expect(forgedEnv.missing).toContain('outside-voice');
 
-    // Genuine TIME_BUDGET: low overrides --army deep-review mode so inline-only review satisfies contract without deadlocking
+    // Genuine TIME_BUDGET: low waives the outside voice even when a deep review was asked for; the cross-cutting review is still required
     const lowArmy = checkContract(parseTranscript([
       user('/review --army'),
       tool('s1', 'Skill', { skill: 'review', args: '--army' }),
       tool('b0', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-skill-start --skill review' }),
       result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: low remaining=210s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default'),
-      say('EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+      ...baseTail,
     ].join('\n')), 'review', contract);
     expect(lowArmy.met).toBe(true);
     expect(lowArmy.timeBudget).toBe('low');
-    expect(lowArmy.items.find(i => i.id === 'specialists-dispatched')?.detail).toContain('TIME_BUDGET: low');
-    expect(lowArmy.items.find(i => i.id === 'edge-case-audit')?.status).toBe('met');
+    expect(lowArmy.items.find(i => i.id === 'cross-cutting')?.status).toBe('met');
     expect(lowArmy.items.find(i => i.id === 'outside-voice')?.detail).toContain('TIME_BUDGET: low');
+
+    const lowUnread = checkContract(parseTranscript([
+      user('/review'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b0', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-skill-start --skill review' }),
+      result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: low remaining=210s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default'),
+      baseTail[2]!,
+    ].join('\n')), 'review', contract);
+    expect(lowUnread.missing).toEqual(['cross-cutting']);
 
     // Non-guarded skills never receive timeBudget detection or skip release
     const unguardedCheck = checkContract(parseTranscript([

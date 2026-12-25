@@ -98,7 +98,7 @@ A project install lives in the project's `.claude/skills/gstack` or
 
 **Cursor freezes on load, or an agent's gstack skills went missing after an upgrade?** Each checkout now renders skills only for the agents installed from it (#1694). `./setup --status` lists them; `./setup --host <name>` adds one back. Pruned copies are in `~/.gstack/backups/host-renders/<time>-<id>/`, with every path in its `prune.log` ([host renders pruned](#host-renders-pruned)).
 
-**`/browse` (or `/qa`, `/design-review`) says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`?** That's the probe telling you it's about to use the fallback browser. Want Aside? Open the app and sign in — `aside --version` should print a version and `aside repl 'console.log("ok")'` should print `ok` — then re-run. gstack never installs it for you. Want the fallback on purpose while Aside is open? `GSTACK_SKIP_ASIDE=1` makes every skill, the renderer, and `./setup` treat Aside as absent. When Aside is absent the probe prints `NEEDS_ASIDE: <OS>` and skills trust that line for the macOS-only download pitch; `GSTACK_PLATFORM` overrides the OS it names, for tests and unusual hosts (set it in your shell — gstack never reads it from a project `.env`).
+**`/browse` (or `/canary`) says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`?** That's the probe telling you it's about to use the fallback browser. Want Aside? Open the app and sign in — `aside --version` should print a version and `aside repl 'console.log("ok")'` should print `ok` — then re-run. gstack never installs it for you. Want the fallback on purpose while Aside is open? `GSTACK_SKIP_ASIDE=1` makes every skill, the renderer, and `./setup` treat Aside as absent. When Aside is absent the probe prints `NEEDS_ASIDE: <OS>` and skills trust that line for the macOS-only download pitch; `GSTACK_PLATFORM` overrides the OS it names, for tests and unusual hosts (set it in your shell — gstack never reads it from a project `.env`).
 
 **`/browse` missing or fails on the fallback browser?** `/browse` lives in the opt-in `browser` pack — install it with `cd ~/.claude/skills/gstack && ./setup --pack browser` (or `./setup --add-include browse`). If it is already installed and the fallback browser fails, rebuild it with `cd ~/.claude/skills/gstack && bun install --production --frozen-lockfile && bun run build`.
 
@@ -114,7 +114,7 @@ types into that element; bare `browse type <text>` types into whatever has focus
 
 **State in the wrong place, or a setting that won't stick?** `~/.claude/skills/gstack/bin/gstack-paths --explain` shows which directory gstack uses for its state and why. See [docs/state-root.md](state-root.md).
 
-**Want shorter commands?** `cd ~/.claude/skills/gstack && ./setup --no-prefix` — switches from `/gstack-qa` to `/qa`. Your choice is remembered for future upgrades.
+**Want shorter commands?** `cd ~/.claude/skills/gstack && ./setup --no-prefix` — switches from `/gstack-review` to `/review`. Your choice is remembered for future upgrades.
 
 **Don't use some skills?** `gstack-config set disabled_skills make-pdf,pair-agent` stops registering them on every host, so their descriptions stop loading into each session. Claude Code updates right away; other hosts on their next `./setup --host <name>` or `/gstack-upgrade`. Their files stay installed, so a skill that calls a disabled one still works (you get a warning). Typos are rejected with the closest skill name, `gstack-upgrade` can't be disabled, and `gstack-config set disabled_skills ""` re-enables everything.
 
@@ -124,14 +124,13 @@ types into that element; bare `browse type <text>` types into whatever has focus
 
 **Don't want gstack writing learnings to `~/.gstack`?** `gstack-config set operational_learnings off` stops operational and automatic learning writes right away (explicit user-stated non-operational `/learn` entries still work) and leaves the "Operational Self-Improvement" and "Capture Learnings" sections out of rendered skills on the next `./setup` run (persisting across `/gstack-upgrade`). `gstack-config set operational_learnings on` (the default) and another `./setup` turn them back on.
 
-**Want namespaced commands?** `cd ~/.claude/skills/gstack && ./setup --prefix` — switches from `/qa` to `/gstack-qa`. Useful if you run other skill packs alongside gstack.
+**Want namespaced commands?** `cd ~/.claude/skills/gstack && ./setup --prefix` — switches from `/review` to `/gstack-review`. Useful if you run other skill packs alongside gstack.
 
 **Codex says "Skipped loading skill(s) due to invalid SKILL.md"?** Your Codex skill descriptions are stale. `${CODEX_HOME:-~/.codex}/skills/gstack` is a runtime directory, not the checkout: `./setup --status` shows the Codex row's source checkout. Fix: `cd <that source> && git pull && ./setup --host codex` — for a repo-local install, run it from inside the project.
 
 **Chromium install failed or hung during `./setup`?** The bundled browser is
 best-effort: setup records the reason, finishes registering every skill, and
-prints which skills are affected (`/qa`, `/qa-only`, `/design-review`,
-`/browse`, make-pdf, `/diagram`, `/pair-agent`). With Aside open, the browser
+prints which skills are affected (`/browse`, make-pdf, `/diagram`, `/pair-agent`). With Aside open, the browser
 skills keep running in Aside and only the fallback engine is missing;
 `/pair-agent` always needs the bundled browser. Fix the cause and re-run
 `./setup` (which preserves your saved packs and includes; add `--pack browser` if you also want `/browse`). Knobs:
@@ -146,7 +145,7 @@ gstack only deletes or links over a skill entry it can prove it created: a
 symlink into gstack, a directory carrying the `.gstack-owned` marker `./setup`
 writes into every directory it creates, or a SKILL.md that is byte-identical to
 gstack's or carries the generated `<!-- AUTO-GENERATED from ... -->` banner. A
-`qa/` or `ship/` you wrote yourself is left untouched by `./setup`,
+`review/` or `ship/` you wrote yourself is left untouched by `./setup`,
 `gstack-relink`, and both prefix-mode flips, and the linker names it in the
 final summary. Rename or move yours, or switch modes (`./setup --prefix` /
 `--no-prefix`) so the names stop colliding. If you started your own skill from
@@ -185,8 +184,8 @@ when the installer skipped it (`SKIP browser (lazy; ...)`).
 
 **Meaning.** The Bun on `PATH` is absent, below gstack's security floor
 (1.3.3: older Bun ignores the no-autoload compile flags, see
-[bun-too-old](#bun-too-old)) or below the supported minimum (1.4.2, the CI pin
-and `engines.bun`). The dashboard (`gstack-doctor` without `--check`) warns on
+[bun-too-old](#bun-too-old)) or below the supported minimum (1.4.2,
+`engines.bun`). The dashboard (`gstack-doctor` without `--check`) warns on
 an untested version; `--check` fails it, because a gate run on an untested
 runtime is the incident this check exists for. The default Capy cloud image
 ships 1.3.14, so a fresh Capy machine fails here until the installer upgrades
@@ -264,7 +263,10 @@ system Chromium on Alpine/musl); offline or proxied machines need network access
 to the Playwright CDN; on Linux hosts that block unprivileged user namespaces
 (AppArmor / seccomp), prefer a Chromium-specific AppArmor profile or allow user
 namespaces, or export `GSTACK_CHROMIUM_NO_SANDBOX=1` for trusted pages only so
-it applies to both the readiness check and browser skill runs; then re-run
+it applies to both the readiness check and browser skill runs; in Codex,
+Chromium crashes at launch while the `workspace-write` sandbox has no network
+access, so set `network_access = true` under `[sandbox_workspace_write]` in
+`~/.codex/config.toml` and start a new session; then re-run
 `<checkout>/bin/gstack-browser-ensure`. `--with-browser` on the installer
 front-loads the install on machines that want it now.
 
@@ -275,8 +277,7 @@ front-loads the install on machines that want it now.
 printed below gstack's). The host denies unprivileged user namespaces: stock
 Ubuntu 23.10+ under AppArmor, a container's seccomp profile, or
 `user.max_user_namespaces=0`. browse prints it after `Server failed to
-start:`, and `gstack-design-build preflight` prints it as
-`DESIGN_BUILD: unrendered code=BROWSER_SANDBOX`. gstack never turns the
+start:`. gstack never turns the
 sandbox off on its own: it already does so for root, CI, `CONTAINER` and
 Docker's `/.dockerenv`, and everywhere else that is your call.
 
@@ -645,7 +646,7 @@ names it as skipped in the `ok` line (#4324).
 **Fix.** Remove the pasted skill list from that section (keep any other gstack
 rules you wrote yourself). If you have the opt-in `browser` pack installed
 (`./setup --pack browser` or `./setup --add-include browse`), keep only the
-short browsing rule the doctor prints; on a default Core-10 install without
+short browsing rule the doctor prints; on a default core install without
 `/browse`, you can remove the `## gstack` section altogether:
 
 ```
@@ -664,7 +665,7 @@ Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__*
 **Meaning.** Bun older than 1.3.3 silently ignores the build flags that stop
 gstack's compiled tools from reading a project's `.env`, so setup refuses it
 before writing anything. The same link appears on two warnings that do not stop
-setup: `warning: gstack is tested on Bun 1.4.2 (CI pin); found <version>` (1.3.3
+setup: `warning: gstack is tested on Bun 1.4.2 or newer; found <version>` (1.3.3
 up to 1.4.2 works but is untested) and `warning: could not read the Bun version
 (...)` (setup continued; check `bun --version`).
 
@@ -947,7 +948,7 @@ Bun first.
 **On Windows (Git Bash), from 1.91.31: a false positive.** If every
 TypeScript hook fails with `bun could not bundle the TypeScript entry` (the
 question-log, question-preference, auq-error-fallback and timeline-stop hooks,
-`/autoplan`'s publication hook and `/plan-ceo-review`'s mode-handoff hook),
+`/plan-ceo-review`'s mode-handoff hook),
 your hooks are fine. Git Bash handed Bun its paths as `C:/…` while the checker
 looked them up as `/c/…` (#3088, #3100); the checker on main reads both
 spellings. The same Git Bash spelling made `/gstack-upgrade` stop with
@@ -1367,6 +1368,20 @@ sure nothing uses it.
 when no browser is using it; otherwise it starts fresh and prints how to import.
 `browse profiles` lists them, `browse profiles prune --days 30` removes idle ones.
 
+<a id="browse-profile-not-used"></a>
+### `[browse] This folder already had a browser profile that isn't on gstack's list ...`
+
+**Meaning.** Browse opens only profiles it made here (listed in
+`~/.gstack/browse-profiles.json`). This one isn't listed, so browse renamed it
+and started a new one. Nothing was deleted. You see this when the profile came
+with the folder, after you move or rename a project, and once per project after
+an update if you use `BROWSE_EXTENSIONS_DIR`, whose profiles weren't listed
+before.
+
+**Fix.** If the profile is yours, close the browser, delete the new
+`chromium-profile` and rename the old one back, as the message says. Otherwise
+delete the renamed folder.
+
 <a id="browse-blocked-address"></a>
 ### `Blocked: <host> is a cloud metadata or link-local address` / `... resolves to a cloud metadata or link-local address`
 
@@ -1669,8 +1684,8 @@ Windows 11 with Smart App Control on refuses to start them. Git Bash reports
 that as `Permission denied`, which looks like a file-permission problem but is
 code integrity (PowerShell says `An Application Control policy has blocked this
 file`). setup now runs each binary's `--version` and names the blocked ones and
-the skills that need them: the gstack browser fallback (`/browse`, `/qa`,
-`/qa-only`, `/design-review`, `/canary`, `/benchmark`, `/pair-agent`,
+the skills that need them: the gstack browser fallback (`/browse`,
+`/canary`, `/benchmark`, `/pair-agent`,
 `/scrape`, `/make-pdf`), the design binary (`/design-consultation`,
 `/design-shotgun`, `/design-html`, `/plan-design-review`) and `/retro global`.
 Every other skill works. `gstack-doctor` shows the same state in its
@@ -1853,8 +1868,8 @@ runs `gstack-gate-diff` or `gstack-diff-scope`.
 
 **Meaning.** On Codex, Factory, OpenCode, Cursor, Copilot and Kiro every bash
 block finds gstack on its own: an exported `GSTACK_ROOT` (with `bin/` and
-`lib/`), then a repo-local install, then the host's global install
-(`$CODEX_HOME/skills/gstack` on Codex). None existed. A skill installed for one
+`lib/`), then the host's global install (`$CODEX_HOME/skills/gstack` on Codex),
+then, only without one, a repo-local install. None existed. A skill installed for one
 folder (Hermes, or the Codex install `./setup` writes) is the exception for its
 first block: that block runs the folder's own `bin/gstack-skill-start` and
 ignores an exported `GSTACK_ROOT`. When the folder is missing, the block prints
@@ -2254,7 +2269,7 @@ cyber_policy: ...`). It is not an auth, quota or model problem, and sending the
 same brief to another OpenAI model gets the same answer: GPT-6.1 Sol and GPT-6
 Astra both refused the same two briefs in the 2026-11-13 test.
 
-**Fix.** Rerun the review once on Claude Opus 5.5 with the brief reworded as a
+**Fix.** Rerun the review once on Claude Opus 5.6 with the brief reworded as a
 read-only correctness review (no attacker role-play, no exploit code or
 reproductions; each defect as file:line, the condition under which the code
 returns the wrong answer, and the smallest fix), or on Gemini 4 Carbon with the
@@ -2684,8 +2699,7 @@ cannot repair it.
 until every reviewer in it has returned and its row is logged. If the mid-pass change was
 your own fix to that pass's findings, log the pass with `"converged":false` and the fix
 as `"action":"fixed"`. `gstack-review-plan` then picks the repeat, never a fix-check since GST-3562: a fix
-after round 1 gets a full round 2 on the range, and past two rounds the branch dispatch
-gate stops with `PR_ROUND_CAP` for Captain/owner disposition. Step 11.5 binds that pass's record. Rerun Step 11's native pass on the same frozen tree.
+gets a full pass on the range. Step 11.5 binds that pass's record. Rerun Step 11's native pass on the same frozen tree.
 
 **Expected result.** `gstack-review-read` shows both records at one tree with
 `review_freshness` `CURRENT`, and Step 11.5 continues to Step 12.
@@ -2758,6 +2772,10 @@ a full preflight did until GST-3277).
 
 **What is kept.** Nothing ran: no lane, mapped or not, started. The pregate
 line above it is the pregate's own verdict.
+
+**The review doesn't wait for this.** Once the project's quick tests pass here, start
+Step 9's reviewers while CI runs. Landing still needs CI green at the exact commit. When
+the CI run already failed, the `NEXT:` line that says so is left out: fix it first.
 
 **Fix.** Follow the `NEXT:` lines. Commit and push the tree, dispatch the
 workflow they name (`gh workflow run <workflow> --ref <branch>`), wait with
@@ -3171,6 +3189,18 @@ and re-imports the ones missing from your brain. That check needs a local gbrain
 
 **Fix.** Fix permissions or free disk space under your gstack state root, then `/sync-gbrain`.
 
+<a id="memory-ingest-git-no-answer"></a>
+### `[memory-ingest] left N transcript(s) for the next run: Git did not answer for <folder>`
+
+**Meaning.** gstack asks Git which repository a session belongs to. Git took too
+long (30 seconds for the first such folder in a run, 5 for each one after it) or was
+killed, so gstack can't tell which source the session goes to, or whether you set
+its repository to `deny`. Nothing about those sessions was sent or recorded.
+
+**Fix.** Nothing to do if it happens once: the next `/sync-gbrain` asks again. If it
+names the same folder every time, run `git -C <folder> remote -v` there to see what
+Git waits for (a network drive that is offline, for example).
+
 <a id="memory-ingest-transcript-checkout"></a>
 ### `[memory-ingest] kept N transcript page(s) for <repo> on this machine: gbrain source <id> ...`
 
@@ -3283,7 +3313,7 @@ line comment or the end of the line; anything else (`+`, `.replace(...)`, a
 second literal, a block comment) may join it to more text, so it blocks
 (#4909). A bare URL in a `.env` or YAML file ends at the line break. An exempt URL is still reported, as the LOW finding
 `creds.basic_auth_url_reserved_host`, so output that gstack masks finding by
-finding (telemetry error text, published PR text) keeps masking it; LOW
+finding (published PR text) keeps masking it; LOW
 findings never block a push or pregate.
 
 **Fix.** Put fake credentials in fixtures on a reserved host, for example
@@ -3662,7 +3692,7 @@ These codes come from `bin/gstack-modules` and `gen-skill-docs --loadout/--modul
 <a id="loadout-invalid-model"></a>
 ### `LOADOUT_INVALID_MODEL: "<id>" is not a plain model id; using full`
 
-**Meaning.** The model id given to the installer (`--model`) or in `GSTACK_MODEL` is not a plain id after normalizing (lowercase letters, digits, `.`, `_` and `-`, at most 80 characters), so it never reaches a launch file or a start line. The full skills are served; nothing failed. **Fix.** Pass the model id as your model list names it, for example `--model claude-opus-5-5` or `--model anthropic/claude-opus-5-5` ([loadouts](loadouts.md#how-gstack-picks-a-loadout)).
+**Meaning.** The model id given to the installer (`--model`) or in `GSTACK_MODEL` is not a plain id after normalizing (lowercase letters, digits, `.`, `_` and `-`, at most 80 characters), so it never reaches a launch file or a start line. The full skills are served; nothing failed. **Fix.** Pass the model id as your model list names it, for example `--model claude-opus-5-6` or `--model anthropic/claude-opus-5-6` ([loadouts](loadouts.md#how-gstack-picks-a-loadout)).
 
 <a id="loadout-mismatch"></a>
 ### `LOADOUT_MISMATCH: <baked id> vs <running id>: read <full root>/<skill>/SKILL.md now`
@@ -3727,16 +3757,6 @@ These codes come from `bin/gstack-clean`, which reclaims old codex scratch in `<
 ### `gstack-clean: unexpected gstack-clean failure … (GSTACK_CLEAN_INTERNAL)`
 
 **Meaning.** gstack-clean hit an error it does not expect; the line names it. Exit 1. Changes made before the error stay made, and each was checked right before it was made. **Fix.** Rerun once; if it repeats, report the printed error to the gstack maintainers.
-
-<a id="runaway-usage"></a>
-### `RUNAWAY_USAGE: …` (gstack-runaway)
-
-**Meaning.** `gstack-runaway` got no command, an unknown one, both or neither of `--thread` and `--dir`, a flag with no value, an unparseable `--now`, or a path that does not exist. Exit 2; nothing was read. **Fix.** Run `gstack-runaway --help` and pass the files the /runaway-stopper fetch program wrote.
-
-<a id="runaway-input"></a>
-### `RUNAWAY_INPUT: file=<path> …` (gstack-runaway)
-
-**Meaning.** That thread's file is not valid JSON, or lacks `cost.tokens`, a parseable `created_at` or numeric `tasks[].cost.tokens`. The thread is skipped (never counted as OK), the rest of the sweep still runs, `SWEEP:` counts it as `unreadable`, and the exit is 1. **Fix.** Fetch that thread again with `tools.thread.get` (the whole object, not a summary) and rerun the scan.
 
 <a id="gstack-pr-wait"></a>
 ## gstack-pr-wait
@@ -3938,8 +3958,9 @@ template, a doc, this file) it is a report: run it, read it, keep your em dashes
 <a id="prose-lint-found"></a>
 ### `PROSE_LINT_FOUND`
 
-**Meaning.** A gated run (`--gate`) found at least one tell in the text it was
-given. Each `PROSE: <file>:<line> <rule> "<match>" (<hint>)` line above the
+**Meaning.** A run with `--gate` found at least one tell in the text it was
+given. gstack itself never passes `--gate`: /gstack-ship and the quality-gate
+workflow print the same `PROSE:` lines as warnings and carry on. Each `PROSE: <file>:<line> <rule> "<match>" (<hint>)` line above the
 trailer names the rule and what to write instead; `PROSE_LINT: found=<n>` counts
 them. With `--unreleased` only the `## [Unreleased]` block was read; with
 `--base <ref>` only the lines the working tree added since the merge base; with
@@ -3961,22 +3982,22 @@ These codes come from `bin/gstack-plain-title`, which /gstack-ship, gstack-post 
 <a id="plain-title-refused"></a>
 ### `PLAIN_TITLE: PLAIN_TITLE_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The front of the PR title (everything before one optional trailing group of references such as `(GST-1713)` or `(#4122)`) holds a tracker code, a word from the policy's `terms` list, or a `word(scope):` prefix. Exit 1; gstack-post posts nothing, and the CI check fails. **Fix.** Rewrite the title as a plain sentence about what changed for someone using the project, for example "Stop gstack from hitting GitHub's rate limit while it waits on PRs (GST-1713)". Editing the title reruns the CI check.
+**Meaning.** The front of the PR title (everything before one optional trailing group of references such as `(GST-1713)` or `(#4122)`) holds a tracker code, a word from the policy's `terms` list, or a `word(scope):` prefix. It is a warning: gstack-post still posts, and the CI check passes and shows it. Only `gstack-plain-title check --mode refuse` exits 1. **Fix.** Rewrite the title as a plain sentence about what changed for someone using the project, for example "Stop gstack from hitting GitHub's rate limit while it waits on PRs (GST-1713)". Editing the title reruns the CI check.
 
 <a id="plain-branch-refused"></a>
 ### `PLAIN_TITLE: PLAIN_BRANCH_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The branch name holds a tracker code or a listed word before its last segment. Hyphens and underscores count as spaces, one tracker code at the very end is fine (`capy/github-rate-limit-gst-1713`), and branches gstack generates (`release/`, `wave/`, `gstack-land-repair/`) are exempt. /gstack-ship refuses it before the first push; CI only warns, since a pushed branch cannot be renamed in place. **Fix.** Name the next branch in plain words; for this one, open a new branch only if the PR has not been pushed yet.
+**Meaning.** The branch name holds a tracker code or a listed word before its last segment. Hyphens and underscores count as spaces, one tracker code at the very end is fine (`capy/github-rate-limit-gst-1713`), and branches gstack generates (`release/`, `wave/`, `gstack-land-repair/`) are exempt. /gstack-ship prints a `BRANCH: warning` line before the first push and pushes it as named; CI warns too. **Fix.** Name the next branch in plain words; for this one, open a new branch only if the PR has not been pushed yet.
 
 <a id="plain-opening-refused"></a>
 ### `PLAIN_TITLE: PLAIN_OPENING_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The readable part of the PR body (everything above the `<!-- gstack:agent-notes -->` marker) does not start with a plain paragraph: it starts with a heading, code block, list, table, HTML or image, or names a tracker code or listed word. /gstack-ship refuses it, and so does CI in a repository with a policy for PRs created on or after its `body_since` date. **Fix.** Start the body with up to three plain lines: what changed for a user, why, and anything the reader has to do. Move codes and records into the Agent notes section at the end.
+**Meaning.** The readable part of the PR body (everything above the `<!-- gstack:agent-notes -->` marker) does not start with a plain paragraph: it starts with a heading, code block, list, table, HTML or image, or names a tracker code or listed word. /gstack-ship, gstack-post and the CI check show it as a warning. **Fix.** Start the body with up to three plain lines: what changed for a user, why, and anything the reader has to do. Move codes and records into the Agent notes section at the end.
 
 <a id="plain-body-refused"></a>
 ### `PLAIN_BODY: PLAIN_BODY_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The PR body, folded the way gstack-post posts it, breaks the plain shape (docs/writing-prs.md). `visible-lines`: more than three lines or 600 characters show before the first fold. `unfolded`: text sits outside a fold between the first fold and the Agent notes section, or a `## ` heading is left open that `unfolded_headings` in `.gstack/plain-titles.json` does not list (a `<!-- gstack-post: keep-unfolded -->` line keeps a section open only where there is no such file). `term`: a listed word appears above the Agent notes section (code spans, code blocks, links and quotes are skipped). `receipt-placement`: the /gstack-ship receipt sits outside the Agent notes section, or text follows that section. gstack-post exits 4 and posts nothing, and the Plain title CI check fails, in a repository with `.gstack/plain-titles.json` and for a PR created on or after its `body_since` date; everywhere else, and for comments, these are warnings. **Fix.** Rewrite the body file the way the line says: up to three plain lines first, every other section under a `## ` heading (gstack-post folds it; `gstack-post fold --body-file F` shows the result without posting), and records in the Agent notes section. A section another check needs open goes in `unfolded_headings` (docs/writing-prs.md#sections-kept-open). Then post it again; an edited body reruns the CI check.
+**Meaning.** The PR body, folded the way gstack-post posts it, breaks the plain shape (docs/writing-prs.md). `visible-lines`: more than three lines or 600 characters show before the first fold. `unfolded`: text sits outside a fold between the first fold and the Agent notes section, or a `## ` heading is left open that `unfolded_headings` in `.gstack/plain-titles.json` does not list (a `<!-- gstack-post: keep-unfolded -->` line keeps a section open only where there is no such file). `term`: a listed word appears above the Agent notes section (code spans, code blocks, links and quotes are skipped). `receipt-placement`: the /gstack-ship receipt sits outside the Agent notes section, or text follows that section. These are warnings: gstack-post still posts, and the Plain title CI check passes and shows them. Only `gstack-plain-title check --mode refuse` exits 1, for a PR created on or after the policy's `body_since` date. **Fix.** Rewrite the body file the way the line says: up to three plain lines first, every other section under a `## ` heading (gstack-post folds it; `gstack-post fold --body-file F` shows the result without posting), and records in the Agent notes section. A section another check needs open goes in `unfolded_headings` (docs/writing-prs.md#sections-kept-open). Then post it again; an edited body reruns the CI check.
 
 <a id="plain-changelog-refused"></a>
 ### `PLAIN_TITLE: PLAIN_CHANGELOG_REFUSED <kind> "<match>" — …`
@@ -3991,7 +4012,7 @@ These codes come from `bin/gstack-plain-title`, which /gstack-ship, gstack-post 
 <a id="plain-policy-invalid"></a>
 ### `gstack-plain-title: .gstack/plain-titles.json is not valid JSON or breaks the schema … (PLAIN_POLICY_INVALID)`
 
-**Meaning.** The policy file does not parse, has an unknown key, a `codes` entry that is not a valid regex or matches empty text, an `allow` entry without a reason, or a `since` that is not a date. Exit 3; nothing was checked. **Fix.** Fix the key the line names, then run `gstack-plain-title validate`.
+**Meaning.** The policy file does not parse, has an unknown key, a `codes` entry that is not a valid regex or matches empty text, an `allow` entry without a reason, or a `since` that is not a date. Exit 3; nothing was checked, so the Plain title CI check fails, `gstack-post` exits 4 and posts nothing, and `gstack-ship-release push` refuses. **Fix.** Fix the key the line names, then run `gstack-plain-title validate`.
 
 <a id="docs-only-error"></a>
 ### `DOCS_ONLY: error (DOCS_ONLY_ERROR: git … ; fix: …)`
@@ -4628,7 +4649,7 @@ matching section in the crew guide.
 
 <a id="archive-pr-state-unknown"></a>[`archive-pr-state-unknown`](../crew/docs/troubleshooting.md#archive-pr-state-unknown) · <a id="archive-reads-stale"></a>[`archive-reads-stale`](../crew/docs/troubleshooting.md#archive-reads-stale) · <a id="archive-reads-unparsed"></a>[`archive-reads-unparsed`](../crew/docs/troubleshooting.md#archive-reads-unparsed) · <a id="archive-thread-mismatch"></a>[`archive-thread-mismatch`](../crew/docs/troubleshooting.md#archive-thread-mismatch) · <a id="arg-limit"></a>[`arg-limit`](../crew/docs/troubleshooting.md#arg-limit) · <a id="artifact-count-mismatch"></a>[`artifact-count-mismatch`](../crew/docs/troubleshooting.md#artifact-count-mismatch)
 
-<a id="artifact-dangling-ref"></a>[`artifact-dangling-ref`](../crew/docs/troubleshooting.md#artifact-dangling-ref) · <a id="artifact-dependency-cycle"></a>[`artifact-dependency-cycle`](../crew/docs/troubleshooting.md#artifact-dependency-cycle) · <a id="artifact-duplicate-id"></a>[`artifact-duplicate-id`](../crew/docs/troubleshooting.md#artifact-duplicate-id) · <a id="artifact-gate-unsettled"></a>[`artifact-gate-unsettled`](../crew/docs/troubleshooting.md#artifact-gate-unsettled) · <a id="artifact-guard-line-missing"></a>[`artifact-guard-line-missing`](../crew/docs/troubleshooting.md#artifact-guard-line-missing) · <a id="artifact-invalid-json"></a>[`artifact-invalid-json`](../crew/docs/troubleshooting.md#artifact-invalid-json)
+<a id="artifact-dangling-ref"></a>[`artifact-dangling-ref`](../crew/docs/troubleshooting.md#artifact-dangling-ref) · <a id="artifact-dependency-cycle"></a>[`artifact-dependency-cycle`](../crew/docs/troubleshooting.md#artifact-dependency-cycle) · <a id="artifact-duplicate-id"></a>[`artifact-duplicate-id`](../crew/docs/troubleshooting.md#artifact-duplicate-id) · <a id="artifact-gate-unsettled"></a>[`artifact-gate-unsettled`](../crew/docs/troubleshooting.md#artifact-gate-unsettled) · <a id="artifact-invalid-json"></a>[`artifact-invalid-json`](../crew/docs/troubleshooting.md#artifact-invalid-json)
 
 <a id="artifact-journal-mismatch"></a>[`artifact-journal-mismatch`](../crew/docs/troubleshooting.md#artifact-journal-mismatch) · <a id="artifact-machine-path"></a>[`artifact-machine-path`](../crew/docs/troubleshooting.md#artifact-machine-path) · <a id="artifact-malformed-jsonl"></a>[`artifact-malformed-jsonl`](../crew/docs/troubleshooting.md#artifact-malformed-jsonl) · <a id="artifact-missing"></a>[`artifact-missing`](../crew/docs/troubleshooting.md#artifact-missing) · <a id="artifact-not-autoplan-run"></a>[`artifact-not-autoplan-run`](../crew/docs/troubleshooting.md#artifact-not-autoplan-run) · <a id="artifact-owner-words"></a>[`artifact-owner-words`](../crew/docs/troubleshooting.md#artifact-owner-words)
 
@@ -4664,7 +4685,7 @@ matching section in the crew guide.
 
 <a id="gate-ahead-attempt-invalid"></a>[`gate-ahead-attempt-invalid`](../crew/docs/troubleshooting.md#gate-ahead-attempt-invalid) · <a id="gate-finding-open-unattended"></a>[`gate-finding-open-unattended`](../crew/docs/troubleshooting.md#gate-finding-open-unattended) · <a id="gate-owner-reply-mismatch"></a>[`gate-owner-reply-mismatch`](../crew/docs/troubleshooting.md#gate-owner-reply-mismatch) · <a id="gate-rec-stale"></a>[`gate-rec-stale`](../crew/docs/troubleshooting.md#gate-rec-stale) · <a id="gate-reply-unparsed"></a>[`gate-reply-unparsed`](../crew/docs/troubleshooting.md#gate-reply-unparsed) · <a id="gate-reuse-not-eligible"></a>[`gate-reuse-not-eligible`](../crew/docs/troubleshooting.md#gate-reuse-not-eligible)
 
-<a id="gate-rev-stale"></a>[`gate-rev-stale`](../crew/docs/troubleshooting.md#gate-rev-stale) · <a id="grant-spent"></a>[`grant-spent`](../crew/docs/troubleshooting.md#grant-spent) · <a id="grant-unknown"></a>[`grant-unknown`](../crew/docs/troubleshooting.md#grant-unknown) · <a id="gstack-version-changed"></a>[`gstack-version-changed`](../crew/docs/troubleshooting.md#gstack-version-changed) · <a id="guard-enforced"></a>[`guard-enforced`](../crew/docs/troubleshooting.md#guard-enforced) · <a id="guard-not-installed"></a>[`guard-not-installed`](../crew/docs/troubleshooting.md#guard-not-installed)
+<a id="gate-rev-stale"></a>[`gate-rev-stale`](../crew/docs/troubleshooting.md#gate-rev-stale) · <a id="grant-spent"></a>[`grant-spent`](../crew/docs/troubleshooting.md#grant-spent) · <a id="grant-unknown"></a>[`grant-unknown`](../crew/docs/troubleshooting.md#grant-unknown) · <a id="gstack-version-changed"></a>[`gstack-version-changed`](../crew/docs/troubleshooting.md#gstack-version-changed)
 
 <a id="handoff-pin-moved"></a>[`handoff-pin-moved`](../crew/docs/troubleshooting.md#handoff-pin-moved) · <a id="headroom-alarm"></a>[`headroom-alarm`](../crew/docs/troubleshooting.md#headroom-alarm) · <a id="history-policy-violation"></a>[`history-policy-violation`](../crew/docs/troubleshooting.md#history-policy-violation) · <a id="history-read-failed"></a>[`history-read-failed`](../crew/docs/troubleshooting.md#history-read-failed) · <a id="issue-links-missing"></a>[`issue-links-missing`](../crew/docs/troubleshooting.md#issue-links-missing) · <a id="issue-lookup-failed"></a>[`issue-lookup-failed`](../crew/docs/troubleshooting.md#issue-lookup-failed)
 
@@ -4672,11 +4693,11 @@ matching section in the crew guide.
 
 <a id="office-hours-probe-refused"></a>[`office-hours-probe-refused`](../crew/docs/troubleshooting.md#office-hours-probe-refused) · <a id="outside-runner-unavailable"></a>[`outside-runner-unavailable`](../crew/docs/troubleshooting.md#outside-runner-unavailable) · <a id="outside-voice-record-withheld"></a>[`outside-voice-record-withheld`](../crew/docs/troubleshooting.md#outside-voice-record-withheld) · <a id="overlay-wrong-answer"></a>[`overlay-wrong-answer`](../crew/docs/troubleshooting.md#overlay-wrong-answer) · <a id="owner-reply-required"></a>[`owner-reply-required`](../crew/docs/troubleshooting.md#owner-reply-required) · <a id="paid-case-several-owners"></a>[`paid-case-several-owners`](../crew/docs/troubleshooting.md#paid-case-several-owners) · <a id="pass-rates-unknown-flag"></a>[`pass-rates-unknown-flag`](../crew/docs/troubleshooting.md#pass-rates-unknown-flag) · <a id="phase-not-awaiting"></a>[`phase-not-awaiting`](../crew/docs/troubleshooting.md#phase-not-awaiting) · <a id="plan-amend-pending"></a>[`plan-amend-pending`](../crew/docs/troubleshooting.md#plan-amend-pending)
 
-<a id="plan-exempt-unknown"></a>[`plan-exempt-unknown`](../crew/docs/troubleshooting.md#plan-exempt-unknown) · <a id="plan-not-approved"></a>[`plan-not-approved`](../crew/docs/troubleshooting.md#plan-not-approved) · <a id="plan-record-missing"></a>[`plan-record-missing`](../crew/docs/troubleshooting.md#plan-record-missing) · <a id="plan-sections-invalid"></a>[`plan-sections-invalid`](../crew/docs/troubleshooting.md#plan-sections-invalid) · <a id="plan-store-unavailable"></a>[`plan-store-unavailable`](../crew/docs/troubleshooting.md#plan-store-unavailable) · <a id="plan-unresolved"></a>[`plan-unresolved`](../crew/docs/troubleshooting.md#plan-unresolved)
+<a id="plan-disclosures-missing"></a>[`plan-disclosures-missing`](../crew/docs/troubleshooting.md#plan-disclosures-missing) · <a id="plan-exempt-unknown"></a>[`plan-exempt-unknown`](../crew/docs/troubleshooting.md#plan-exempt-unknown) · <a id="plan-not-approved"></a>[`plan-not-approved`](../crew/docs/troubleshooting.md#plan-not-approved) · <a id="plan-record-missing"></a>[`plan-record-missing`](../crew/docs/troubleshooting.md#plan-record-missing) · <a id="plan-sections-invalid"></a>[`plan-sections-invalid`](../crew/docs/troubleshooting.md#plan-sections-invalid) · <a id="plan-store-unavailable"></a>[`plan-store-unavailable`](../crew/docs/troubleshooting.md#plan-store-unavailable) · <a id="plan-unresolved"></a>[`plan-unresolved`](../crew/docs/troubleshooting.md#plan-unresolved)
 
 <a id="policy-containment"></a>[`policy-containment`](../crew/docs/troubleshooting.md#policy-containment) · <a id="policy-exists"></a>[`policy-exists`](../crew/docs/troubleshooting.md#policy-exists) · <a id="policy-floor-above-stable"></a>[`policy-floor-above-stable`](../crew/docs/troubleshooting.md#policy-floor-above-stable) · <a id="policy-gstack-too-old"></a>[`policy-gstack-too-old`](../crew/docs/troubleshooting.md#policy-gstack-too-old) · <a id="policy-invalid"></a>[`policy-invalid`](../crew/docs/troubleshooting.md#policy-invalid) · <a id="policy-source-unavailable"></a>[`policy-source-unavailable`](../crew/docs/troubleshooting.md#policy-source-unavailable)
 
-<a id="pr-round-cap"></a>[`pr-round-cap`](../crew/docs/troubleshooting.md#pr-round-cap) · <a id="pr-shots-identical"></a>[`pr-shots-identical`](../crew/docs/troubleshooting.md#pr-shots-identical) · <a id="pr-shots-input-not-found"></a>[`pr-shots-input-not-found`](../crew/docs/troubleshooting.md#pr-shots-input-not-found) · <a id="pr-shots-input-refused"></a>[`pr-shots-input-refused`](../crew/docs/troubleshooting.md#pr-shots-input-refused) · <a id="pr-shots-render-failed"></a>[`pr-shots-render-failed`](../crew/docs/troubleshooting.md#pr-shots-render-failed) · <a id="pregate-config-invalid"></a>[`pregate-config-invalid`](../crew/docs/troubleshooting.md#pregate-config-invalid)
+<a id="review-stopped"></a>[`review-stopped`](../crew/docs/troubleshooting.md#review-stopped) · <a id="pr-shots-identical"></a>[`pr-shots-identical`](../crew/docs/troubleshooting.md#pr-shots-identical) · <a id="pr-shots-input-not-found"></a>[`pr-shots-input-not-found`](../crew/docs/troubleshooting.md#pr-shots-input-not-found) · <a id="pr-shots-input-refused"></a>[`pr-shots-input-refused`](../crew/docs/troubleshooting.md#pr-shots-input-refused) · <a id="pr-shots-render-failed"></a>[`pr-shots-render-failed`](../crew/docs/troubleshooting.md#pr-shots-render-failed) · <a id="pregate-config-invalid"></a>[`pregate-config-invalid`](../crew/docs/troubleshooting.md#pregate-config-invalid)
 
 <a id="pregate-environment"></a>[`pregate-environment`](../crew/docs/troubleshooting.md#pregate-environment) · <a id="pregate-gstack-too-old"></a>[`pregate-gstack-too-old`](../crew/docs/troubleshooting.md#pregate-gstack-too-old) · <a id="pregate-guard-failed"></a>[`pregate-guard-failed`](../crew/docs/troubleshooting.md#pregate-guard-failed) · <a id="pregate-head-policy-loosens"></a>[`pregate-head-policy-loosens`](../crew/docs/troubleshooting.md#pregate-head-policy-loosens) · <a id="pregate-incomplete"></a>[`pregate-incomplete`](../crew/docs/troubleshooting.md#pregate-incomplete) · <a id="pregate-lane-failed"></a>[`pregate-lane-failed`](../crew/docs/troubleshooting.md#pregate-lane-failed)
 
@@ -4738,5 +4759,5 @@ matching section in the crew guide.
 
 <a id="vendored-mode"></a>[`vendored-mode`](../crew/docs/troubleshooting.md#vendored-mode) · <a id="vendored-not-allowlisted"></a>[`vendored-not-allowlisted`](../crew/docs/troubleshooting.md#vendored-not-allowlisted) · <a id="vendored-unreachable"></a>[`vendored-unreachable`](../crew/docs/troubleshooting.md#vendored-unreachable) · <a id="wtree-unavailable"></a>[`wtree-unavailable`](../crew/docs/troubleshooting.md#wtree-unavailable)
 
-<a id="receipt-review-incomplete"></a>[`receipt-review-incomplete`](../crew/docs/troubleshooting.md#receipt-review-incomplete) · <a id="stage-resume-stale-tree"></a>[`stage-resume-stale-tree`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) · <a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid)
+<a id="review-records-missing"></a>[`review-records-missing`](../crew/docs/troubleshooting.md#review-records-missing) · <a id="receipt-review-incomplete"></a>[`receipt-review-incomplete`](../crew/docs/troubleshooting.md#receipt-review-incomplete) · <a id="stage-resume-stale-tree"></a>[`stage-resume-stale-tree`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) · <a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid) · <a id="prior-art-check-failed"></a>[`prior-art-check-failed`](../crew/docs/troubleshooting.md#prior-art-check-failed)
 <!-- gstack:moved-crew-anchors:end -->

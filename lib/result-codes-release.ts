@@ -396,7 +396,7 @@ export const RELEASE_RESULT_CODES = {
   // Fix wave W5 (GSTA-31): pregate regen without installed dependencies.
   REGEN_DEPS_MISSING: {
     anchor: 'regen-deps-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a regen command exited 0 with different outputs while package.json declares dependencies and node_modules is missing, so the outputs were not verified',
+    summary: 'a regen command exited 0 with different outputs while package.json declares dependencies and node_modules is missing, or differed or failed while a nested package it names has no install, so the outputs were not verified',
     fix: 'install the dependencies (the printed command, such as bun install), then rerun the check',
   },
   // The /ship review loop's finding scope (gstack-review-scope) and the receipt carry (gstack-ship-receipt carry).
@@ -423,7 +423,7 @@ export const RELEASE_RESULT_CODES = {
   PROSE_LINT_FOUND: {
     anchor: 'prose-lint-found',
     summary: 'the prose /ship is about to publish (a CHANGELOG entry or a PR body) carries an AI tell a regular expression can decide',
-    fix: 'rewrite each PROSE: line in the draft the way its hint says, then rerun gstack-prose-lint on the same file',
+    fix: 'rewrite each PROSE: line in the draft the way its hint says, then rerun gstack-prose-lint on the same file; --gate is opt-in, and without it findings are warnings',
   },
   RECEIPT_BLOCKER_OPEN: {
     anchor: 'receipt-blocker-open', doc: 'crew/docs/troubleshooting.md',
@@ -433,7 +433,7 @@ export const RELEASE_RESULT_CODES = {
   REVIEW_LOOP_EXCEPTION_INVALID: {
     anchor: 'review-loop-exception-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: '--review-loop-exception was removed with fix-check grants (GST-3562 part 4), so write and finish refuse it and write nothing',
-    fix: 'drop the flag: an open finding at the round cap ships only as a ruled note the owner records with gstack-approvals rule',
+    fix: 'drop the flag: an open finding ships only as a ruled note the owner records with gstack-approvals rule',
   },
   CI_CARRY_TREE_LOG_UNBOUND: {
     anchor: 'ci-carry-tree-log-unbound', doc: 'crew/docs/troubleshooting.md',
@@ -463,7 +463,7 @@ export const RELEASE_RESULT_CODES = {
   GRANT_SPENT: {
     anchor: 'grant-spent', doc: 'crew/docs/troubleshooting.md',
     summary: 'an older gstack’s claim found the round or fix-check grant spent or unknown; claim and grants were removed in GST-3562 part 4',
-    fix: 'the lane’s Captain decides the stop as PR_ROUND_CAP says: ship with the open notes (a blocker only as a ruled note) or park',
+    fix: 'the lane’s Captain decides: ship with the open notes (a blocker only as a ruled note) or park',
   },
   SHIP_RUN_ABANDON_REFUSED: {
     anchor: 'ship-run-abandon-refused', doc: 'crew/docs/troubleshooting.md',
@@ -478,7 +478,7 @@ export const RELEASE_RESULT_CODES = {
   GRANT_UNKNOWN: {
     anchor: 'grant-unknown', doc: 'crew/docs/troubleshooting.md',
     summary: 'an older gstack’s claim found the round or fix-check grant spent or unknown; claim and grants were removed in GST-3562 part 4',
-    fix: 'the lane’s Captain decides the stop as PR_ROUND_CAP says: ship with the open notes (a blocker only as a ruled note) or park',
+    fix: 'the lane’s Captain decides: ship with the open notes (a blocker only as a ruled note) or park',
   },
   RECEIPT_CARRY_SCOPED_REVIEW: {
     anchor: 'receipt-carry-scoped-review', doc: 'crew/docs/troubleshooting.md',
@@ -498,12 +498,12 @@ export const RELEASE_RESULT_CODES = {
   DOCS_RESULT_INVALID: {
     anchor: 'docs-result-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: 'the documentation audit child\'s last line (/ship Step 14.5) does not meet the result contract: a key is missing, unknown or repeated once whitespace around keys is trimmed, a field has the wrong type or value, or documentation_section is empty or a placeholder; the audit result cannot be used, and this is a malformed reply, not a blocked audit',
-    fix: 'on FORMAT_REPAIR:, re-ask once for the last line with gstack-docs-candidate repair-prompt and check the reply with result --repair-of, which uses no attempt; otherwise run the one remaining re-audit with the RETRY_NOTE: line appended to its prompt verbatim; with no attempt left, Step 14.5 stops with this code and the keys it names',
+    fix: 'on FORMAT_REPAIR:, re-ask once for the last line with gstack-docs-candidate repair-prompt and check the reply with result --repair-of, otherwise audit again with the RETRY_NOTE: line appended to its prompt verbatim',
   },
   DOCS_RUN_FOLDER_MISSING: {
     anchor: 'docs-run-folder-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the documentation audit\'s Prepare snapshot (/ship Step 14.5) writes its --out record into a folder (the /ship run folder) that does not exist yet, so it refused before reading anything; no audit was launched, so this spends none of the step\'s two attempts',
-    fix: 'create the /ship run folder (the invocation record\'s directory) or correct the path, then rerun the same snapshot; do not count it as an attempt',
+    summary: 'the documentation audit\'s Prepare snapshot (/ship Step 14.5) writes its --out record into a folder (the /ship run folder) that does not exist yet, so it refused before reading anything; no audit was launched',
+    fix: 'create the /ship run folder (the invocation record\'s directory) or correct the path, then rerun the same snapshot',
   },
   RECEIPT_PROSE_MISMATCH: {
     anchor: 'receipt-prose-mismatch', doc: 'crew/docs/troubleshooting.md',
@@ -745,7 +745,7 @@ export const RELEASE_RESULT_CODES = {
   // GST-3053: gstack-ship-release push's last line, `PUSH: failed reason=<code>` (docs/unattended.md#push-line).
   PUSH_REFUSED: {
     anchor: 'push-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-release push stopped before git push ran (an unattended session, a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards or a branch name that is not plain words), so nothing was pushed',
+    summary: 'gstack-ship-release push stopped before git push ran (an unattended session, a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards, a secret in the branch name or a commit message, or an invalid .gstack/plain-titles.json), so nothing was pushed',
     fix: 'follow the STOP: line above it, then rerun gstack-ship-release push',
   },
   PUSH_REJECTED: {
@@ -762,6 +762,11 @@ export const RELEASE_RESULT_CODES = {
     anchor: 'spawn-output-incomplete',
     summary: 'a child process reported an error (ENOBUFS when its output passed maxBuffer) even though its exit status may be 0, so its output may be cut off and was not used',
     fix: 'rerun once; if the output really is that large (a huge diff or file list), narrow the range or paths, and report a repeat to the gstack maintainers with the command named here',
+  },
+  REVIEW_RECORDS_MISSING: {
+    anchor: 'review-records-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the reviews behind this change are not all on record here, or none is and nothing says why, so no receipt is written',
+    fix: 'run /gstack-ship again on the machine where the reviews ran, or review this commit here; only when no review ran and undoing the change would put everything back, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
   },
   RECEIPT_REVIEW_INCOMPLETE: {
     anchor: 'receipt-review-incomplete', doc: 'crew/docs/troubleshooting.md',

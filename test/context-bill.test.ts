@@ -1397,7 +1397,7 @@ describe("--exact (opt-in measurement; offline here via an injected fetch)", () 
     });
     fs.rmSync(tmp, { recursive: true, force: true });
     expect(code).toBe(0);
-    expect(JSON.parse(stdout.text()).tokenSource).toBe("count_tokens (claude-opus-5-5)");
+    expect(JSON.parse(stdout.text()).tokenSource).toBe("count_tokens (claude-opus-5-6)");
   });
 
   it("refuses a walked file swapped for a FIFO instead of hanging", () => {
@@ -1839,11 +1839,11 @@ describe("ground truth against THIS repo (skill-census parity)", () => {
   });
 
   it("a real skill's frontmatter bytes match an independent computation", () => {
-    const qaDir = dirs.find((d) => path.relative(ROOT, d) === "qa")!;
-    expect(qaDir).toBeTruthy();
-    const bill = buildBill(qaDir);
+    const reviewDir = dirs.find((d) => path.relative(ROOT, d) === "review")!;
+    expect(reviewDir).toBeTruthy();
+    const bill = buildBill(reviewDir);
     expect(bill.skills).toHaveLength(1);
-    expect(bill.skills[0].frontmatterBytes).toBe(frontmatterBytes(path.join(qaDir, "SKILL.md")));
+    expect(bill.skills[0].frontmatterBytes).toBe(frontmatterBytes(path.join(reviewDir, "SKILL.md")));
     expect(bill.skills[0].frontmatterBytes).toBeGreaterThan(0);
   });
 

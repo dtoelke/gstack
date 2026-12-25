@@ -59,7 +59,6 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
   { file: 'test/ship-queue-land-direct.test.ts', reason: 'the same extensionless node gh shim as test/ship-queue-land.test.ts; windows-latest launches the runner\'s gh.exe instead (no GH_TOKEN), so every land case fails (windows-scoped-shard, run 41720760327); land is a controller command run on Linux and macOS' },
   { file: 'test/ship-queue-land.test.ts', reason: 'its gh shim is an extensionless #!/usr/bin/env node script on a colon-joined PATH, which windows-latest cannot launch, so land reaches the real gh (no GH_TOKEN) and every case fails (windows-free-shard 6, run 40824965988); land is a controller command run on Linux and macOS' },
   // Like test/paid-rerun.test.ts (excluded by pattern), it replays a gate capture through the paid lane's --report and --rerun-plan CLI.
-  { file: 'test/shared-libs-index-flags-readonly.test.ts', reason: 'its assume-unchanged replay seeds the review through test/helpers/shared-libs-path-fixture.ts, which launches bin/gstack-review-log (a bash script) directly; windows-latest refuses it as not found in $PATH (windows-free-shard 5, run 40727825859)' },
   { file: 'test/credential-rejection.test.ts', reason: 'replays run 39696775546 through the --report and --rerun-plan CLI of the paid lane, which runs only on Linux CI; on windows-latest that CLI exits 1 with EINVAL in open() (windows-free-shard run 39982914852)' },
   // Field list 2, W11: the review-voice install is a POSIX launcher contract, exercised end to end on Linux and macOS.
   // GST-840: the Codex host runtime links each installed skill into the checkout, as ./setup --host codex does on POSIX.
@@ -103,14 +102,6 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
   {
     file: 'test/ship-measure-seeded-fixture.test.ts',
     reason: 'drives a POSIX shell stub project (`./evals.sh` with a shebang) that CreateProcess cannot exec; the measure runner itself is covered by ship-measure.test.ts with in-process fake runners',
-  },
-  {
-    file: 'test/qa-evidence-producer.test.ts',
-    reason: 'executes the registered Linux native actor and its inotify observer; portable capture and Windows job behavior are covered by qa-evidence.test.ts',
-  },
-  {
-    file: 'test/qa-functional-fixture.test.ts',
-    reason: 'executes graceful POSIX signal cancellation; Bun on Windows uses TerminateProcess and cannot run the fixture SIGTERM cleanup handler',
   },
   {
     file: 'test/qa-functional-observer-atomic.test.ts',
@@ -382,18 +373,6 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'split from test/docsync-fault-interface.test.ts, excluded as a whole by its POSIX mode-bit checks; replays the same docsync callbacks through the generated bun-test child',
   },
   {
-    file: 'test/shared-libs-checker-interface-evidence.test.ts',
-    reason: 'runs bin/gstack-review-log (shebang) through test/helpers/shared-libs-checker-evidence.ts captures (Windows CreateProcess does not parse shebangs)',
-  },
-  {
-    file: 'test/shared-libs-checker-interface-evidence-declared.test.ts',
-    reason: 'split from test/shared-libs-checker-interface-evidence.test.ts: runs bin/gstack-review-log (shebang) through test/helpers/shared-libs-checker-evidence.ts captures (Windows CreateProcess does not parse shebangs)',
-  },
-  {
-    file: 'test/shared-libs-checker-interface-evidence-replays.test.ts',
-    reason: 'split from test/shared-libs-checker-interface-evidence.test.ts, which spawned bin/gstack-review-log (shebang); its prerequisite checks run the same review-log commands through bash',
-  },
-  {
     file: 'crew/test/ship-queue-train-ops.test.ts',
     reason: 'drives bin/gstack-ship-queue (screen verdicts, scratch-merge screens, prune --stale, watch, forget, verify --post-merge, ready --dispatch-ci, --stack-tests) against the same #!/bin/sh gh shim in test/helpers/ship-queue-train-fixture.ts',
   },
@@ -590,10 +569,6 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
   {
-    file: 'test/review-convergence-live.test.ts',
-    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, and gstack-config (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
-  },
-  {
     file: 'test/review-cross-branch-continuity.test.ts',
     reason: 'runs bin/gstack-review-continuity, gstack-review-dispatch, gstack-review-plan, and gstack-review-log (shebangs) with POSIX symlinks under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
@@ -640,10 +615,6 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
   // (bun bins as Bun argv, bash bins through Git Bash); passed on windows-latest in the fix wave PR 5 windows-free-tests run.
   { file: 'test/gstack-regen.test.ts', reason: 'runs bin/gstack-regen through the fixture runBin (lib/script-invocation.ts) and its regen commands through the resolved Git Bash' },
   {
-    file: 'test/qa-evidence.test.ts',
-    reason: 'invokes the production helper through Bun argv and exercises native Windows job cleanup, private file captures and backpressured receipt output',
-  },
-  {
     file: 'test/e2e-receipt.test.ts',
     reason: 'invokes bin/gstack-e2e-receipt and the offline Stripe twin demo through Bun argv (never as a shebang) with os.tmpdir fixtures only',
   },
@@ -672,28 +643,12 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'exercises deterministic CI-10..CI-14 static/runtime speed checks, measured critical-path ranking, and git shallow-fetch controls in-process with os.tmpdir fixtures only',
   },
   {
-    file: 'test/qa-evidence-selection.test.ts',
-    reason: 'bin/ strings are literal dependency and Windows-selection assertions; no native actor or shebang command is launched',
-  },
-  {
     file: 'test/qa-deadline.test.ts',
     reason: 'launches the guard through Bun argv; mode assertions and POSIX signal cases are platform-gated, while Windows job cleanup must execute natively',
   },
   {
-    file: 'test/qa-deadline-selection.test.ts',
-    reason: 'bin/ strings are dependency-selection inputs; this suite never launches a shebang executable',
-  },
-  {
-    file: 'test/shared-libs-source-reads.test.ts',
-    reason: 'bin/ literal is a mocked launch assertion; actual worktree fingerprinting explicitly invokes Bash on Windows',
-  },
-  {
     file: 'test/claude-code-windows-job.test.ts',
     reason: 'invokes Bun directly; verifies Windows job containment at the standalone CLI boundary',
-  },
-  {
-    file: 'test/review-convergence.test.ts',
-    reason: 'runs the pure 30-vector convergence parity suite, 10 behavioral scenarios, and platform-neutral shadow telemetry tests on Windows while gating POSIX bin/gstack-review-dispatch shebang CLI and symlink checks behind skipIf(win32)',
   },
   {
     file: 'test/claude-code-runner.test.ts',
@@ -831,7 +786,6 @@ export const WINDOWS_PROBE_SAFE: string[] = [
   'test/regression-pr1169-mktemp-fallbacks.test.ts',
   'test/resolvers-gbrain-save-results.test.ts',
   'test/skill-preflight-budget.test.ts',
-  'test/takes-fence-fallback.test.ts',
   'test/terse-build.test.ts',
   'test/typecheck-test-ratchet.test.ts',
 ];

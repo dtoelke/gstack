@@ -143,7 +143,6 @@ describe('plan-review role membership in shared generators', () => {
   });
 
   const roleBearing: Array<[string, (ctx: TemplateContext) => string]> = [
-    ['autoplan', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['autoplan'])],
     ['spec', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec'])],
     ['plan-ceo-review', generateCodexPlanReview],
     ['plan-eng-review', generateCodexPlanReview],
@@ -157,7 +156,6 @@ describe('plan-review role membership in shared generators', () => {
     ['office-hours', ctx => RESOLVERS.DESIGN_SKETCH(ctx)],
     ['review', generateAdversarialStep],
     ['ship', generateAdversarialStep],
-    ['ship', ctx => RESOLVERS.DESIGN_REVIEW_LITE(ctx)],
     ['document-release', generateCodexDocReview],
   ];
   for (const host of ['claude', 'codex'] as const) {
@@ -192,7 +190,6 @@ describe('plan-review role membership in shared generators', () => {
   test('role-bearing availability checks pay for no model probe; no-role checks keep theirs', () => {
     for (const host of ['claude', 'codex'] as const) {
       for (const text of [
-        RESOLVERS.OUTSIDE_PREFLIGHT(ctxFor('autoplan', host, HOST_PATHS.claude), ['autoplan']),
         RESOLVERS.OUTSIDE_PREFLIGHT(ctxFor('spec', host, HOST_PATHS.claude), ['opt-in', 'plan-review']),
         outsideVoicePreflight(ctxFor('plan-eng-review', host, HOST_PATHS.claude), { disabledBehavior: 'skip-all', role: 'plan-review' }),
       ]) {
@@ -207,7 +204,7 @@ describe('plan-review role membership in shared generators', () => {
     const probeLoop = '_CODEX_PO=$("$_CODEX_PROBE" probe-model $_CODEX_KIND); _CODEX_MP=$?';
     expect(generateCodexDocReview(ctxFor('document-release', 'claude', HOST_PATHS.claude))).toContain(probeLoop);
     const adversarial = generateAdversarialStep(ctxFor('review', 'claude', HOST_PATHS.claude));
-    expect(adversarial).toContain('for _CODEX_KIND in exec review; do');
+    expect(adversarial).toContain('for _CODEX_KIND in exec; do');
     expect(adversarial).toContain(probeLoop);
   });
 });

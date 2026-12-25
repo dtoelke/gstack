@@ -37,6 +37,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { writeReceipt } from "./egress-receipt";
+import { newestModel } from "./model-families";
 import { resolveStateRoot } from "./state-root";
 import {
   buildContextBillTableData,
@@ -51,7 +52,6 @@ import {
 export {
   buildContextBillTableData,
   DEFAULT_CORE_SKILLS,
-  DEFAULT_DOC_REL_PATH,
   DEFAULT_MEASURED_REL_PATH,
   DEFAULT_PACKS_REL_PATH,
   firstDiffLine,
@@ -1217,8 +1217,8 @@ export interface BudgetViolation {
 
 /**
  * Budget file: user-authored plain JSON, ceilings in ~tokens.
- *   { "alwaysOnTotal": 4000, "eagerPerInvocation": { "qa": 5000 },
- *     "perInvocation": { "qa": 9000 } }
+ *   { "alwaysOnTotal": 4000, "eagerPerInvocation": { "review": 5000 },
+ *     "perInvocation": { "review": 9000 } }
  * With the conditional/transitive tiers stripped, `perInvocation` and
  * `routeCeiling` gate the same figure as `eagerPerInvocation`; the keys stay
  * accepted so budgets survive the tiers returning.
@@ -1371,7 +1371,7 @@ export function renderDiff(diff: { rows: DiffRow[]; grew: boolean }): string {
 // --exact defaults to the current model, so it counts what a session pays today.
 // The offline divisors were fitted on claude-opus-4-5's tokenizer; the
 // calibration block shows how far they sit from the current one.
-export const EXACT_DEFAULT_MODEL = "claude-opus-5-5";
+export const EXACT_DEFAULT_MODEL = newestModel('opus');
 const COUNT_TOKENS_URL = "https://api.anthropic.com/v1/messages/count_tokens";
 const EXACT_CONCURRENCY = 8;
 
@@ -2180,7 +2180,7 @@ const USAGE =
   "  --write <file.md>    write the deterministic Markdown table atomically to <file.md>\n" +
   "  --check <file.md>    verify <file.md> matches the generated Markdown table (exit 1 on drift)\n" +
   "  --measured <json>    counted public eval-delta ledger (default: <tree>/docs/context-bill-measured.json)\n" +
-  "  --packs <json>       skill-pack manifest (default: <tree>/packs/skill-packs.json, else Core-10 fallback)\n" +
+  "  --packs <json>       skill-pack manifest (default: <tree>/packs/skill-packs.json, else core fallback)\n" +
   "  --exact              measure tokens with Anthropic's count_tokens instead of\n" +
   "                       estimating. Off by default: it sends the content of every\n" +
   "                       .md file the bill prices inside the tree, inside\n" +
@@ -2207,25 +2207,6 @@ export interface MainOptions {
   fetchImpl?: FetchLike;
   egressHome?: string;
   stateRoot?: string;
-}
-
-/** Render deterministic docs/context-bill.md content for a gstack checkout (offline estimate). */
-export function generateContextBillDoc(root: string): string {
-  const tree = path.resolve(root);
-  const selection = resolveMarkdownDirs(tree);
-  if (selection.selectedDirs.length === 0 || selection.allCanonicalIds.length === 0) {
-    throw new Error(`No top-level skills found under ${tree}`);
-  }
-  const packs = loadSkillPackCatalog(tree);
-  const { ledger, source: measuredSource } = loadMeasuredLedger(tree);
-  const bill = buildMarkdownBill(tree, { selectedDirs: selection.selectedDirs });
-  const tableData = buildContextBillTableData(bill, {
-    dedupedAliases: selection.dedupedAliases,
-    packs,
-    measured: ledger,
-    measuredSource,
-  });
-  return renderContextBillMarkdownFromData(tableData);
 }
 
 export async function contextBillMain(argv: string[], options: MainOptions = {}): Promise<number> {

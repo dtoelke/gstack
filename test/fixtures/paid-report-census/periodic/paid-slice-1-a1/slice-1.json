@@ -12,7 +12,7 @@
   "outcomes": [
     {
       "files": [
-        "test/skill-e2e-qa-workflow.test.ts#qa-fix-loop"
+        "test/skill-e2e-design.test.ts#design-consultation-existing"
       ],
       "status": "passed",
       "exitCode": 0,
@@ -107,8 +107,8 @@
       "status": "passed",
       "exitCode": 0,
       "elapsedMs": 50,
-      "executedTests": 3,
-      "skippedTests": 3,
+      "executedTests": 2,
+      "skippedTests": 2,
       "budget": {
         "timeoutMs": 1800000,
         "source": "default",

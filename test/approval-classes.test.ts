@@ -146,7 +146,7 @@ describe('gstack-approval-classes check', () => {
     expect(runBin(repo, 'gstack-approval-classes', ['init']).status).toBe(EXIT.refused);
     const valid = runBin(repo, 'gstack-approval-classes', ['validate']);
     expect(valid.status, valid.err).toBe(EXIT.ok);
-    expect(valid.out).toBe('APPROVAL_CLASSES_VALID: .gstack/approval-classes.json classes=4\n');
+    expect(valid.out).toBe('APPROVAL_CLASSES_VALID: .gstack/approval-classes.json classes=3\n');
     fs.writeFileSync(path.join(repo.work, '.gstack', 'approval-classes.json'), JSON.stringify({ classes: [{ name: 'Bad Name', paths: ['../x'] }, { name: 'empty' }], extra: 1 }));
     const bad = runBin(repo, 'gstack-approval-classes', ['validate']);
     expect(bad.status).toBe(EXIT.refused);
@@ -225,7 +225,7 @@ describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'plan.md'), `# ${name}\n\n## Implementation plan\n\n${text}\n\n## Review record\n`);
       const out = path.join(dir, 'run');
-      expect(autoplan(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--no-ui']).status).toBe(0);
+      expect(autoplan(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--full', '--no-ui']).status).toBe(0);
       runPhase(out, 'ceo');
       runPhase(out, 'eng');
       if (approve) expect(autoplan(['answer', '--by', 'human', '--out', out, '--gate-rev', '1', '--reply', recCarrying(out)]).stdout).toMatch(/^APPROVED: gate_rev=1/m);
@@ -255,7 +255,7 @@ describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'plan.md'), '# self-approved\n\n## Implementation plan\n\nAdd a data-repair command in src/commands/repair/accepted-takes.ts: explicit, preview-first, never at upgrade. Tests cover preview and apply.\n\n## Review record\n');
     const out = path.join(dir, 'run');
-    expect(autoplan(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--no-ui']).status).toBe(0);
+    expect(autoplan(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--full', '--no-ui']).status).toBe(0);
     runPhase(out, 'ceo');
     runPhase(out, 'eng');
     const owners = (JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')).items as Array<{ id: string; recommended: string }>).filter(i => i.id.startsWith('uc')).map(i => `${i.id}${i.recommended}`);

@@ -24,6 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseWorkflow } from '../lib/pregate/workflows';
 import { collectFreeTestFiles, curateWindowsSafe, parseCliOptions, TREE_MUTATING } from '../scripts/test-free-shards';
+import { trustedRunner } from './helpers/trusted-runner';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -116,7 +117,7 @@ const PR_3758 = ['CHANGELOG.md', 'VERSION', 'agents-digest/gstack-AGENTS.md', 'c
 const PR_3829 = ['CHANGELOG.md', 'VERSION', 'agents-digest/gstack-AGENTS.md', 'docs/review-policy.md', 'lib/review-collect.ts', 'lib/review-depth.ts',
   'lib/review-risk.ts', 'lib/review-targeted.ts', 'package.json', 'test/fixtures/review-risk/gbrain-evals-289.json', 'test/helpers/free-fixtures-data.ts',
   'test/review-packets-removed.test.ts', 'test/review-risk-linear.test.ts', 'test/review-risk-routing.test.ts'];
-const LINE_3829 = "        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });";
+const LINE_3829 = "        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });";
 
 /** Every file of a pull request with a neutral one-line edit, package.json as a version bump, plus the given lines. */
 function prRepo(files: string[], lines: Record<string, string> = {}) {
@@ -158,7 +159,7 @@ describe('Windows Setup E2E runs by install path', () => {
     for (const p of paths.filter(p => !p.includes('*'))) expect([p, fs.existsSync(path.join(ROOT, p))]).toEqual([p, true]);
     const scope = setupE2e.jobs['windows-scope'];
     expect(scope.name).toBe('windows-setup-scope');
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
     const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope');
     expect(windowsJobs).toEqual(['windows-setup', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
@@ -208,7 +209,7 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(scopedText).not.toContain('pull_request_target');
     expect(scoped.concurrency.group).toBe('windows-scoped-tests-${{ github.event.pull_request.number || github.run_id }}');
     const scope = scoped.jobs['windows-scope'];
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
     const shard = scoped.jobs['windows-scoped-shard'];
     expect(shard['runs-on']).toBe('windows-latest');
@@ -219,12 +220,12 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(run.env.GSTACK_FREE_JOBS).toBe('1');
     expect(run.env.GSTACK_FREE_RETRY_FLAKY).toBe('1');
     const cmdLine = run.run.split('\n').find((line: string) => line.includes('scripts/test-free-shards.ts'));
-    expect(cmdLine).toBe('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt" --wall-timeout 900');
+    expect(cmdLine).toBe('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt" --wall-timeout 1500');
     const cliArgs = cmdLine.trim().split(/\s+/).slice(3).map((token: string) => token.replace(/^"|"$/g, ''));
     const parsed = parseCliOptions(cliArgs);
     expect(parsed.filesFrom).toBe('$RUNNER_TEMP/windows-scoped-files.txt');
     expect(parsed.wallTimeoutExplicit).toBe(true);
-    expect(parsed.wallTimeoutMs).toBe(900_000);
+    expect(parsed.wallTimeoutMs).toBe(1_500_000);
     const { safe } = curateWindowsSafe(collectFreeTestFiles(ROOT), ROOT);
     const exclusivePhases = safe.some(file => file in TREE_MUTATING) ? 1 : 0;
     expect(exclusivePhases).toBe(0);

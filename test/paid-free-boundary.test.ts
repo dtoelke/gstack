@@ -24,7 +24,12 @@ function runnerDependencies(root: string, entries: string[]): string[] {
     if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('Dependency outside checkout');
     if (seen.has(relative)) return;
     seen.add(relative);
-    const source = fs.readFileSync(file, 'utf8').replace(/^#![^\n]*(?:\n|$)/, '\n');
+    const contents = fs.readFileSync(file, 'utf8');
+    if (relative.endsWith('.json')) {
+      JSON.parse(contents);
+      return;
+    }
+    const source = contents.replace(/^#![^\n]*(?:\n|$)/, '\n');
     let audited = source;
     if (relative === 'test/helpers/test-selection.ts') {
       if (createHash('sha256').update(source).digest('hex') !== 'd618192ed8d354df55ebe8df0c52d3437ef51b4517ef04513efced4ae097c6a6') {
@@ -69,6 +74,7 @@ describe('paid/free dependency boundary', () => {
     for (const dependencies of [runner, all]) {
       expect(dependencies).toContain('scripts/lib/shard-engine.ts');
       expect(dependencies).toContain('test/helpers/test-selection.ts');
+      expect(dependencies).toContain('lib/eval-frontier.json');
       expect(dependencies).not.toContain('scripts/eval-flake-rank.ts');
       for (const freeOnly of FREE_ONLY_PR_FILES) expect(dependencies).not.toContain(freeOnly);
     }
@@ -109,9 +115,9 @@ describe('paid/free dependency boundary', () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('release metadata and crew templates never widen the PR gate; ETHOS.md selects only the prompts that quote it (#3499)', () => {
+  test('release metadata never widen the PR gate; ETHOS.md selects only the prompts that quote it (#3499)', () => {
     // Release metadata no paid case reads keeps the PR profile, alone and beside a mapped prompt (#3499).
-    for (const file of ['NOTICE.md', 'LICENSE', 'licenses/MIT-pstack.txt', 'captain/templates/merge-ask.md']) {
+    for (const file of ['NOTICE.md', 'LICENSE', 'licenses/MIT-pstack.txt']) {
       expect(fs.existsSync(path.join(ROOT, file)), file).toBe(true);
       const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: [file, 'CHANGELOG.md'] });
       expect(result.coverage?.mode, file).toBe('pr');
@@ -214,7 +220,7 @@ describe('paid/free dependency boundary', () => {
     expect(result.coverage?.unknownFiles).toEqual([]);
     expect(result.selection.e2e).toEqual([...PR_PROFILE_CASE_IDS].sort());
     expect(result.selection.judges).toEqual(Object.keys(LLM_JUDGE_TOUCHFILES).sort());
-    expect(result.coverage?.deferred.some(item => item.id === 'qa-only-no-fix')).toBe(true);
+    expect(result.coverage?.deferred.some(item => item.id === 'review-base-branch')).toBe(true);
     expect(result.coverage?.needsFullValidation).toBe(false);
   });
 

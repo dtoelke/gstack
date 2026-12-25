@@ -1,5 +1,413 @@
 # Changelog
 
+## [1.114.1.0] - 2026-12-24
+
+**One top model from another family now reads your whole `/autoplan` plan, once, before you approve it.** Claude's plan is read by the top OpenAI model your settings name, and a Codex plan by the top Claude model.
+
+- The agent fixes what it agrees with. A serious point it disagrees with comes to you as a choice, with both views side by side.
+- The approval step names the model that read the plan, lists what it raised, and says what changed because of it.
+- It looks for harm you can't undo as part of that one read. This replaces the reader that started only when the plan itself named a harm.
+- If no such model is set up, or the call fails, you still get the plan, and the approval step says no other model read it and why. To skip the read, pass `--no-outside`, or run `gstack-config set codex_reviews disabled`.
+- `/autoplan --full` still asks for every reviewer. A run you started on an older version finishes on this one.
+- For scripts: `gstack-autoplan next` and `run` take `--native-model <the model that wrote the plan>`, and `run` now needs it.
+
+**Three gstack features now start by themselves once you have what they need.**
+
+- **Checks before a turn ends:** add a `gstack:verify:` line to a repo's CLAUDE.md and trust it with `gstack-verify-gate --trust`, and Claude Code no longer ends a turn there while that check fails. Setup connects a check you trusted before this version. Without a trusted line nothing runs, and if you remove the hook it stays off. After you delete the line, the hook stays installed but does nothing.
+- **`/autoplan` progress on Capy:** saved to your private project folder in Capy Drive, so a run survives a lost machine. It never picks a folder other people can read. Turn it off with `gstack-config set autoplan_checkpoint off`.
+- **gbrain in the planning skills:** install gbrain after gstack and the next skill notices; the one after that uses it. No second setup, and nothing slower when nothing changed. Removing gbrain takes the steps out again. This also works when `./setup` linked your install to a gstack checkout elsewhere.
+
+- **A refusal from `/freeze`, `/careful` or `/guard` is now always readable, so the edit or command it refuses never runs.** The hooks write the refusal themselves and no longer start python3, node or Bun for it.
+
+- **A slow Git no longer files a session under "no repository" when you import your transcripts.** The import gave Git 5 seconds to say which repository a session belongs to, and took a slower answer to mean it had none. With `--include-unattributed`, that session then went to the wrong gbrain source for good, even when you had set its repository to `deny`. Git now has 30 seconds. If it still doesn't answer, the session waits, the import and the memory line of `/sync-gbrain` say so, and the next run asks again.
+
+**Approval requests you get through Capy explain every option again.** Each one says in plain English what you're deciding, what waiting costs, and what the agent recommends and why. Each option lists its pros, cons, cost, risk, how to undo it and a completeness score out of 10. The instructions Capy agents read had shrunk to one line per option.
+
+**`/gstack-ship` loads its instructions for setting up a test framework only when your project has no tests.** In a project that already has tests, each run now reads about 10,000 fewer bytes (about 2,500 tokens).
+
+- A project without tests still gets the same setup steps, in Claude Code, Codex and every other supported agent.
+- If your `CLAUDE.md` or `TESTING.md` still has gstack's old "100% test coverage" lines, `/gstack-ship` still offers to replace them.
+
+### Added
+- **A Captain's archive check now refuses while a step you approved has no owner.** The Captain lists each approved step, going live included, in the reads file for `gstack-archive-check thread`. A step passes when it is closed with evidence, taken by a live thread, or on an open issue of its own whose owner is live and was told, with a date or what starts it. A thread whose pull request merged must also list the step that puts it in use. A reads file with no `steps` list is refused, so use the updated program in `crew/docs/captain.md`.
+
+### Fixed
+- Includes a security fix. Please update.
+
+- `/design-html` no longer replaces a page you made earlier the same day. A second page with the same name goes into a new folder, and choosing "Evolve" still edits the page you have.
+- `/design-html` no longer replaces a file named `t` in the current folder when it adds its text layout code to a page.
+
+- **`gstack-design-lint` catches content that CSS hides for good.** A page can hide a section with `html.js .reveal { opacity: 0 }` and mean to show it with `.reveal.in { opacity: 1 }`, but the first rule outranks the second, so the section never appears even though the script runs. The lint used to trust any rule under a `.js` class. It now blocks on this one, from the files and in the browser (`--render`, `--url`), and names the selector that would win. It stays quiet when the revealing rule wins. The idea comes from anti-slop by Gesso Build (MIT).
+
+- **`/freeze` now limits only the session that ran it.** Before, one saved folder applied to every session you had open, so a freeze in one blocked edits in all the others, and `/unfreeze` in one removed it for all. This works in Claude Code 2.1.132 or newer and Codex 0.170 or newer. Older versions, other tools, and Codex started from inside Claude Code (or the other way round) still share one boundary. A forked or cleared session starts without one, so run `/freeze` again there. Reported by @melvinkhoo (#5636); @B1dman proposed a fix in #5716.
+- **`/careful` no longer stops a search for a dangerous command.** `grep 'rm -rf ~' notes.md` only reads a file, so it now runs. This covers quoted patterns for `grep`, `egrep`, `fgrep`, `rg` and `git grep`, alone or with other plain read commands. If anything else on the line could run a command or write a file, the whole line is checked as before. That includes a plain `*`, because a file name can be read as an option; `./*` is fine. Reported by @nicksonnenberg (#5700); @aphasiadev proposed a fix in #5713.
+
+- **Corrected the evidence behind two of gstack's helper hooks.** The 1.102.0.0 entry said a hook line got a skill loaded in 58 of 60 sessions, against 0 of 60 without it. That test used a line written by hand to name one skill. It didn't show that skill routing picks the right skill, and it didn't test the OpenClaw and Hermes start hook. `docs/hosts.md` now cites the start hook's own test. No setting or default changes, so there is nothing to do.
+
+- **Checking generated files now works in a repository where a nested package has its own `node_modules`.** `gstack-regen check`, and the pregate and `/gstack-ship` steps that run it, linked only the top-level `node_modules` into the copy they work in, so a generator in a folder such as `apps/web` always failed there. Every package's own install is now linked. If a nested package has none, the result names the folder and the install command instead of a generic failure. Reported by @LaPhucRP (#5788).
+- **When an update moves a project to a new folder under `~/.gstack/projects/`, `gstack-pregate` now says so if your own `pregate.json` was left in the old one.** Before, the run went back to the default checks without a word. The warning gives the command that brings the file over. Reported by @woodsonl (#5756).
+
+- **Opt-in usage reports no longer include an error message or the name of the step that failed.** Both were free text. Recent versions masked secrets and file paths in them first, but names, public web addresses, repository and branch names, code, and passwords written in plain sentences could get through, while the privacy page said none of that was ever sent. A failed run now reports only a reason from a fixed list, such as `test_failed` or `blocked`. gstack no longer writes the two fields to your own log either, and removes them from runs an older version logged but hadn't uploaded yet. **An older install keeps sending them until you update it or run `gstack-config set telemetry off`.** Reports already sent are not changed. Telemetry is off unless you turn it on. The privacy page and the opt-in question now say what is and isn't sent.
+
+- When an earlier gstack process had died while saving the list of browser profiles, two projects that opened a visible browser at the same moment could get in each other's way. One could stop with an `EPERM` error on macOS, or a project's profile could be missing from the list, so gstack set it aside the next time. Both now start, and both profiles stay on the list.
+
+- Includes a security fix. Please update.
+
+- Includes a security fix. Please update.
+
+- **Upgrading gstack no longer takes skills away.** The ten-skill default is now for new installs only. If your gstack is older than 1.106.4.0, the upgrade keeps every skill you have, unless you choose packs yourself. Any skill an upgrade does remove, such as a retired one, is named in its summary with the reason.
+- **If an earlier upgrade already removed skills you had, gstack tells you once** which ones are gone and the one command that brings them back. It reinstalls nothing by itself.
+- **The welcome message after a new install** no longer suggests `/spec`, which a new install doesn't include.
+
+- On Windows, the copies of gstack that `./setup` makes for Codex and other tools now include the packages their commands need. Run `./setup` again to get them.
+
+### Changed
+- `browse` opens only browser profiles that gstack made on this machine. If a project folder already holds another one, gstack renames it, starts a new one and says where the old one is. If you moved or renamed a project, the message also says how to get your logins back.
+- If you use `BROWSE_EXTENSIONS_DIR`, this happens once in each project after you update, because gstack didn't keep a list of those profiles before. Put the old one back to keep your logins.
+
+- **`/plan-eng-review` now asks whether the model your product already runs on should judge meaning, instead of hand-written rules.** It asks only when your product relies on an LLM at runtime. For any other project, nothing changes. ETHOS.md explains the principle under Clear Thinking, Fewer Moving Parts.
+
+- **The docs no longer describe a limit on review rounds.** `/gstack-ship` stopped having one earlier, but a few pages still said a change gets one or two reviews.
+
+- Your own gstack install now always wins over a copy kept inside a project. Until now, the browser, design and PDF skills in Claude Code, and every skill in Codex and similar tools, ran the project's copy first. `/gstack-upgrade` updates your own install first too, and leaves a project's git clone of gstack alone.
+  - **If your team keeps gstack in a project:** anyone who also has gstack installed for themselves now runs their own version, so versions can differ between teammates. Run `/gstack-upgrade` to get everyone on the latest one. People without their own install still use the project's copy.
+  - **If you work on gstack itself:** see "Dev mode" in CONTRIBUTING.md for how to run your own build.
+
+- **`/qa` and `/qa-only` test a web app in 27% less time, for about half the cost.** The instructions Claude reads are about a third as long as before. In 54 test runs on 6 small apps with Opus 5.6, a run took 4 minutes and $0.80, against 5.5 minutes and $1.53 with the old version. It found as many planted bugs as Claude Code without gstack (57 of 60 each). Those bugs were too easy to show a difference between the versions. Claude Code without gstack is still about twice as fast and cheap: 2 minutes and $0.42. In the same test, it also found 46 different real bugs nobody had planted, against 38 for Claude Code without gstack and 24 for the old version. That is one test on six small apps, so treat it as a promising sign, not proof.
+- **Both write a few long browser scripts instead of one small check at a time.** They still report only what they saw happen in your app.
+- **When `/qa` fixes bugs, it still writes a failing test first and makes one commit per fix.** It no longer gives your app a health score, keeps a `baseline.json`, or stops to save a checkpoint before each browser check. `--regression` takes an earlier report instead.
+- **Testing an API, CLI, job, worker or webhook works as before.**
+
+- **`/qa` and `/qa-only` can read your app's code to find where a bug might be.** They still use the app like a person, and report a bug only after seeing it happen in the browser. The old rule, "Never read source code during browser discovery", is gone.
+
+- **A finished review no longer expires after 7 days.** The review dashboard, `/gstack-ship` and `/land-and-deploy` used to ignore a review record once it was a week old, even when nothing had changed since. Now a record goes stale only when the reviewed code or plan changes. The latest record still wins, and a code review with no saved fingerprint still counts as unverified.
+
+- When Claude Code gives a second opinion on a project, it now uses only your own Claude Code settings. It still reads the project's `CLAUDE.md` and rules, and still skips files the project tells Claude not to read. It no longer loads `CLAUDE.local.md`, a subfolder's own `CLAUDE.md`, or settings saved only in the project, such as a model or provider. If a review needs that model or provider, set it in your own `~/.claude/settings.json`.
+- `/modernize` now says, before it opens a pull request's files and runs its tests, that trusting the author is your call.
+
+- **`/gstack-ship` starts both reviewers at the same time, and it no longer tells the agent to wait for CI first.** When a change needs a review, the red team and the second model read it side by side while CI runs. Your quick tests still pass before either one starts, both answers are still read, and CI must still be green on the exact commit before anything lands.
+- If the code changes after that, because CI failed or a reviewer found something, both reviewers read only the changed part. Before, only the red team did, so each such fix now uses one more short second-model review.
+
+- gstack's usage-report server now ignores the error message and failed step that older installs still send, and stores the rest of each report as before. It takes effect when the server is next deployed, not when you update, and it doesn't delete text that was already stored.
+
+- **`/review` is much shorter.** The agent you asked reads the change against one page, and nothing else reads it when a revert would undo any harm. A red team and a second model from another family also read it when a revert won't undo the harm, or whenever you ask for either one.
+- **What `/review` no longer does:** read a long checklist, start specialist reviewers, audit the plan, test the running app, answer review-bot comments, or save and look up learnings. `--army` and `--deep` are gone. `/qa` tests the app; `/gstack-ship` still audits the plan and answers review bots.
+- **`/gstack-ship` no longer explores your app before opening the pull request.** It still runs every check your plan names, and a failed one still stops it. Run `/qa` to explore.
+- **When `/gstack-ship` reviews a change, it runs two reviewers: a red team and a review by a second model.** It no longer starts checklists, specialists, the second reviewer from the same model family, or the targeted reader. The red team asks first about harm that can't be undone: exposed private data or a skipped permission check, deleted or damaged data, skipped confirmations, unlimited spending, and anything sent or published that can't be taken back. Codex, OpenClaw, Hermes and the other hosts now run the red team too; before, some of them had no reviewer of their own.
+- **After a fix, the red team reads the fix and answers every serious finding still open.** The second model reads again only if it never ran or published numbers changed.
+- **A review that started with the larger set can finish.** Shipping and landing no longer wait for a reviewer gstack has removed. Every serious finding on record, theirs included, still blocks until it is answered, and so do holds and a missing result from either reviewer.
+
+- When you start `/spec --execute` from a tool other than Claude Code, such as Codex, the Claude Code worker now uses only your own Claude Code settings, not the project's. If only the project's settings let it edit files, the worker stops and tells you which tool to allow in `~/.claude/settings.json`. It's told to read the project's `CLAUDE.md` and `AGENTS.md` first. Nothing changes when you start it from Claude Code.
+
+### Removed
+- **`gstack-factory-scorecard --pass-cap`.** The weekly report counted how many pull requests reached "the cap of 2" review rounds. There is no such cap, so the report now gives only the median and the 90th percentile.
+
+### For contributors
+- The release tool now handles a `stable` branch that carries no release tag: it counts from the last published release behind it. Right before it moves `stable`, a release now publishes a `stable-release` check on that commit, so a GitHub branch rule can refuse every other push to `stable`.
+
+## [1.114.0.0] - 2026-12-23
+
+<!-- normal -->
+
+- **`/careful` now asks before common shell commands that run a SQL `DELETE`, with or without a `WHERE`.** Until now it asked only when nothing followed the table name, so `DELETE FROM customers WHERE status = 'suspended'` ran without a prompt. It also asks about multi-table deletes, `DELETE` without `FROM` and `MERGE ... THEN DELETE` through a known SQL client. Matching is best effort, not complete protection. Some searches that contain delete text now ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`claude -p`, `codex exec`), the every-session hook warns and lets it run. The skill also tells the agent to count the rows, check what depends on them and wait for a yes. The hook checks shell commands only. It does not see SQL sent through database or MCP tools, or SQL inside a file (`psql -f cleanup.sql`). There the skill's instructions are the only guard.
+
+- **gstack now stops a push when a commit message holds a secret.** `gstack-ship-release push` and the optional pre-push hook used to read only the changed lines, so a key pasted into a commit message became public. They now read each message being pushed, name the commit and the line without printing the value, and say how to reword it.
+- An email address, phone number or IP address in a message gets a warning. So does a password without a digit in it, because gstack can't tell it from ordinary words. `Co-authored-by` lines don't.
+- `gstack-post fold` now says when a pull request body holds an email address or other private data.
+
+Benchmarks use current models and keep scores from different judges separate. A daily check proposes model updates for evals without switching the defaults for ordinary skill runs.
+
+`gstack-eval-plan results` reports missing or failed smoke runs and identical-arm comparisons as warnings, including in JSON. A required grader selftest still blocks publication if the grader accepts a broken answer.
+
+- Add deterministic Phase 0.25 prior-art grounding (`PRIOR_ART:` classifier, dual-ceiling research budget tracker, live-status verification and attribution validators, and reviewer checks) to `/autoplan` and `gstack-autoplan`, triggering automatically for substantive features regardless of UI/DX scope while cleanly skipping bug fixes and small no-risk mechanical changes.
+
+**Headless sessions can run shell commands again when Bun is not on PATH.**
+
+Since 1.113.2.0, gstack's destructive-command check blocked every shell command, even `echo test`, in a `claude -p`, Agent SDK, `codex exec` or CI session that could not find Bun. This affected Claude Code and Codex.
+
+- The check now looks for Bun beyond PATH: the one `./setup` last ran with, then `$BUN_INSTALL/bin`, `~/.bun/bin` and `~/.local/bin`. Run `./setup` once to save the path.
+- With no Bun at all, a headless session checks each command without it, using python3 or node. Harmless commands run and `rm -rf /` is still blocked.
+- Without Bun on PATH, a headless session blocks `git push --force`, because it may hit the default branch. `git push --force-with-lease` still runs with a warning. A command that hides what it does, such as base64 piped to a shell, is blocked too.
+- If that can't run either, the command is still blocked, and the message now says how to fix it: put Bun on PATH, run `./setup` again, or turn the check off with `gstack-config set destructive_guard off`.
+
+- **A serious review finding now blocks landing even when the author leaves it out of the review log or logs it as a small note.** `/gstack-ship`, `ready`, `verify --pin` and `land` read each review's saved replies as well as the log, including replies from readers you add with `--extras`. A red team or second-model review that leaves out its count and lists no serious finding now has to answer again, unless its whole answer is NO FINDINGS. Log the finding as serious and fix it, or have its owner rule on it. Two gaps stay, both also in earlier versions and due for a fix by December 30, 2026. When a second-model review is cut off, or doesn't say which code it read, what it said doesn't block a landing, so read it. A review by readers you added, run on its own with `--audit-only`, is read only when its folder is beside another review of the same branch.
+
+**A withdrawn stable release never goes out again.**
+
+<!-- important -->
+
+<!-- important -->
+
+<!-- important -->
+
+<!-- normal -->
+
+- Choosing GBrain or Sourcebot for code search now covers every repository, including for people who chose one before this release, and the question says so. The first use in each repository prints one line naming the provider and the command that keeps the repository out (`gstack-code-intelligence consent <repo> no`). A no also covers the repository's worktrees and other clones, replaces an older yes, and stops `/sync-gbrain` importing that repository's code; when Git can't say which repository a folder belongs to, nothing is sent, and a no from an earlier release whose folder is gone holds back every repository you haven't answered for until you settle it; a `deny` trust policy still blocks everything.
+- `gstack-memory-ingest --include-unattributed` now sends sessions with no repository to a remote Postgres brain you marked personal. A brain marked shared, or not marked, still doesn't get them, and one line says how to mark it. A brain your agent reaches over HTTP still doesn't get them either: its pages go through your artifacts repository, which other people or brains may read.
+
+`/eval-plan` can now run private experiments within an approved budget without a written plan, a formal pilot, a halfway check or another approval. Published comparisons still check the grader and keep test calls out of the score.
+
+Queued model updates in downstream repositories now use the latest default-branch commit when it still contains the triggering commit. gstack still rejects a stale precomputed proposal.
+
+**A release is now held only by a failure that is new, and a fix reruns only the tests it can affect.**
+
+These changes are for repositories that use gstack's release gate (`release_gate` in `.gstack/ship-policy.json`).
+
+- **Two limits of the new check on saved review replies.** A finding someone edits by hand in a review's own saved files can still be missed, as in earlier versions; a fix is due by December 30, 2026. One thing is worse than before: if you remove the worktree an added reader read, a finding you already fixed and logged can open again and hold your landing. Log it once more under the id the message gives.
+
+- **A clumsy pull request title, description or changelog line now gets a warning instead of a failed check.** gstack used to fail the "Plain title" and "quality" checks, and refuse to post or push, over wording that anyone can edit later. It still names each word and says what to write instead, on the pull request and in the terminal, and then carries on.
+- A secret in the diff, a ShellCheck error, or a checker that could not run still fails the check, and a bad sentence beside a secret shows both.
+- `gstack-ship-release push` now refuses a branch name that holds a secret, before anything leaves your machine, and never prints it. `gstack-post fold` refuses a pull request body that holds one, because another tool posts what it prints.
+- `gstack-plain-title check` warns by default. Pass `--mode refuse` to make it exit 1 again, and `--annotate` to show its findings on a GitHub Actions run.
+
+### Changed
+- **`/autoplan` now looks for the bigger outcome on every plan.** It asks what would matter 10 times more to you years from now and what that would take, then puts the best answer in the plan as a choice, recommended off, or says none is worth it. The plan itself is still the smallest version that does everything you asked for. No reviewer or extra step was added.
+
+- **`/autoplan` no longer starts model reviewers on a normal run.** The agent writing the plan thinks it through once and brings you one plain-English approval step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. That step says no model reviewed the plan. Nothing is built before you answer, and changing the plan afterwards starts no reviewer either.
+- **One reader runs when a wrong plan would do lasting harm.** If the plan names data lost for good, private data exposed, access widened, or an outside effect that can't be taken back, one reader checks that harm and nothing else. When no reader can run, the approval step tells you and asks what to do.
+- **You can still ask for reviews.** `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` and `/plan-devex-review` are unchanged. `--full`, `--ceo-only` and `--crossfire 1|2|3` bring back the reviewers inside `/autoplan`. A reviewer an older gstack already started finishes the way it began.
+- `gstack-autoplan next` now needs four sections in the plan (`### Alternatives`, `### Trade-offs`, `### What can't be undone`, `### What's still uncertain`) and names any that is missing (`PLAN_DISCLOSURES_MISSING`).
+- **The approval step tells you where the plan's research falls short.** When a plan should have looked for existing work first, the step lists what is missing: no research section, a source that could not be checked, a claim its own rows don't support, or research that stopped at its limit. A question research left open becomes its own choice.
+
+- **CI runs the Bun version our installer picks (1.4.4).** Bun 1.4.2 is still the oldest version gstack supports, and one CI job still tests it.
+
+- **`/gstack-ship` now fixes everything, then pushes once.** Before each push it runs the tests most likely to fail. After a failed CI run it waits for every review and test result, fixes them all, and reruns the failed files before pushing again. A fix for data loss or security can still go at once.
+
+- **Long unattended runs can now cost more,** because nothing stops them at a fixed count. To limit one, tell the agent when you start it, for example "stop after 10 fixes".
+
+- **Spending and time limits you set are checked before every review**, not only from the third one on. If gstack can't read what a review has cost, it no longer stops: it says once per review that the spending limit can't be enforced and carries on.
+- **One ship run won't review the same code twice.** Change something first, or start a new run.
+
+- **Reviewers no longer object when your own text goes to the model you set up.** One rule now reaches the red team, the outside voice and the plan reviewers: text you wrote or imported reaching a model you configured is how the product works, never a finding, a higher severity, or a reason to hold a change. They still report code that ignores an off switch such as `--no-extract`, uses a provider or budget you didn't set, leaks a password or key, or shows one person's data to someone else. It replaces about a dozen longer, differently worded versions.
+
+- **A Captain no longer lets a thread stop on unfinished work until someone who has been told owns the next step.** Every step you approve, going live included, needs a live owner and a date or event that starts it, and a thread about to stop says what it can still do safely, or who picks the task up and when. This is new guidance in `/captain`, the crew rules and the report template; no agent run has tested it yet.
+
+- **This repository's own pull request checks no longer wait for GitHub's shared machines.** The small Ubuntu checks now run on Ubicloud, like the main test shards. A pull request from a fork still runs on GitHub's machines, and nothing changes in an installed gstack.
+
+- When the paid gate goes red, it runs the failing cases on the current stable release. A case that fails there twice as well no longer holds the release. The release notes list it under Known problems. A provider outage, a test that never ran, or a comparison with an older stable release doesn't count as proof.
+- If a failing test is removed instead of fixed, a full green gate can still release the bug it caught, as it could before. The release notes now name every test that was removed while it was failing.
+- After a fix, the gate runs the cases that use a file the fix changed and the cases that hadn't passed. It reuses every other pass, and its record names the commit and run each one came from. Reused passes don't expire, so a full gate is still the only check for changes outside the repository, such as a new model version.
+- A red gate keeps its own commit out of stable. It no longer stops every later release.
+- A pull request that changes only files under a `test/` directory needs no changelog note, so fixing a broken test no longer means stamping a new version.
+- A release dry run now warns instead of failing when the release would be refused. A crash still fails it, and a real release still refuses for the same reasons.
+
+- **gstack's release jobs now download Bun fresh each time.** Before, they could reuse a copy that an earlier test run had saved, and only its version number was checked. We know of no case where one was changed. Nothing changes in an installed gstack.
+- **Two quick edits to a pull request in this repository no longer leave a cancelled "Plain title" check beside the good one.**
+
+- **`/gstack-ship` starts no reviewer for a change you can undo.** You write the worst harm in one line. If undoing the change puts everything back, the pull request says `NOT REVIEWED: can be undone` and how to undo it; tests, CI and holds still block. If it could lose data, expose private data, widen access, spend money, send messages, publish something you can't take back, hurt people or trust outside code, or you aren't sure, both reviewers run as before. This relies on the author's judgment: gstack doesn't check it automatically.
+
+- **Code review now runs two reviewers: a red team and a review by a second model.** `/gstack-ship` and `/review` no longer start checklists, specialists, the second reviewer from the same model family, or the targeted reader, and `/review` no longer has `--army` or `--deep`. The red team asks first about harm that can't be undone: exposed private data or a skipped permission check, deleted or damaged data, skipped confirmations, unlimited spending, and anything sent or published that can't be taken back. Codex, OpenClaw, Hermes and the other hosts now run the red team too; before, some of them had no reviewer of their own.
+- **After a fix, the red team reads the fix and answers every serious finding still open.** The second model reads again only if it never ran or published numbers changed.
+- **A review that started with the larger set can finish.** Shipping and landing no longer wait for a reviewer gstack has removed. Every serious finding on record, theirs included, still blocks until it is answered, and so do holds and a missing result from either reviewer.
+
+- **Tidiness notes from this repository's workflow check now warn instead of stopping a pull request.** Broken workflow files and every other ShellCheck note still stop it. Nothing changes in an installed gstack.
+
+### Fixed
+- **`/autoplan`'s own instructions no longer tell the agent to stop after two review rounds.** They now say what the command already does: rounds go on while a changed plan has a High or Critical finding open, and only a `--max-rounds` you type stops them.
+
+- `gstack-autoplan next --crossfire off --no-outside` on Capy no longer asks for a plan reviewer.
+
+- Includes a security fix. Please update.
+
+- **make-pdf keeps Chapter 1 when a markdown file opens with a `---` horizontal rule:** `stripFrontmatter` now strips a leading `--- ... ---` block only when it holds valid YAML frontmatter (at least one `key:` line and no unindented prose), so real YAML frontmatter is still stripped while a leading `---` thematic break keeps its content. Contributed by @Barack-zero-to-one (#5731).
+
+- **gstack-taste-update keeps a damaged taste profile aside instead of overwriting it:** Write commands (`approved`, `rejected`, `migrate`) now move an unreadable or malformed `taste-profile.json` to a unique `taste-profile.json.corrupt-<time>-<rand>` backup before writing a fresh profile, keep a pre-migration backup before migrating legacy profiles, report the backup path on stderr, preserve symlinks and file modes, respect read-only permissions, leave disk untouched on `show`, and write atomically via `atomicWriteSync`. Contributed by @Barack-zero-to-one (#5728).
+
+- Two tests no longer fail at random in CI. The browser restart test waits until the process it killed is gone, and the review log test no longer hashes the whole repository on every call.
+
+- After a stable release was withdrawn, the next release run could put the same version back out to everyone. The release tool now refuses a version that was withdrawn and says so. The fix goes out under a new version as usual.
+- A release that fails part-way no longer leaves its version tag behind. The tag and the `stable` branch now move together or not at all.
+
+- **A wrong or missing round number no longer blocks a pull request or causes another review.** gstack matches each review to the code it read. A review of other code, a changed answer or an open serious finding still blocks.
+
+- **An outside voice saved under another round's number no longer blocks a pull request.** gstack matches it to the review that read the same code.
+- **A stop saved without its reason now says so.** The refusal names the command that lifts it: `gstack-review-continuity lift-stop --by <owner> --reason <why>`. Stops that have a reason stay, also when only an old pull request's description gives it.
+
+- **gstack no longer keeps your own personal text away from the model you set up.** Four places did: the recent-topics summary dropped personal, family and therapy pages from your own brain before your agent saw them; `/spec` stopped to ask before sending your second reviewer a draft with an email, a phone number or confidential wording; the decision log refused a decision that named an email or phone number; and `/document-release` skipped its outside README reader because of such text. All four now go through. Passwords and keys are still stopped as before, `salience_allowlist` still limits the summary if you set it, and anything headed for a public issue or pull request is still checked.
+
+- **A skipped workflow run no longer hides an earlier failed one.** `gstack-ship-queue ready` and the merge queue used to count a failed run that never started a job as replaced by any later run of the same workflow, even one that skipped all its jobs.
+
+- One review test no longer fails at random in CI. It renders its reviewer brief once instead of four times, so it stays well inside its time limit.
+
+- **Editing only a pull request's description in this repository no longer blocks it from merging.** The "Plain title" check runs on every edit again. When it skipped description edits, GitHub stopped counting its earlier pass.
+
+- **The update check no longer sends your gstack version and operating system when you turned telemetry off with a word other than `off`.** `false`, `none`, `OFF` and a quoted or commented `off` now count as off here, as they already did for usage data. Only `anonymous` or `community` sends it.
+
+### Removed
+- The four in-session review phases of `/autoplan`, the hook that policed their order, and the opt-in `/autoplan` stop gate. `./setup` removes the stop gate's hooks from `~/.claude/settings.json`, and `--autoplan-gate` is no longer a flag.
+
+- **`/design-html` no longer gets only one try at fixing what its design checks find.** It fixes and checks again until nothing is left, a fix changes nothing, or you decide. If something is still open when it stops, it lists it and doesn't report success.
+
+- **`/gstack-ship`'s documentation audit no longer stops after two attempts or one full audit per branch.** A finished audit is reused while nothing has changed. If something changed after it, only that part is checked again, as often as needed. An audit that failed or was stopped can run again. Counts an older gstack saved are ignored. `gstack-docs-candidate` loses its `attempt` and `broad-cap` commands and gains `prior`, which says what to audit.
+- **Fix loops no longer stop at a number.** `/qa`, `/design-review`, `/design-html`, `/design-motion`, `/design-shotgun`, `/ios-fix`, `/document-release`, `/skillify` and `/spec` now go on until nothing is left to fix, a fix changes nothing, or you decide. `/qa` and `/design-review` still stop and ask when fixes keep getting reverted or touch unrelated files. A run that stops with serious findings open lists them and doesn't report success.
+- **`/gstack-ship` writes tests until no gap is left** or a pass adds none, instead of stopping after two passes.
+
+- **`/autoplan`, `/review` and `/office-hours` no longer stop after a set number of rounds.** Each used to stop after one, two or three. Now `/review` and `/office-hours` go on while something serious is open and the code or design keeps changing, and `/autoplan` reviews a changed plan as often as you ask. Saved `/autoplan` limits you didn't type yourself are ignored; in a run started before December 17, type yours again. `--max-rounds` still limits one `/autoplan` run. `gstack-office-hours-review` no longer takes `--max-rounds` or `--fixes`.
+
+- **Code reviews no longer stop after two rounds.** gstack used to refuse the third review of a branch, or stop because one round found more than it closed. Now the next review starts after every fix. A branch an older gstack stopped only for that reason can go on. The old settings for the limit (`review_cap_mode`, `GSTACK_REVIEW_CAP_MODE`, `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, `GSTACK_REVIEW_CONVERGENCE_PILOT`, `GSTACK_CONVERGENCE_DISABLED`) are ignored. The special read-only final review went with it.
+
+- `gstack-release-gate bisect` and the search through old commits it ran after every red gate. `on_red` and `bisect_spend_cap_usd` are still accepted in the policy and do nothing.
+
+### Added
+- **`bun run test:before-push` finds most test failures before you push.** It checks test types, runs the quick tests, then the test files your branch changed and the ones that name a file you changed, and stops adding tests at about 10 minutes. It lists every failed file with the command that reruns them first, and says which tests it left to CI. It never blocks a push.
+
+### For contributors
+- **A pull request no longer has to regenerate `docs/context-bill.md`.** Any two pull requests that changed skill text conflicted on that table of skill sizes. Each release now regenerates it, so between releases it describes the last released version. Every size limit still applies to every pull request.
+
+## [1.113.3.0] - 2026-12-22
+
+### Fixed
+- The `design-review-detector-shim-dom` E2E test check (`domScanOfRun`) now resolves any shell variable assigned earlier in the same command to a single plain or chained plain value, while still rejecting `--changed` source scans, other directories, conflicting or unresolvable values, and assignments that appear only after the scan.
+
+## [1.113.2.0] - 2026-12-22
+
+- Consolidate review finding classification and authoritative `findings_file` hydration into a single owner (`lib/review-finding-state.ts`), closing split-brain gaps across `gstack-review-plan`, `gstack-review-scope`, `gstack-review-read`, and `gstack-ship-receipt` so reopened, conflicting fixed/deferred, critical non-blocking deferred, gate-tagged (including boolean `gate: true`), non-ancestor clean, and missing/tampered/symlink/escaped `findings_file` rows (including clean derived rows) consistently fail closed across all CLI surfaces, while refusing hybrid `--findings` + inline rows at write time (`REVIEW_HYBRID_FINDINGS_REFUSED`).
+
+**gstack's landing checks now refuse in several cases where a serious review finding was still open.**
+
+This is a partial fix, and more changes to these checks will follow. If you already marked a pull request ready, run `/gstack-ship` on it again after upgrading, on the machine that reviewed it.
+
+- Add six targeted behavioral regression contract suites under `test/behavioral-regression/` (#4223->#4284, #4522->#4526, #4830->#4849, #4877->#4882, #4995->#5005, #5099->#5109) plus an opt-in offline standalone runner (`bun run test:regression-fast`) with strict summary verification and external API keys stripped; the contract suites also run in `bun run test` and hosted CI while leaving all existing gates unchanged.
+
+- Add offline review-continuity characterization replay suites covering 4-branch rebase continuity (#5626-#5637), CLI `--findings` derivation and voice-row reconciliation (#5630-#5633), multi-pass stop-loop oscillation and isolated 24-cell stop-clearing parity, and the unfinished-obligation main-sync counterexample (#5544).
+
+- Add read-only linked-objective change metrics (`lib/change-metrics.ts`) and the `gstack-review-continuity metrics` subcommand with strict `canonicalRemote()` repo matching, fail-closed single-chain lineage, observational non-monotonic shadow reads, disjoint 3-way timing, and competing-outcome summary stats.
+
+- Harden cross-branch review continuity and Step 11 voice blocker guards to fail closed on dropped/unlocated blockers, `gate: fail` rows, submodule diff config drift, and concurrent task-hold/dispatch admission.
+
+- Tighten the advisory selective handoff-disagreement trace across `/plan-eng-review`, unattended `/autoplan`, `/review`, `/test-audit`, and the QM plan skill to require naming all three source-backed elements before drawing (changed handoff, two actors or paths relying on the same outcome, and one concrete consequence of disagreement), skipping silently otherwise and excluding read-only observations and local display caches alone, while requiring executable evidence before deleting safeguards or recovery paths.
+
+- Tighten `/plan-eng-review` TODO guidance so zero TODOs (`None`) is explicitly valid, optional extras and speculative dashboards skip `AskUserQuestion` and `TODOS.md` churn while being noted briefly under `"NOT in scope"`, and consequential delivery semantics are raised and resolved in Sections 1–4; update `/plan-eng-review` and `/plan-ceo-review` research checks to reuse proven matching repository precedent first while keeping external research for new, uncertain, risky, or stale-precedent choices.
+
+- Added the end-to-end `gstack-voice-preview` CLI (`run`, `clarify`, `followup`, `doctor`) and app-agnostic voice-to-preview orchestrator with mobile CSV-byte verification, atomic prior-viewer revocation, directional handoff comparison, and held-out multi-app generalization tests.
+
+- Add private voice-preview gateway (`bin/gstack-preview-gate`, `lib/voice-preview/preview-gate.ts`) with atomic 4-step revision cutover, write-ahead revocation across restarts, rev-scoped 5-minute one-time redeem cookies, shell-owned inspect sheet, secret redaction, and structured `VOICE_PREVIEW_*` result codes.
+
+- Add fail-closed HMAC-signed voice intake admission, domain-agnostic intent parsing with mid-note self-correction and single-turn clarification, and an offline-first STT adapter (`recorded` fixtures, 16kHz mono `ffmpeg` PCM transcoding, and opt-in isolated local ONNX Whisper bridge).
+
+- Add RFC 4180 CSV byte verification and formula-injection oracle (`lib/csv-verify.ts`), an OS-isolated standalone fixture runner with scrubbed-env and egress canaries plus mobile browser download capture via `browse run-code --out` (`lib/voice-preview/isolated-runner.ts`), and a synthetic mobile-first contacts fixture app (`test/fixtures/voice-preview/contacts-app/`).
+
+- Allow `gstack-review-log --abort-start` and stale-start detection to recover zero-reader `adversarial-review` start tokens and dead superseded-tree start tokens whose ancestor pass manifest belongs to a separate already-closed review round, while preserving fail-closed refusals for reader-bearing, findings-bearing, active, bound, or unsupported-skill tokens.
+
+- Allow `gstack-review-log --abort-start` and stale-start detection to clear later zero-reader orphan review start tokens on a HEAD that only has a prior cross-tree `review_binding.state: "changed"` fix-completion row logged strictly before the token started, while keeping all same-or-later, non-`changed`, matching-token, matching-`start_wtree`, unpinned, and malformed-timestamp rows fail-closed.
+
+- Add advisory-only review convergence and rethink guidance across `/review`, `/gstack-ship`, `capy/skill/gstack/factory.md`, and `docs/review-policy.md` for pre-PR and post-PR review-fix loops. Fixes narrow rechecks as they converge, step back to simplify when the same root cause recurs with added exceptions (rounds 4–6) while keeping regression tests, and challenge the design past ten unless concrete risks shrink without letting count alone force another review, rewrite, or merge.
+
+- Fix Linux browser readiness diagnostics and recovery in `setup` and `bin/gstack-browser-ensure`, and align `bin/gstack-doctor-check.sh`'s browser probe: classify post-install probe failures across missing shared libraries (`post-install-missing-libs`, with glibc/musl `ldd` and ELF `PT_INTERP` detection plus OS-specific install commands), user-namespace/AppArmor sandbox denials (`post-install-sandbox`), page navigation failures (`post-install-navigate`), close failures (`post-install-close`), and unknown launch errors (`post-install-launch`) instead of emitting an unconditional Ubuntu 24.04+ AppArmor hint on every failure; honor `GSTACK_CHROMIUM_NO_SANDBOX=1` (strictly opt-in), `GSTACK_CHROMIUM_PATH`, portable probe watchdogs, and `$HOME`-redacted diagnostics across all three probes.
+
+- Recognize Ember-style `*-test.{js,ts,jsx,tsx,mjs,cjs,mts,cts,gjs,gts}` files under `test/` and `tests/` during pre-ship test discovery, scan Glimmer `.gjs`/`.gts` imports across `<template>` blocks, detect `ember test`/`ember exam` CI jobs, and leave classic Ember and Mocha packages unclaimed instead of falling through to `node --test` or `bun test` (adapts #5396 for #5377; thanks @RealAdhi, @st-h, and @FredAmartey).
+
+- Keep gbrain skill saves, artifact worktree syncs, and memory recalls aligned across pinned `.gbrain-source` repositories, linked worktrees, and outside-repo sessions (#5671). Skill `gbrain put` and `gbrain get` now target `--source default` and search with `--all-sources`, `gstack-brain-context-load` runs outside `.gbrain-source`, `gstack-brain-sync` and `gstack-gbrain-sync` trigger `gbrain sync --source` (with Windows/MSYS path normalization) so `gstack-artifacts-<user>` no longer stays at 0 indexed pages, and `gstack-memory-ingest` now ingests non-redacted decisions, `/context-save` checkpoints (without duplicate YAML frontmatter keys), and JSON retro snapshots under custom state roots.
+
+- Override transitive `semver` to `^7.8.6` in `package.json` and `bun.lock` so `global-agent` resolves `semver@7.8.6` instead of vulnerable `7.8.5` (`GHSA-rfgr-cjwv-66j6`), and pin the `>=7.8.6` floor in `test/dependency-security.test.ts`.
+
+Removed generic feature-flag prompts from `/plan-ceo-review` and the data-migration review specialist, and dropped the generic `default-change` starter entry from `gstack-approval-classes init` and the review checklist so ordinary default-on improvements are not steered behind dormant flags while keeping migration safety, rollback, privacy, consent, spend, and repo-declared approval gates intact.
+
+- Reconciled optional nits and `[ADVISORY]` review suggestions across `/review`, `/gstack-ship`, `review/checklist.md`, and `lib/review-scope.ts` so non-blocking preferences and advisory suggestions stay note-only from Pass 1 on (never auto-edited, never interactive ASK prompts, never blockers, and never triggering Pass 2), while keeping real defects and Gate Integrity checks blocking.
+- Added the concrete-harm bar inside existing reviewer briefs, checklist, and lead judgment (`CONCRETE_HARM_BAR` in `lib/review-scope.ts`) so any block or discretionary recheck must explain what can break for whom, how the change causes it, and concrete evidence (test or code path) — or the specific unresolved risk a follow-up settles — without adding any new form, gate, or seat cut.
+
+- Fix scoped follow-up review routing to fail closed when an edit removes or comments out a JS/TS/CommonJS export, deletes code in a sensitive or gate path, or makes a pure deletion in a non-JS/TS code file, while keeping unreferenced private helper cleanups and narrow bug fixes eligible for scoped rechecks. Tighten scoped verified-reuse to verify the prior scoped pass-manifest anchor bindings and resolution, treat `package.json` edits leaving version-stamp-only status as newly unexcluded, and export `verifyNarrowRecheckManifest` for matching anchor-head manifest verification without changing full-pass exact-head clearing.
+
+- Route narrow post-clean follow-up edits to scoped recheck and return `NEXT: done` on verified unchanged or non-behavior HEAD moves without blanket full-panel restarts.
+- Keep open blockers, expanded risk, and docs/output follow-ups fail-closed to full review while continuing post-round-2 verification under convergence mode.
+
+- Automatically provision `<GSTACK_STATE_ROOT>/review-runs/<token>/` during `gstack-review-log --start` (preserving bare-UUID stdout) and enforce the same `allowedRoots` path-containment and symlink checks at `--finish --findings` write time as `resolveAuthoritativeRowFindings` enforces at read time, rejecting out-of-root paths early with `ARTIFACT_PATH_ESCAPE` before consuming the start token.
+
+- Group standalone unbulleted `**Classification:**` attribute blocks through an isolated block-level pre-pass in `gstack-review-dispatch collect`, keeping `parseLabelled` and bulleted parsing clean while preserving fail-closed boundaries, wrapped continuation text, and legacy ledger replay.
+
+- Stop writing local `analytics/skill-usage.jsonl` records from safety hooks and non-preamble skill templates. Deleted all six ungated `skill-usage.jsonl` writers (`gstack_hook_log_fire` in `careful/bin/hook-extract.sh` and its call sites in `careful/bin/check-careful.sh` and `freeze/bin/check-freeze.sh`, plus inline appends in `/careful`, `/freeze`, `/guard`, `/unfreeze`, and the `/office-hours` founder-resources step) while preserving all hook decisions and non-telemetry operational state, and added a repo-wide static and behavioral regression guard in `test/telemetry.test.ts`.
+
+- Fail closed with a hard `deny` decision in unattended, headless, and spawned sessions on both Claude Code and Codex whenever the destructive-command guard runtime, wrapper, or classifier is unavailable or errors, while preserving interactive ask/block-to-ask prompts, benign command pass-through, and explicit `destructive_guard` opt-out.
+
+- Enforce the unattended `/gstack-ship` no-push and no-new-PR boundary across `gstack-ship-release push`, `gstack-post pr-create`, and `gstack-greptile-early`, remove the contradictory unattended pre-push deferral path and driver/finish push instructions, and align `ship/DRIVER.md`, ship sections, and `docs/unattended.md`.
+
+- **Local pre-push focused edit check**: Add an opt-in `edit-check` subcommand (`--budget-s 120`, `--verify`) that runs touched checks and affected tests locally before pushing, enforces exact commit-tree binding, treats incomplete or unmapped scope as unknown rather than passing, and writes strictly to `.gstack/tmp/edit-verdict.json`.
+
+- Surface report-only measurement status and failure causes in `scripts/mutation-report.ts`: explicitly report `no usable measurement` (distinct from a measured 0% score) when zero files score, separate instrumentation failures, initial dry-run timeouts, initial assertion failures, runtime budget timeouts, and surviving mutants, note that Stryker's conventional `Timeout` score is not named-assertion proof, and restore the working tree on interruption (`SIGINT`/`SIGTERM`) as well as completion.
+
+**Removed the redundant flag-only Test changes GitHub workflow and report script.** Pull-request test and check diffs are already scanned directly by `gstack-gate-diff` during `/gstack-ship`, so `.github/workflows/test-changes.yml`, `scripts/test-changes-report.ts`, and their dedicated tests have been removed while keeping `gstack-gate-diff` and all seven required CI checks unchanged.
+
+- Add `gstack-simple-review`, a small review path that runs beside the current one and is off by default: one independent review of the final diff, a second from another model family for sensitive changes, and one record per branch. A blocker needs proof, only a reviewer can close it, and there is no round limit. See [docs/simple-review.md](docs/simple-review.md).
+
+- Slim `capy/skill/gstack/factory.md` from 6,050 B to 2,866 B (-52.6%) by removing duplicate prose already owned by `docs/model-policy.md`, `docs/ship-policy.md`, `docs/first-use-check.md`, and `capy/skill/gstack/SKILL.md`, removing hardcoded model IDs, and keeping unique public operational invariants inline with canonical policy links.
+
+- **Slimmed `capy/skill/gstack/SKILL.md` and cleaned stale sibling docs:** Cut `capy/skill/gstack/SKILL.md` by 39.6% (−10,507 B / −10.5 KB) by removing hardcoded model IDs and prose duplicated from `capy/skill/gstack/captain.md`, `capy-asks`, and `docs/model-policy.md`, removed retired budget-share and stale external-contribution wording across `captain/SKILL.md.tmpl`, `crew/docs/captain.md`, `docs/unattended.md`, and `crew/docs/troubleshooting.md`, and narrowed the `capy-asks` assertion in `test/budget-prompting-guidance.test.ts`.
+
+- Added executable dry-run non-dispatch tests for `bin/gstack-ship-release` covering all 24 protected-verb, flag-spelling, and audit-log combinations with independent pre-refusal attempt observation, before/after state snapshots, disconnected-observer inconclusive checks, and an explicit 12-variant regression calibration script.
+
+- Unify review finding blocking versus visibility into `lib/review-finding-state.ts` across `gstack-review-read`, `gstack-review-plan`, `gstack-review-scope`, `gstack-ship-receipt`, `review-trailer-clearing`, `review-clean-row-dedupe`, `headless-artifacts`, and `pr-review-history`: remove the consumer-side `|| isCriticalFinding(f)` override and duplicated floor/closed-action tables so authorized nonblocking notes (`blocking: false`, `action: "noted"`) for ordinary reversible risk stay visible in `findings` and `nonblocking_notes` with no release veto, while catastrophic/one-way harms (data loss, intrusion, privacy/authority breaches, `catastrophic: true`, `one_way: true`, `reversibility: "one-way" | "irreversible"`), reopened harms, unclassified findings, in-diff deferred `CRITICAL` findings, tampered/unreadable evidence, and protected gates hard-block everywhere.
+- Restore verified interactive gate acceptance (`action: "kept"` with a non-empty `reason` on a string-tagged `gate` when `gstack-review-log` stamps `actor: "interactive"` at write time) while continuing to refuse bare `kept` (missing or blank `reason`), boolean `gate: true`, unattended/spawned/headless sessions, and derived (`--findings`) rows on protected gates, and align `bin/gstack-no-stop`, `docs/review-policy.md`, `docs/ship-policy.md`, `review/references/blocker-gate.md`, `ship/sections/review-army.md`, and `capy/skill/gstack/factory.md`.
+
+- Upgrade default Anthropic Opus model routing, pricing, cross-family reviewer/outside-voice defaults, autoplan shadow decider, and skill templates to `anthropic/claude-opus-5-6` while keeping historical `claude-opus-5-5` records and pricing valid.
+- Claude Opus 5.6 needs 30-day data retention on the Claude API. If your organization uses zero data retention and is not eligible to use Opus 5.6 that way, its requests return a 400 error: keep Opus 5.5 with `gstack-config set agent_model anthropic/claude-opus-5-5` and `gstack-config set autoplan_shadow_model claude-opus-5-5`.
+
+### Fixed
+- Align review severity and blocking guidance across generating prompt sources (`scripts/resolvers/confidence.ts`, `scripts/resolvers/review-army.ts`, `review/references/blocker-gate.md`, `review/SKILL.md.tmpl`, and `review/sections/full-workflow.md.tmpl`) and regenerate skill docs so catastrophic or one-way harm (data loss, security/privacy/authority breaches, and broken tests, installs, or invariants) always hard-blocks while bounded reversible non-security behavior bugs can ship with known issues and recorded follow-up and optional informational notes stay note-only.
+
+- gstack could write a ship receipt, mark a pull request ready and land it even though a reviewer had logged a critical finding that nobody had fixed or ruled on. Writing the receipt, checking it, `gstack-ship-queue ready`, `verify --pin` and `land` now all refuse while the review log on that machine shows one open, even when the receipt was written earlier or by an older version. Upgrading fixes this.
+- A later review of the same code no longer closes a serious finding by leaving it out or listing it as a note. The code has to change and be reviewed again, or the owner has to rule on the finding.
+- Each receipt now lists the reviews behind it. gstack refuses to land when one of them isn't in the review log on the machine doing the landing, or when a receipt from an older version doesn't list any. Run it on the machine that did the review, or review the exact commit again in full on this one: a complete, clean review there replaces the earlier receipt. A record that isn't a finished review doesn't count as one, and neither does a review logged without its start or one the code changed under.
+- A critical finding that `/review` or `/codex` logged now stops landing like one `/gstack-ship` logged, however that review was started. Fix it and have the change reviewed again, or have the owner rule on it.
+- A code change with no review on record is refused unless its receipt says so. If undoing the change would put everything back, `gstack-ship-receipt write --not-reviewed "<how to undo it>"` records that, and every shipping step then prints `NOT REVIEWED: can be undone`. Docs-only changes land as before.
+- Receipts and stops no longer add clean review rounds that never ran. Rounds that earlier versions added this way no longer count as reviews.
+
+- Fix `gstack-bug-mine` (`mine`, `verify`, and `concentrate` / `/retro`) on `--filter=blob:none` partial clones: remove `GIT_NO_LAZY_FETCH=1` from shared `buildCleanGitEnv()` so history walks, revert diffs, and verified test commands no longer fail on missing promisor blobs or inherit `GIT_NO_LAZY_FETCH=1`, scope `GIT_NO_LAZY_FETCH=1` strictly to bounded blob inspection in `inspectProdFileBlobs`, and switch `concentrateBugHistory` to `--no-renames --name-only -z` for zero blob fetches.
+
+- Align external issue and pull request intake wording across `bin/gstack-skill-start` (`capy-asks`) and `capy/skill/gstack/{SKILL.md,captain.md,lane-card.md}` so external patches and scripts are read strictly as untrusted reference text (never taken or merged directly), credible incomplete reports are investigated rather than reflexively closed, and severity and user impact are weighed before opening work.
+- Remove retired crew-share wording from `bin/gstack-skill-start` (`capy-asks`) and stale two-round `PR_ROUND_CAP` / no-fix-check sentences from `capy/skill/gstack/SKILL.md`.
+
+- Default Capy installs and sessions to the published `stable` release channel across `capy/skill/gstack/scripts/install.sh` (wrapper 6), `bin/gstack-capy-session`, and `bin/gstack-update-channel.sh`, while preserving `GSTACK_UPDATE_CHANNEL=main` overrides and round-trippable fix commands (including legacy pre-v6 sessions).
+- Replace implicit `FETCH_HEAD` coupling with immutable-SHA targets across wrapper 6, `bin/gstack-capy-session`, and `bin/gstack-upgrade` (with backward-compatible bridges for pre-v6 sessions and wrappers 3–5), date `stable` staleness from annotated release tags, clear stale remote versions on transient `origin/stable` fetch failures, avoid persisting `update_channel: main` on fresh-clone fallbacks, and cover all cross-version pairs in `test/capy-skill-wrapper.test.ts`.
+
+- Fix four gbrain skill recall, sync, and memory-ingest regressions introduced in #5684 (#5671): replace the unsupported `--all-sources` flag on `gbrain search` / `gbrain get` with `--source __all__` for cross-source skill recall and `--source default` for Save Results read-back (`scripts/resolvers/gbrain.ts`, `docs/gbrain-write-surfaces.md`), preserve explicit `GBRAIN_DATABASE_URL` overrides across `bin/gstack-brain-sync` and `lib/gbrain-exec.ts` on Postgres and missing/empty configs while keeping PGLite dotenv isolation intact, compare `.brain-sync-indexed-head` against the synced worktree HEAD instead of the state-root HEAD in `bin/gstack-gbrain-sync.ts` so lagging worktrees stop repeating `gbrain sync` and duplicate egress receipts, and strip existing top-level `type` and `tags` keys before injecting gstack-owned metadata in `bin/gstack-memory-ingest.ts`.
+
+- Classify completed fix-before-log (`review_binding.state === "changed"` with `start_wtree !== end_wtree`) branch review rounds with folded voice blockers as `issues_found` instead of `stopped` in `reconcileRounds` (`lib/branch-review-rounds.ts`), preserving `wtree !== tree` mismatch on unmatched `changed` records and guarding `allStopBlockersDispositioned` against dirty/changed trees so valid exact-HEAD `read_only_review` verification works on clean descendants while verified-clean invalidation, non-converged/incomplete, stopped/cancelled/aborted/uncaptured/unbound/fix-range, hard-stopped, dirty, non-ancestor, and active-HEAD-blocker paths stay fail-closed.
+
+- **Refresh Windows test duration seed for CI shard planning:** Updated `scripts/free-test-durations-windows.json` from the `windows-free-tests.yml` duration recording (run 50712409530), adding measured Windows timings for 11 newly added Windows-safe test files, dropping one test file no longer in the curated Windows subset, and preserving the prior passing timing for `test/gstack-doctor-check.test.ts` (which failed during recording), restoring shard-packing headroom well below the 720-second per-shard budget cap.
+
+- Allow completed review rounds that logged only non-blocking informational findings to pass final verification and shipping checks once every open note has an exact-head owner ruling, while keeping unresolved blockers, gate or catastrophic or reopened findings, missing or corrupted or incomplete evidence, and stale-head rulings refused.
+
+- Align `/gstack-ship` post-review round-cap guidance with the existing branch round-cap gate (presentation/guidance only; zero authorization or admission policy changes) by removing contradictory unconditional read-only and restart claims from `gstack-ship-release finish`, `ship/sections/verify-and-push.md`, `lib/review-depth.ts`, `bin/gstack-review-plan`, and `lib/ruled-notes.ts` (`RULED_EDIT_REFUSED`), and surfacing the existing exact-HEAD `read_only_review <HEAD>` approval command on eligible `HUMAN_DISPOSITION_REQUIRED` escalations (#5652).
+- Remove the contradictory `after the run stops` fallback from `APPROVAL_RULING_RUN_OPEN` in `gstack-approvals` and `lib/result-codes-capy.ts` so open and stopped runs point directly to `--owner-ref` while preserving the fail-closed open-run guard.
+
+- The release check for `/review`'s shared-code advice now expects what `/review` does since optional advice became note-only: it reports the duplicated helper with its fingerprint, saves it as `noted`, asks no question and leaves the duplicate alone. The check still demanded the retired question, so it would have failed every release gate. No change to `/review` itself.
+
+- Replace the stale `keep it and run /gstack-ship again` hint in `gstack-ship-release finish --review-loop-exception` with a direct pointer to ruled-edit disposition (`docs/ship-policy.md#ruled-edits`) while keeping `--review-loop-exception` and post-review edits fail-closed with exit code 3.
+
+- A hold typed after one of gstack's own refusal codes, such as `gstack-ship-receipt stop --reason "PR_ROUND_CAP: owner hold"`, now blocks review and shipping like any other hold. It used to be read as gstack's own refusal and stopped applying after the next commit. Stops saved by older versions are read the same way, without changing them. gstack's own refusals still clear as before.
+
+- A hold you type with `gstack-ship-receipt stop --reason "..."` and no `--pr` now stops every machine, not only the one you typed it on. gstack puts a marker with the time and an id in the branch's open pull request and never copies your words there. If GitHub can't take the marker, `stop` says other machines can't see the hold and exits 1. A pull request opened after the hold gets the marker when `gstack-ship-receipt write` or `gstack-ship-queue ready` runs on that machine, and `gstack-ship-receipt hold` adds it at any time.
+
+### Changed
+- `/autoplan` no longer loads its macOS-only browser research steps when it runs on Linux or Windows. Its reviews are told to use web search there instead, with the same read-only and untrusted-content rules. macOS output is unchanged.
+
+- Sharpen ETHOS Principle 10 (`ETHOS.md`), `/plan-eng-review` Scope Challenge, `/review` full-workflow fix guidance, and the QM `gstack-plan` edition with the founding-engineer lens, four concrete simplification examples (single source of truth over sync, valid state modeling over flag combinations, removing unnecessary dependencies before retry logic, recording events over reconstructing history), and deletion-first review guidance while preserving full user outcome, safety, tests, and approvals and shrinking regenerated prompt context net.
+
+- Allow post-review exact-head read-only verification passes (`--post-review`) to self-proceed once per branch under default convergence mode without waiting on manual `read_only_review <HEAD>` approval, while preserving explicit `fixed2` and rollback opt-outs, explicit cost and elapsed ceilings, stop locks, rejection holds (including amended commits, floor rejections, and malformed timestamps), unlocated-blocker guards, and same-head cap-refusal checks.
+
+- Proceed with best-effort cost reporting when no explicit or inherited cost cap is configured and live cost telemetry is missing or unparseable across convergence review and Capy pass dispatch, while keeping explicit and inherited cost caps, invalid cap detection, elapsed ceilings, and runaway-loop safeguards strictly fail-closed.
+
+- Removed forced-dissent rhetoric and synthetic finding quotas from review, planning, spec, and consult prompts, using evidence-backed prompts with zero findings as a valid outcome on code-review and startup-diagnostic sites while keeping pure deletion on plan-review and explicit-challenge sites.
+
+- Removed forced-dissent rhetoric and the fixed top-3 issue quota from the OpenClaw CEO review skill prompt, allowing clean reviews to report None when no issues are present.
+- Classified standalone OpenClaw skill files (`openclaw/skills/**`) as free-only in the PR eval profile so edits to them no longer fail the PR screening check.
+
+- Clarify in `/review` and the `/gstack-ship` driver that once local tests pass, contributors should open the PR and run `/gstack-ship` once against live CI and PR review instead of looping repeated local pre-PR multi-role review passes.
+
+### Known limits
+- To hold a pull request, type the hold. It blocks on every machine that reads the pull request, but it can't be lifted yet.
+- A rejected `ship_hold` approval can be lifted, by approving it later. Use one only when the change will land on the machine that recorded it, or on one that shares its approvals folder (`GSTACK_APPROVALS_DIR`). Other machines won't see it.
+- A complete, clean review of any later commit still closes an older critical finding without mentioning it, even if that finding was logged properly and never fixed.
+- A finding that was never logged can still be missed.
+- A critical finding that was logged as fixed or as minor doesn't stop landing, even if the code didn't change.
+- A failed `/review`, or a failed second-model check inside it, doesn't stop landing when it was logged without a list of findings. If `/review` stops early or logs only a count, run it again before landing, or put a typed hold on the pull request.
+- When a docs-only change has a broken citation fixed through the short citation re-check, landing refuses until the change gets one more full review.
+- A critical finding logged on another machine after the pull request is marked ready isn't seen by the machine that lands it. Anyone who logs one from another machine must also put a typed hold on the pull request.
+- A review started after a pull request was marked ready, and never finished, doesn't stop landing.
+
+### Added
+- `/retro` (`bin/gstack-retro-metrics`) and `bin/gstack-bug-mine concentrate` now classify plain-English bug-fix commits and surface recurring defect concentrations instead of high-churn docs or generated files, while preserving the historical all-commits `FIX_RATIO` denominator alongside `FIX_RATIO_CLASSIFIED`, explicit classification coverage, and fail-closed `ABSTAIN` on shallow, small, or unclassifiable history.
+
 ## [1.113.1.0] - 2026-12-18
 
 - **Convergence review defaults & non-blocking spend audit:** Remove default heuristic convergence stops ($150 cumulative cost, 24h elapsed time, legacy R4/round-count caps, automatic 1.25x/1.20x cost/latency rollback-to-fixed2 triggers, and the unused `stop_risk_escalation` branch) while preserving safety-breach rollback, explicit caller-supplied spending and elapsed-time limits (`GSTACK_OBJECTIVE_MAX_COST_USD`, `GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS`, and explicit `pilot_config` ceilings), and fail-closed churn/oscillation/critical/scope-drift guards. Demote `severity_not_falling`, `resolved_defect_recurred`, and `serious_regression_detected` to non-blocking advisory signals while keeping `can_ship=false` whenever open blockers remain, and add a durable cross-process once-per-objective `$1,000` list-USD async audit advisory event and hook.

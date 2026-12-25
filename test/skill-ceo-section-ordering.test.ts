@@ -629,7 +629,7 @@ test('CEO closing route checks approvals before outputs and verifies artifacts b
   ordered(section, ['## Closing sequence', '{{CODEX_PLAN_REVIEW}}', '## Resolve remaining TODO choices',
     '### TODOS.md updates', '{{PLAN_REVIEW_APPROVAL_CHECK}}', '## Required Outputs',
     '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
-    '## docs/designs Promotion', '{{LEARNINGS_LOG}}', '{{GBRAIN_SAVE_RESULTS}}', '{{BRAIN_WRITE_BACK}}',
+    '## docs/designs Promotion', '{{LEARNINGS_LOG}}', '{{GBRAIN_SAVE_RESULTS}}',
     '{{EXIT_PLAN_MODE_GATE}}']);
   expect(section).not.toContain("Return to this skill's main");
   expect(skeleton).not.toContain('{{EXIT_PLAN_MODE_GATE}}');
@@ -637,7 +637,7 @@ test('CEO closing route checks approvals before outputs and verifies artifacts b
   expect(skeleton).toContain('## Section self-check');
 
   const actualGate = section.indexOf('{{EXIT_PLAN_MODE_GATE}}');
-  expect(actualGate).toBeGreaterThan(section.indexOf('## Learnings and brain write-back'));
+  expect(actualGate).toBeGreaterThan(section.indexOf('## Learnings\n'));
   const terminal = section.slice(actualGate);
   const success = compactProse(terminal.split('**Passed with a verified persisted report:**')[1]!);
   ordered(success, [/finish the cache refresh below/i, '{{BRAIN_CACHE_REFRESH}}',
@@ -739,29 +739,6 @@ describe('plan-ceo-review carve — static ordering', () => {
     // ...it lives in the section instead.
     expect(section).toContain('### Section 1: Architecture Review');
     expect(section).toContain('### Section 11:');
-  });
-
-  test('Autoplan CEO uses the loaded Step 0 route before its dual voices and review sections', () => {
-    for (const suffix of ['.md.tmpl', '.md']) {
-      const phase = fs.readFileSync(path.join(ROOT, 'autoplan/sections/ceo-phase' + suffix), 'utf8');
-      const step0 = phase.split('**Required execution checklist (CEO):**')[1]?.split('Step 0.5 (Dual Voices):')[0] ?? '';
-      expect(step0).toContain('SELECTIVE EXPANSION');
-      expectMentions(step0.replace(/\s+/g, ' '), [['before','document','sections']], 'step0.replace(/\s+/g,  )');
-      expect(step0).not.toMatch(/^- 0[A-I](?:-bis)?:/m);
-      // The headings alone can be ordered while executable reviewer payloads
-      // still run ahead of Step 0, or Codex is presented ahead of Claude.
-      const prose = phase.replace(/\s+/g, ' ');
-      const positions = ['**Required execution checklist (CEO):**', 'Step 0.5 (Dual Voices):',
-        'Read `snapshot.json` beside `<CEO_INPUT>`',
-        'Send its `nativeDispatchPrompt` verbatim as the Agent prompt', 'Native completion barrier:',
-        'Outside prompt: inline the full contents of <CEO_INPUT>',
-        suffix === '.md.tmpl' ? '{{OUTSIDE_INVOCATION:autoplan}}' : '_OUTSIDE_EXIT=0',
-        'CEO DUAL VOICES — CONSENSUS TABLE:', 'Sections 1-11 —', '**Mandatory outputs from Phase 1:**', '**Close this phase:**',
-        suffix === '.md.tmpl' ? '{{SECTION:phase-close}}' : 'Read `~/.claude/skills/gstack/autoplan/sections/phase-close.md` and execute it']
-        .map(stage => prose.indexOf(stage));
-      expect(positions.every(position => position >= 0)).toBe(true);
-      expect(positions).toEqual([...positions].sort((a, b) => a - b));
-    }
   });
 
   test('nothing review-governing sits in the skeleton below the STOP (Codex P1)', () => {
@@ -1009,7 +986,6 @@ describe('CEO review completion evidence', () => {
       .toThrow('Section 11 outcome');
   });
 });
-
 
 // Both b176 paid attempts saved a comparison without their complete native choices.
 // These guard source ordering and branches; captured controls retain those failures.

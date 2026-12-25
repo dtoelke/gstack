@@ -399,22 +399,122 @@ describe('push (Step 17)', () => {
     expect(f.git('ls-remote', '--heads', 'origin').stdout.trim()).not.toContain('fix-non-fast-forward');
   });
 
-  // Value: protects=a never-pushed branch whose name breaks the repo's plain-words policy stops before the push, and a plain name pushes; fails_when=a coded or jargon branch name reaches origin, or a plain one is refused;
+  // Value: protects=a never-pushed branch whose name breaks the repo's plain-words policy warns and still pushes, and a plain name pushes with no warning; fails_when=wording stops the push or the warning is lost;
   //   why_new=plain public record (docs/ship-policy.md#plain-titles); seam=.gstack/plain-titles.json, git ls-remote; no_claim=branches already on origin
-  test('a never-pushed branch name with a tracker code or coined term in its front stops; a plain name pushes', () => {
+  test('a never-pushed branch name with a tracker code or coined term in its front warns and pushes; a plain name pushes without one', () => {
     const f = fx();
     f.markPrompted();
     f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: ['\\bGST-\\d+\\b'], terms: ['pregate'], allow: [], since: '2026-11-08', exempt_branch_prefixes: ['release/'] }) });
     f.commit('policy');
     f.git('branch', '-m', 'gst-1825-pregate-fix');
     const r = f.run(RELEASE, ['push', '--branch', 'gst-1825-pregate-fix']);
-    expect(r.status, r.stdout + r.stderr).toBe(3);
-    expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: refused');
-    expect(r.stdout).toContain('is not plain words');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: warning "gst-1825", "pregate" not plain words');
+    expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=gst-1825-pregate-fix head=[0-9a-f]{40}$/);
     f.git('branch', '-m', 'faster-checks-gst-1825');
     const ok = f.run(RELEASE, ['push', '--branch', 'faster-checks-gst-1825']);
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    expect(ok.stdout).not.toContain('BRANCH: warning');
     expect(lineOf(ok.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=faster-checks-gst-1825 head=[0-9a-f]{40}$/);
+  });
+
+  // Value: protects=a credential in a branch name never reaches origin or the terminal, whether or not the wording policy flags the name; fails_when=the name is pushed or its value is printed, or an issue list that looks like a phone number stops the push;
+  //   why_new=a pushed ref is public and no other scan reads its name; seam=git push against the fixture's bare origin; no_claim=a plain git push outside gstack
+  test('a branch name holding a token is refused, beside flagged wording and alone, without printing it', () => {
+    const f = fx();
+    f.markPrompted();
+    f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: [], terms: ['pregate'], allow: [], since: '2026-11-08', exempt_branch_prefixes: ['release/'] }) });
+    f.commit('policy');
+    const aws = 'AKIA' + '1234567890ABCDEF';
+    const gh = 'ghp_' + 'a1B2c3D4e5'.repeat(4).slice(0, 36);
+    const google = 'AIza' + 'Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'.slice(0, 35);
+    const jwt = ['eyJ' + 'hbGciOiJIUzI1NiJ9', 'eyJ' + 'zdWIiOiI0MiJ9', 'dBjftJeZ4CVPmB92K27u'].join('.');
+    for (const [name, value, rule] of [[`fix/pregate-${aws}`, aws, 'aws.access_key'], [`pregate_${aws}_fix`, aws, 'aws.access_key'], [`fix/faster-${gh}`, gh, 'github.pat'], [`fix/maps-${google}`, google, 'google.api_key'], [`pregate-${jwt}`, jwt, 'jwt']] as const) {
+      f.git('branch', '-m', name);
+      for (const saved of [name, 'another-branch']) {
+        const r = f.run(RELEASE, ['push', '--branch', saved]);
+        expect(r.status, r.stdout.replaceAll(value, '<token>')).toBe(3);
+        expect(r.stdout.includes(value) || r.stderr.includes(value)).toBe(false);
+        expect(r.stdout).toContain(`the branch name holds a secret (${rule})`);
+        expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+      }
+      expect(f.git('ls-remote', '--heads', 'origin').stdout.includes(value)).toBe(false);
+    }
+    f.git('branch', '-m', 'rebuild-5272-5273-5274');
+    const listed = f.run(RELEASE, ['push', '--branch', 'rebuild-5272-5273-5274']);
+    expect(listed.status, listed.stdout + listed.stderr).toBe(0);
+    expect(lineOf(listed.stdout, 'BRANCH')).toContain('may hold private data (pii.phone.e164)');
+  });
+
+  // Value: protects=a credential in a commit subject or body never reaches origin or the terminal, and the refusal names the commit and how to reword it; fails_when=the commit is pushed, its value is printed, or a tool's own trailer stops or warns on a normal push;
+  //   why_new=no diff scan reads commit messages; seam=git push against the fixture's bare origin; no_claim=annotated tag messages
+  test('a commit message holding a secret is refused until reworded; trailers push quietly and a phone-like number warns', () => {
+    const f = fx();
+    f.markPrompted();
+    const aws = 'AKIA' + '1234567890ABCDEF';
+    const google = 'AIza' + 'Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'.slice(0, 35);
+    const branch = f.git('branch', '--show-current').stdout.trim();
+    const start = f.git('rev-parse', 'HEAD').stdout.trim();
+    const add = (file: string, message: string) => { f.write({ [file]: 'x\n' }); f.commit(message); return f.git('rev-parse', 'HEAD').stdout.trim(); };
+    const refused = (value: string, where: string, how: string) => {
+      const r = f.run(RELEASE, ['push', '--branch', branch]);
+      expect(r.status, r.stdout.replaceAll(value, '<secret>')).toBe(3);
+      expect(r.stdout.includes(value) || r.stderr.includes(value)).toBe(false);
+      expect(r.stdout).toContain(`a commit message holds a secret, and a pushed message is public: ${where}; ${how}`);
+      expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+      expect(f.git('ls-remote', '--heads', 'origin', `refs/heads/${branch}`).stdout).toBe('');
+    };
+    const subject = add('one.txt', `Use ${aws} for uploads`);
+    refused(aws, `${subject.slice(0, 12)} line 1 (aws.access_key)`, 'reword it with git commit --amend');
+    add('two.txt', 'A plain later commit');
+    refused(aws, `${subject.slice(0, 12)} line 1 (aws.access_key)`, `reword it with git rebase -i --rebase-merges ${subject.slice(0, 12)}^`);
+    f.git('reset', '-q', '--hard', start);
+    const body = add('three.txt', `Load the map\n\nThe key is ${google}`);
+    refused(google, `${body.slice(0, 12)} line 3 (google.api_key)`, 'reword it with git commit --amend');
+    f.git('reset', '-q', '--hard', start);
+    add('four.txt', ['Fix the upload', '', 'Review-Finding: bin/gstack-capy-session:208:cross-cutting', 'Claude-Session: https://claude.ai/code/session_01Wb6Wntntmwau19fSuSbuaL', 'Co-authored-by: Jane Roe <jane.roe@' + 'acmewidgets.io>'].join('\n'));
+    const quiet = f.run(RELEASE, ['push', '--branch', branch]);
+    expect(quiet.status, quiet.stdout + quiet.stderr).toBe(0);
+    expect(quiet.stdout).not.toContain('COMMITS:');
+    expect(f.git('rev-parse', '--abbrev-ref', '@{upstream}').stdout.trim()).toBe(`origin/${branch}`);
+    const numbered = add('five.txt', 'Rebuild 5272-5273-5274');
+    const warned = f.run(RELEASE, ['push', '--branch', branch]);
+    expect(warned.status, warned.stdout + warned.stderr).toBe(0);
+    expect(lineOf(warned.stdout, 'COMMITS')).toContain(`may hold private data, and a pushed message is public: ${numbered.slice(0, 12)} line 1 (pii.phone.e164)`);
+  });
+
+  // Value: protects=the push sends exactly the commit whose message was scanned; fails_when=git is given the branch name, so a commit or amend made meanwhile goes out unread;
+  //   why_new=the scan and the push are separate git calls; seam=a commit made by a git shim during ls-remote; no_claim=a tree change before the guards run
+  test.skipIf(process.platform === 'win32')('a commit made while the messages are scanned is not pushed', () => {
+    const f = fx();
+    f.markPrompted();
+    const scanned = f.git('rev-parse', 'HEAD').stdout.trim();
+    const real = Bun.which('git')!;
+    fs.writeFileSync(path.join(f.stubDir, 'git'), `#!/bin/sh\ncase "$*" in *"ls-remote --heads --tags"*) "${real}" commit -q --allow-empty -m "Slipped in" ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(f.git('log', '-1', '--format=%s').stdout.trim()).toBe('Slipped in');
+    expect(f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout.split(/\s/)[0]).toBe(scanned);
+    expect(lineOf(r.stdout, 'PUSH')).toBe(`PUSH: pushed remote=origin ref=feat head=${scanned}`);
+  });
+
+  // Value: protects=a push never deletes the branch it was asked to push; fails_when=an unreadable HEAD leaves the hash empty, which git reads as a request to delete;
+  //   why_new=the push names a hash, and ":refs/heads/x" means delete; seam=a git shim whose rev-parse fails after the guards; no_claim=other corrupt repositories
+  test.skipIf(process.platform === 'win32')('an unreadable HEAD refuses the push and the remote branch survives', () => {
+    const f = fx();
+    f.markPrompted();
+    f.git('push', '-q', 'origin', 'feat');
+    const before = f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout;
+    f.write({ 'more.txt': 'x\n' });
+    f.commit('More');
+    const real = Bun.which('git')!;
+    fs.writeFileSync(path.join(f.stubDir, 'git'), `#!/bin/sh\ncase "$*" in "rev-parse HEAD"|"rev-parse --verify HEAD^{commit}") exit 128 ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+    fs.rmSync(path.join(f.stubDir, 'git'));
+    expect(f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout).toBe(before);
+    expect(r.status, r.stdout + r.stderr).toBe(3);
+    expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+    expect(r.stdout).toContain('git could not name the commit at HEAD');
   });
 });
 

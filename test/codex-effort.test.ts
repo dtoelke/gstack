@@ -68,7 +68,7 @@ describe('manual /codex modes (#3098)', () => {
 
 describe('gstack outside reviews use the same precedence', () => {
   test('rendered gates pass their default to run-with-timeout --effort', () => {
-    for (const [rel, def] of [['autoplan/sections/ceo-phase.md', 'high'], ['plan-eng-review/sections/review-sections.md', 'high'],
+    for (const [rel, def] of [['plan-eng-review/sections/review-sections.md', 'high'],
       ['ship/sections/adversarial.md', 'high'], ['design-consultation/sections/proposal-and-preview.md', 'medium']] as const) {
       const text = read(rel);
       expect(text, rel).not.toContain('check-effort');
@@ -85,7 +85,7 @@ describe('gstack outside reviews use the same precedence', () => {
     const text = read('review/sections/edge-case-audit.md');
     expect(text).not.toContain('check-effort');
     const runs = text.split('\n').filter(line => /gstack-outside-voice" run --runner codex-cli\b/.test(line));
-    expect(runs.length).toBe(2);
+    expect(runs.length).toBe(1);
     for (const line of runs) {
       expect(line).toContain('--effort high ');
       expect(line).not.toContain('model_reasoning_effort');

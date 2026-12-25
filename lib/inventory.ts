@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { discoverTemplates } from '../scripts/discover-skills';
 import { buildBill, contentClass, TOKEN_DIVISOR, TOKEN_DIVISORS } from './context-bill';
 import { CAPY_INSTALL_ROOT } from './doctor-components';
-import { newestModel } from './model-families';
+import { evalFrontier } from './eval-frontier';
 
 export const LEDGER_PATH = 'docs/inventory/evidence.json';
 export const DOC_PATH = 'docs/inventory.md';
@@ -30,38 +30,37 @@ export const SHARED_PARTS: SharedPart[] = [
   { key: 'capy-factory', label: 'capy/skill/gstack/factory.md', load: 'every Capy session', files: ['capy/skill/gstack/factory.md'] },
   { key: 'ship-review-panel', label: '/gstack-ship review panel (review-army and adversarial sections)', load: 'every /gstack-ship run, by depth', files: ['ship/sections/review-army.md', 'ship/sections/adversarial.md'] },
   { key: 'ship-docs-audit', label: '/gstack-ship docs audit (Step 14.5)', load: 'every /gstack-ship run', files: ['ship/sections/documentation.md'] },
-  { key: 'autoplan-phases', label: '/autoplan CEO, design, DX and eng phases', load: 'every /autoplan run, by scope', files: ['autoplan/sections/ceo-phase.md', 'autoplan/sections/design-phase.md', 'autoplan/sections/dx-phase.md', 'autoplan/sections/eng-phase.md'] },
 ];
 export const SHARED_KEYS = SHARED_PARTS.map(p => p.key);
 
 export interface Dispatch { skill: 'ship' | 'autoplan'; what: string; count: string; file: string; quote: string }
 /** Paid dispatches per run, from the budget tables and docs that already state them (no new instrumentation). */
 export const DISPATCHES: Dispatch[] = [
-  { skill: 'ship', what: 'Step 9 review, pass 1, light depth, docs or tests only', count: '1 reader (the core checklist)', file: 'docs/review-policy.md', quote: '| **light**, runtime 0 |' },
-  { skill: 'ship', what: 'Step 9 review, pass 1, light depth, code', count: '3 readers (core, one batched specialist, native adversarial), plus the outside voice on a diff that publishes numbers', file: 'docs/review-policy.md', quote: '| **light**, runtime above 0 |' },
-  { skill: 'ship', what: 'Step 9 review, pass 1, standard depth', count: 'the batched specialist, the Red Team at 200 runtime lines, adversarial and outside voice', file: 'docs/review-policy.md', quote: '| **standard** |' },
-  { skill: 'ship', what: 'Step 9 review, pass 1, full depth', count: 'the batched specialist on the whole diff and the Red Team always', file: 'docs/review-policy.md', quote: '| **full** |' },
-  { skill: 'ship', what: 'targeted reader on money, gate, auth or secret code', count: '+1 at every depth', file: 'docs/review-policy.md', quote: '`gstack-review-plan` dispatches one' },
+  { skill: 'ship', what: 'Step 9 and Step 11 review, pass 1, code or tests at any depth', count: '2 readers (the Red Team and the outside voice)', file: 'docs/review-policy.md', quote: '| **light**, runtime above 0 |' },
+  { skill: 'ship', what: 'Step 9 and Step 11 review, pass 1, docs only', count: 'none, or the outside voice when they publish numbers', file: 'docs/review-policy.md', quote: '| **light**, runtime 0 |' },
   { skill: 'ship', what: 'audits (Steps 7, 8 and 14.5)', count: '3', file: 'lib/ship-budget-calibration.json', quote: 'each audit dispatch (Steps 7, 8, 14.5)' },
   { skill: 'ship', what: 'measured: one /gstack-ship child (gstack-evals#31)', count: '10 review dispatches', file: 'lib/ship-budget-calibration.json', quote: 'its 10 review dispatches' },
   { skill: 'ship', what: 'prior cost of one dispatch on the Capy meter', count: '7,430,000 tokens', file: 'lib/ship-budget-calibration.json', quote: '"per_dispatch": 7430000' },
-  { skill: 'autoplan', what: 'voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
-  { skill: 'autoplan', what: 'phases per round: CEO and Eng always, Design with UI scope, DX with developer-facing scope', count: '2 to 4, so 4 to 8 voice dispatches a round', file: 'autoplan/SKILL.md.tmpl', quote: 'Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if developer-facing' },
-  { skill: 'autoplan', what: 'CEO spec review loop', count: 'up to 3 launches', file: 'autoplan/sections/ceo-phase.md.tmpl', quote: 'three-launch cap' },
-  { skill: 'autoplan', what: 'review rounds per phase (new unattended runs)', count: 'up to 2', file: 'lib/autoplan-budget.ts', quote: 'export const DEFAULT_MAX_ROUNDS = 2;' },
+  { skill: 'autoplan', what: 'with --full: voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
+  { skill: 'autoplan', what: 'default run', count: '1 reader from another model family, or 0 when none can run', file: 'autoplan/DRIVER.md.tmpl', quote: 'One top model from another family reads the whole plan, once' },
+  { skill: 'autoplan', what: 'with --full: review rounds per phase', count: 'no limit unless someone types --max-rounds', file: 'lib/autoplan-budget.ts', quote: 'never limited by default' },
   { skill: 'autoplan', what: 'reserved per voice on Capy or under a spend cap', count: '$5', file: 'lib/autoplan-budget.ts', quote: 'export const DEFAULT_HOST_ESTIMATE_USD = 5;' },
 ];
 
 export const STATUSES = ['helps', 'no-effect', 'hurts', 'untested', 'safety'] as const;
 export type Status = (typeof STATUSES)[number];
 export const R48_VERDICTS = ['KEEP', 'FIX-METHOD', 'CUT-CANDIDATE'] as const;
-/** R54: current frontier models under test (Opus 5.5 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
-export const FRONTIER_MODELS = [newestModel('opus'), newestModel('neon')];
-/** Literal historical frontier IDs accepted only for grandfathered evidence dated before SOL_CUTOFF_DATE. */
-export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol'];
+/** R54: current frontier models under test (Opus 5.6 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
+export const FRONTIER_MODELS = [evalFrontier('anthropic/opus'), evalFrontier('google/frontier')];
+/** Literal historical frontier IDs accepted only for grandfathered evidence dated before each model's retirement cutoff. */
+export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol', 'claude-opus-5-5'];
+const HISTORICAL_MODEL_CUTOFFS: Readonly<Record<string, string>> = {
+  'gpt-6.2-sol': '2026-12-06',
+  'gpt-6.1-sol': '2026-12-06',
+  'claude-opus-5-5': '2026-12-22',
+};
 const HISTORICAL_ACCEPTED_FRONTIER_MODELS = [...FRONTIER_MODELS, ...HISTORICAL_FRONTIER_MODELS];
-const SOL_CUTOFF_DATE = '2026-12-06';
-/** Undated docs/evals results files frozen before SOL_CUTOFF_DATE. */
+/** Undated docs/evals results files frozen before the Sol cutoff in HISTORICAL_MODEL_CUTOFFS. */
 const HISTORICAL_SOL_RESULT_FILES = [
   'docs/evals/pr-round-count-results.md',
   'docs/evals/ship-conductor-fold-results.md',
@@ -103,13 +102,17 @@ function validIsoDate(d: string): boolean {
   return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(d);
 }
 
-function hasHistoricalSolEvidence(entry: Record<string, unknown>): boolean {
+function hasHistoricalFrontierEvidence(entry: Record<string, unknown>): boolean {
   if (entry.grandfathered !== true) return false;
   if (!Array.isArray(entry.sources) || !entry.sources.length || !entry.sources.every(str)) return false;
+  const models = Array.isArray(entry.models) && entry.models.every(str) ? entry.models.map(normalizeInventoryModel) : [];
+  const cutoffs = models.map(m => HISTORICAL_MODEL_CUTOFFS[m]).filter((c): c is string => Boolean(c));
+  if (!cutoffs.length) return false;
+  const cutoff = cutoffs.sort()[0]!;
   let anchoredPreCutoff = false;
   for (const s of entry.sources) {
     const dates = [...s.matchAll(ISO_DATE_RE)].map(m => m[1]!).filter(validIsoDate);
-    if (dates.some(d => d >= SOL_CUTOFF_DATE)) return false;
+    if (dates.some(d => d >= cutoff)) return false;
     if (dates.length > 0 || HISTORICAL_SOL_RESULT_RE.test(s)) anchoredPreCutoff = true;
   }
   return anchoredPreCutoff;
@@ -148,7 +151,7 @@ export function validateEntry(key: string, entry: unknown): LedgerProblem[] {
     add('LEDGER_FIELD_INVALID', 'caveats is a list of limits on a helps, no-effect or hurts result');
   if (status === 'helps' || status === 'no-effect' || status === 'hurts') {
     if (!Array.isArray(entry.sources) || !entry.sources.length || !entry.sources.every(str)) add('LEDGER_SOURCES_MISSING', `${status} needs sources: one or more run ids or results files`);
-    if (!frontierModels(entry.models, hasHistoricalSolEvidence(entry))) add('LEDGER_MODELS_NOT_FRONTIER', `models must include ${FRONTIER_MODELS.join(' or ')} plus at most one named low-cost primary, never Haiku or Sonnet (R54)`);
+    if (!frontierModels(entry.models, hasHistoricalFrontierEvidence(entry))) add('LEDGER_MODELS_NOT_FRONTIER', `models must include ${FRONTIER_MODELS.join(' or ')} plus at most one named low-cost primary, never Haiku or Sonnet (R54)`);
     if (entry.prompt !== 'preset') add('LEDGER_PROMPT_NOT_PRESET', 'prompt must be "preset" (the claude_code system prompt, not the Agent SDK stub)');
     if (!str(entry.scope)) add('LEDGER_SCOPE_MISSING', 'scope must say what was measured');
     if (entry.masked !== true) add('LEDGER_UNMASKED', 'masked must be true: the no-gstack arm was masked from the Capy drives and gstack installs');
@@ -398,7 +401,7 @@ function renderRanking(inv: Inventory): string[] {
 }
 
 function renderMeasureNext(inv: Inventory): string[] {
-  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
+  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.6 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
     '| Order | Part | Load per run (tokens) | Plan |', '|---|---|---|---|'];
   inv.parts.filter(p => p.status === 'untested').forEach((p, i) => out.push(`| ${i + 1} | ${p.key} | ${n(p.loadTokens)} | ${cell(p.ref.replace(/^plan: /, ''))} |`));
   return out;

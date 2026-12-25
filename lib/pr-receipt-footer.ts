@@ -208,11 +208,10 @@ export function isReceiptBlocked(receipt: ShipReceipt, runs: readonly ReceiptRun
   if (recheckCarried(receipt)) return 'receipt was carried via a retired scoped re-check';
   const docs = (receipt as ShipReceipt & { docs?: { status?: unknown } }).docs;
   if (docs && docs.status === 'blocked') return 'documentation audit is blocked';
-  if (receipt.review_targeted?.status === 'failed') return 'targeted review failed';
   if (isPlainObject(receipt.approval) && receipt.approval.status === 'blocked') return 'approval check is blocked';
   for (const entry of runs) {
     if (entry.mark === 'stop' && (runMatchesReceipt(entry, receipt) || sameShaPrefix(entry.head, receipt.head))) {
-      return 'ship run stopped at review limit';
+      return 'ship run was stopped';
     }
     if (!runMatchesReceipt(entry, receipt)) continue;
     if (entry.status === 'voided') return 'ship run was voided';

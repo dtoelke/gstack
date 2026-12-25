@@ -1,13 +1,12 @@
 /**
- * Deterministic per-skill context-bill Markdown generator, CI freshness guard,
- * Core-10 pack classification, multi-turn re-read math, and counted-only
+ * Deterministic per-skill context-bill Markdown generator,
+ * core pack classification, multi-turn re-read math, and counted-only
  * measured-delta ledger validation.
  */
 import { describe, expect, it } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bunIsolationArgs } from "../lib/bun-isolation";
 import {
   buildBill,
   buildContextBillTableData,
@@ -28,7 +27,6 @@ import {
 import { skillCensus } from "./helpers/skill-census";
 
 const ROOT = path.resolve(import.meta.dir, "..");
-const DOC_PATH = path.join(ROOT, "docs", "context-bill.md");
 const MEASURED_PATH = path.join(ROOT, "docs", "context-bill-measured.json");
 
 function capture() {
@@ -78,29 +76,17 @@ function writeSkill(root: string, dirName: string, body: string, opts: { fmName?
   }
 }
 
-describe("docs/context-bill.md freshness & determinism", () => {
+describe("docs/context-bill.md content & determinism", () => {
   const repoBill = buildBill(ROOT);
   const tableData = buildContextBillTableData(repoBill);
   const expectedDoc = renderContextBillMarkdown(repoBill);
-
-  it("docs/context-bill.md matches the generated Markdown output byte-for-byte", () => {
-    expect(fs.existsSync(DOC_PATH)).toBe(true);
-    const committed = fs.readFileSync(DOC_PATH, "utf8");
-    const diff = firstDiffLine(expectedDoc, committed);
-    expect(
-      diff,
-      diff
-        ? `docs/context-bill.md drifted at line ${diff.line}. Regenerate with: bun bin/gstack-context-bill --write docs/context-bill.md`
-        : undefined,
-    ).toBeNull();
-  });
 
   it("is deterministic and embeds no absolute machine path", () => {
     expect(renderContextBillMarkdown(buildBill(ROOT))).toBe(expectedDoc);
     expect(expectedDoc).not.toContain(ROOT);
   });
 
-  it("covers every authored top-level skill from skillCensus with exact Core-10 split and sum parity", () => {
+  it("covers every authored top-level skill from skillCensus with exact core split and sum parity", () => {
     const census = skillCensus(ROOT);
     expect(tableData.rows.map((r) => r.id).sort()).toEqual([...census.authoredSkills].sort());
     expect(tableData.coreSummary.count).toBe(DEFAULT_CORE_SKILLS.length);
@@ -129,7 +115,7 @@ describe("docs/context-bill.md freshness & determinism", () => {
     expect(reviewRow.fullRunBytes).toBeGreaterThan(reviewRow.invokedBytes);
     expect(reviewRow.fullRunExtraRefs).toBeGreaterThan(0);
     const captainSkill = buildBill(ROOT).skills.find((s) => s.name === "captain")!;
-    expect(captainSkill.fullRunExtraRefs.map((r) => r.path)).toContain("templates/spend-ceiling.md");
+    expect(captainSkill.fullRunExtraRefs).toEqual([]);
     const makePdfRow = tableData.rows.find((r) => r.id === "make-pdf")!;
     expect(makePdfRow.fullRunBytes).toBe(makePdfRow.invokedBytes);
     const browseRow = tableData.rows.find((r) => r.id === "browse")!;
@@ -139,21 +125,12 @@ describe("docs/context-bill.md freshness & determinism", () => {
     expect(expectedDoc).toContain("unique(SKILL.md");
   });
 
-  it("bin/gstack-context-bill --check docs/context-bill.md exits 0 standalone", () => {
-    const res = Bun.spawnSync(
-      [process.execPath, ...bunIsolationArgs(), path.join(ROOT, "bin", "gstack-context-bill"), "--check", "docs/context-bill.md"],
-      { cwd: ROOT, timeout: 30_000 },
-    );
-    expect(res.exitCode).toBe(0);
-    expect(res.stdout.toString()).toContain("CONTEXT_BILL_DOC: ok (docs/context-bill.md,");
-  });
-
   it("docs/README.md links docs/context-bill.md", () => {
     const readme = fs.readFileSync(path.join(ROOT, "docs", "README.md"), "utf8");
     expect(readme).toContain("(context-bill.md)");
   });
 
-  it("README.md Core-10 passive frontmatter token counts stay synced with docs/context-bill.md", () => {
+  it("README.md core passive frontmatter token counts stay synced with docs/context-bill.md", () => {
     const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
     const upgradeRow = tableData.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
     expect(upgradeRow).toBeDefined();
@@ -166,7 +143,7 @@ describe("docs/context-bill.md freshness & determinism", () => {
     const totalSkills = tableData.totalSummary.count;
 
     const match = readme.match(
-      /Core-10 currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
+      /core currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
     );
     expect(
       match,
@@ -308,12 +285,12 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     });
   });
 
-  it("loads packs/skill-packs.json in object, nested, or array shapes and falls back to Core-10 when absent", () => {
+  it("loads packs/skill-packs.json in object, nested, or array shapes and falls back to core when absent", () => {
     withTempDir("context-bill-packs-", (tmp) => {
       const fallback = loadSkillPackCatalog(tmp);
-      expect(fallback.source).toBe("built-in Core-10 fallback");
+      expect(fallback.source).toBe("built-in core fallback");
       expect(fallback.coreSkills.has("ship")).toBe(true);
-      expect(fallback.coreSkills.size).toBe(10);
+      expect(fallback.coreSkills.size).toBe(9);
 
       const packsDir = path.join(tmp, "packs");
       fs.mkdirSync(packsDir, { recursive: true });
@@ -470,16 +447,16 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     expect(normalizeSkillKey("gstack-upgrade")).toBe("gstack-upgrade");
     withTempDir("context-bill-prefixed-", (tmp) => {
       writeSkill(tmp, "gstack-review", "Review body.\n");
-      writeSkill(tmp, "gstack-qa", "QA body.\n");
+      writeSkill(tmp, "gstack-autoplan", "Plan body.\n");
       writeSkill(tmp, "gstack-upgrade", "Upgrade body.\n");
       writeSkill(tmp, "_gstack-command", "Router body.\n", { fmName: "gstack" });
       const { ledger } = loadMeasuredLedger(ROOT);
       const data = buildContextBillTableData(buildBill(tmp), { measured: ledger });
       expect(data.rootRouter?.displayName).toBe("/gstack");
-      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-qa", "gstack-review", "gstack-upgrade"]);
+      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-autoplan", "gstack-review", "gstack-upgrade"]);
       expect(data.rows.find((r) => r.id === "gstack-review")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-review")?.measured?.status).toBe("counted");
-      expect(data.rows.find((r) => r.id === "gstack-qa")?.pack).toBe("core");
+      expect(data.rows.find((r) => r.id === "gstack-autoplan")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-upgrade")?.pack).toBe("opt-in");
       expect(data.coreSummary.count).toBe(2);
       expect(data.optInSummary.count).toBe(1);

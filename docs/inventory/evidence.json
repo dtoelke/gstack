@@ -97,12 +97,6 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: design-motion: untested (never measured)"
     },
-    "design-review": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-9 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: design-review: untested (never measured)"
-    },
     "design-shotgun": {
       "status": "untested",
       "grandfathered": true,
@@ -405,18 +399,6 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: plan-tune: untested (never measured)"
     },
-    "qa": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "none",
-      "seed": "GEVA-2, 2026-11-02: qa: untested (never measured)"
-    },
-    "qa-only": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "none",
-      "seed": "GEVA-2, 2026-11-02: qa-only: untested (never measured)"
-    },
     "retro": {
       "status": "untested",
       "grandfathered": true,
@@ -546,10 +528,10 @@
     "runaway-stopper": {
       "status": "untested",
       "plan": "docs/evals/runaway-stopper-prereg.md",
-      "reason": "detector is unit-tested offline against real thread readings; whether the skill's actions and prevention defaults reduce spend is not measured yet",
+      "reason": "the money check is tested offline and was replayed on past weeks; its effect on live crews is not measured yet",
       "owner": "gstack maintainers",
-      "measure_by": "2026-12-16",
-      "note": "Extended from 2026-11-24 because the paid evaluation has not been run yet. Before claiming evidence, lock docs/evals/runaway-stopper-prereg.md and run its masked 3-trial offline snapshot evaluation (skill vs plain no-gstack control across frontier models, >=90% action accuracy and >=20 points over control with zero decoy stops or rotations) plus two-week before/after weekly sweep token-growth and empty-wake tracking."
+      "measure_by": "2027-01-31",
+      "note": "2.0.0 replaced the token and age scan with a check that compares spending with the owner's daily limit and with what lands."
     },
     "write-skill": {
       "status": "untested",
@@ -657,15 +639,6 @@
       "seed": "GEVA-2, 2026-11-02: ship: docs audit (Step 14.5): untested (never measured)",
       "aliases": [
         "ship: docs audit (Step 14.5)"
-      ]
-    },
-    "autoplan-phases": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "folded into GEVA-2 registry row R56-3 (autoplan); proposed, not yet preregistered",
-      "seed": "GEVA-2, 2026-11-02: autoplan: CEO, design, DX and eng phases, outside voice: untested (never measured)",
-      "aliases": [
-        "autoplan: CEO, design, DX and eng phases, outside voice"
       ]
     }
   },

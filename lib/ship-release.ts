@@ -27,7 +27,8 @@ import { forbidSpecs } from './review-fetch';
 import { readRuledNotes, repoRuledNotes, ruledEditLine, ruledEdits, ruledNoteText, type RuledNote } from './ruled-notes';
 import { dispositionedOn, gateDispositionText, readGateDispositions } from './gate-dispositions';
 import { parseReceiptDocs, type ReceiptDocs } from './ship-receipt-docs';
-import { redactFindingSpans } from './redact-engine';
+import { redactFindingSpans, scan } from './redact-engine';
+import { describeMessages, isCredential, pushUrls, scanPushedMessages } from './commit-message-scan';
 import { resolveStateRoot } from './state-root';
 import { bumpVersion, cmpVersion, fmtVersion, parseVersion, versionWidth, type Bump } from './version-source';
 import { waitForRun } from './ci-carry';
@@ -39,6 +40,7 @@ import { checkBranch, loadPlainTitlePolicy, type PlainFinding } from './plain-ti
 import { buildRunCheck } from './pregate/run-check';
 import { parseGitHost, readHostFlag } from './git-host';
 import { gitPath } from './git-path';
+import { firstPushSecrets, pushSecrets } from './ship-push-secrets';
 import { receiptReviewAtHead } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
 import { isWtreeCachePath } from './wtree-cache';
@@ -55,8 +57,8 @@ export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (s
       Release commit, builds, reviewed-tree route, docs freshness, stale lanes and pregate (--reviewed-base routes base/context).
       finish and post-review push: [--review-run <dir> --review-since <iso> [--legacy-unique-proof]]
   push --branch <branch-name> [--gate-open <n>] [--gate-open-approved] [--host github|gitlab] [--early [--base <base>]] [--step-timeout <s>]
-      Step 17: branch, gate, sealed and pre-push guards, idempotency check, git push -u;
-      --early (the Phase 2 push before review, so CI runs beside it) also runs pregate's secrets scan on the commits first
+      Step 17: branch, gate, sealed and pre-push guards, pregate's secrets scan of every commit origin doesn't have, idempotency check,
+      git push -u; --early is the Phase 2 push before review, so CI runs beside it
   accept --base <base> --lane <label>=<command>... [--wait <s>] [--step-timeout <s>]
       Wait for final-tree CI (default 170 seconds), carry mapped lanes, check freshness and rerun pregate.
 
@@ -166,7 +168,7 @@ export function version(argv: readonly string[], cwd: string): Report {
   let wrote: any = {};
   try { wrote = JSON.parse(w.stdout); } catch { /* reported below */ }
   r.add(`VERSION: ${j.baseVersion} -> ${next} level=${level} state=${c.state} queue=${q.note} wrote=${wrote.wrote ?? next}`);
-  if (wrote.agentsDigest === false) r.next('run bun --no-env-file --config=/dev/null scripts/gen-agents-digest.ts and stage the digest with the bump');
+  if (wrote.agentsDigest === false) r.next('run bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/gen-agents-digest.ts and stage the digest with the bump');
   const why = flag('--why') ?? `${level} bump from the diff`;
   bin(cwd, 'gstack-decision-log', [JSON.stringify({ decision: `Ship ${next} (${level})`, rationale: answer ? `${why}; owner: ${answer}` : why, scope: 'repo', source: 'skill', confidence: 9 })], 30_000);
   return r.next(`Step 13: CHANGELOG entry under ${next}`);
@@ -682,7 +684,7 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
  * final, so a stale golden, a size ratchet or a type error fails here instead of a CI round. A pass recorded at HEAD's
  * exact tree by this step or by finish's preflight (both under .git, which no commit can carry) is reused, never rerun.
  */
-async function prepushGuards(cwd: string, branch: string, base: string | undefined, stepTimeout: string | undefined): Promise<{ line: string; stop?: string; code?: PushFailure }> {
+async function prepushGuards(cwd: string, branch: string, base: string | undefined, stepTimeout: string | undefined): Promise<{ line: string; stop?: string; code?: PushFailure; noBase?: true }> {
   const [guards, preflight] = ['pregate-guards.json', 'pregate-finish-preflight.json'].map(n => gitPath(cwd, `gstack/${n}`));
   if (!guards!.ok || !preflight!.ok) return { line: 'GUARDS: not run (no git directory path for their record)', stop: `${[guards, preflight].map(g => (g!.ok ? '' : g!.error)).find(Boolean)}: rerun push` };
   const tree = git(cwd, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
@@ -702,7 +704,7 @@ async function prepushGuards(cwd: string, branch: string, base: string | undefin
   try { res = JSON.parse(pg.stdout.trim().split('\n').pop() ?? ''); } catch { /* unreadable: stops below */ }
   const heads = res.status === 'refused' && res.code === 'POLICY_SOURCE_UNAVAILABLE' ? git(cwd, ['ls-remote', '--heads', 'origin'], 120_000) : null;
   if (heads && heads.status !== 0) return { line: 'GUARDS: not run (origin unreachable)', stop: `cannot verify the remote branch (${firstLine(heads.stderr)}): restore access before pushing`, code: 'PUSH_GIT_FAILED' };
-  if (heads && heads.stdout.split('\n').every(l => !l.trim() || l.trim().endsWith(`\trefs/heads/${branch}`))) return { line: `GUARDS: not run (origin has no branch but ${branch}, so no base to read guards from)` };
+  if (heads && heads.stdout.split('\n').every(l => !l.trim() || l.trim().endsWith(`\trefs/heads/${branch}`))) return { line: `GUARDS: not run (origin has no branch but ${branch}, so no base to read guards from)`, noBase: true };
   if (res.status === 'refused') return { line: `GUARDS: refused ${res.code}`, stop: `the pre-push guards could not run (${res.detail}; fix: ${res.fix}): repair it, then rerun push` };
   const bad = (res.checks ?? []).filter(c => c.status !== 'pass' && c.status !== 'warn').map(c => `${c.id}: ${c.fix ?? c.detail ?? c.status}`).join('; ');
   if (res.tree && res.tree !== tree) return { line: `GUARDS: not certified (they checked the working tree ${res.tree.slice(0, 12)}, not HEAD's tree ${tree.slice(0, 12)})`, stop: `the working tree differs from HEAD (uncommitted or untracked files): commit or stash them, then rerun push${bad ? `; the guards also reported ${bad}` : ''}` };
@@ -717,6 +719,18 @@ async function prepushGuards(cwd: string, branch: string, base: string | undefin
 export type PushFailure = 'PUSH_REFUSED' | 'PUSH_REJECTED' | 'PUSH_GIT_FAILED';
 export const pushFailedLine = (code: PushFailure) => `PUSH: failed reason=${code}`;
 
+/**
+ * Secret-scanner rules a branch name breaks: a pushed name is public and no other scan reads it. A credential refuses,
+ * other private data warns. `_` is a word character to the rules, so every run of `_`-separated parts is scanned too.
+ */
+function branchSecrets(branch: string): { credentials: string[]; other: string[] } {
+  const parts = branch.split('_');
+  const runs = parts.flatMap((_, i) => parts.slice(i).map((_p, n) => parts.slice(i, i + n + 1).join('_')));
+  const found = scan(runs.join('\n')).findings.filter(f => f.tier !== 'LOW');
+  const ids = (list: typeof found) => [...new Set(list.map(f => f.id))];
+  return { credentials: ids(found.filter(isCredential)), other: ids(found.filter(f => !isCredential(f))) };
+}
+
 export async function push(argv: readonly string[], cwd: string): Promise<Report> {
   const r = new Report();
   return r.add(await pushOnce(argv, cwd, r));
@@ -729,6 +743,9 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (process.env.GSTACK_SESSION_KIND === 'unattended') return refuse('UNATTENDED_SHIP: no push, no new PR; hand off via Step 18-H (.gstack/tmp/ship-receipt.md) so the parent pushes at the verified head');
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
+  const secrets = branchSecrets(branch);
+  if (secrets.credentials.length) return refuse(`the branch name holds a secret (${secrets.credentials.join(', ')}), and a pushed name is public: rename it with git branch -m <new name>, then rerun push --branch <new name>; if this name is already on origin, delete it there and replace the credential`);
+  if (secrets.other.length) r.add(`BRANCH: warning the name may hold private data (${secrets.other.join(', ')}), and a pushed name is public`);
   if (branch !== flag('--branch')) return refuse(`HEAD is on ${branch}, not the branch Step 1 saved (${flag('--branch')}): check out the saved branch, then rerun push`);
   const issue = !has('--early') && releaseReviewProblem(cwd, argv);
   if (issue) return refuse(issue);
@@ -750,27 +767,27 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
   if (sealed.status === 1) return refuse(`sealed output would be published: ${firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
   if (sealed.status !== 0) return refuse(`the sealed-output guard did not run (exit ${sealed.status}: ${firstLine(sealed.stderr || sealed.stdout)}); repair it, then rerun push`);
-  if (has('--early')) {
-    const where = gitPath(cwd, 'gstack/pregate-early-push.json');
-    if (!where.ok) return refuse(`the early-push secrets scan has no place for its record (${where.error}); rerun push --early`);
-    const out = where.path;
-    const scan = bin(cwd, 'gstack-pregate', ['--stage', 'preflight', '--only', 'secrets', '--out', out, ...(flag('--base') ? ['--base', flag('--base')!] : [])], 600_000);
-    const verdict = /^PREGATE: (.+?) tree=/m.exec(scan.stdout + scan.stderr)?.[1] ?? `unreadable (exit ${scan.status})`;
-    r.add(`SECRETS: ${verdict} (early push)`);
-    if (scan.status !== 0 || !/^(pass|warn)/.test(verdict)) return refuse(`the secrets scan did not pass before the early push (${firstLine(scan.stderr) || verdict}): remove the finding from the commits, then rerun push --early`);
-  }
   const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'));
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
-  const local = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  const local = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(local)) return refuse('git could not name the commit at HEAD: repair the repository, then rerun push');
+  const early = has('--early') ? ' (early push)' : '';
+  const keys = guards.noBase ? firstPushSecrets(cwd, local, branch) : pushSecrets(cwd, local, flag('--base'));
+  r.add(keys.line + early);
+  if (keys.stop) return refuse(keys.stop);
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
   if (remote.stdout.split(/\s/)[0] === local) { r.next('Step 18'); return `PUSH: already_pushed remote=origin ref=${branch} head=${local}`; }
   let plain: PlainFinding[] = [];
   try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
-  if (plain.length) { r.add(`BRANCH: refused ${plain.map(f => `"${f.match}"`).join(', ')}`); return refuse(`the branch name ${branch} is not plain words (docs/ship-policy.md#plain-titles): rename it with git branch -m <plain words>[-<issue code>], then rerun push --branch <new name>`); }
-  const p = git(cwd, ['push', '-u', 'origin', branch], 600_000);
+  if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
+  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, 'origin') });
+  if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
+  if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
+  if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
+  const p = git(cwd, ['push', 'origin', `${local}:refs/heads/${branch}`], 600_000);
   if (p.status !== 0) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), repeat Step 16, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16, then push again; never force-push', 'PUSH_REJECTED');
@@ -779,6 +796,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
     if (declined) return refuse(`the remote refused the push (${quoted ? quoted.slice(0, 240) : 'its reason is withheld: the secret scanner could not redact it'}): change what it names, repeat Step 16, then push; a fetch and merge will not fix it; never force-push or bypass a guard`, 'PUSH_REJECTED');
     return refuse(`push failed (${firstLine(p.stderr)}): repair the auth, hook or network cause, repeat Step 16, then push; never bypass a guard`, 'PUSH_GIT_FAILED');
   }
+  git(cwd, ['config', `branch.${branch}.remote`, 'origin']);
+  git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
   r.next('Step 18');
   return `PUSH: pushed remote=origin ref=${branch} head=${local}`;
 }

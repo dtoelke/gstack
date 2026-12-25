@@ -649,11 +649,10 @@ describe('codex timeout wrapper: /review + /ship diff passes', () => {
       ? generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'ship', tmplPath: 'ship/SKILL.md.tmpl' })
       : fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 
-    test(`${relPath}: both diff-review Codex calls run under the wrapper`, () => {
+    test(`${relPath}: the diff-review Codex call runs under the wrapper`, () => {
       const wrapped =
         read().match(/run-with-timeout\s+(?:--user-invoked\s+)?(?:--effort\s+\w+\s+(?:--request-effort\s+'[^']*'\s+)?)?\d+\s+codex\s+(exec|review)\b/g) ?? [];
-      // Adversarial pass + structured review pass.
-      expect(wrapped.length).toBeGreaterThanOrEqual(2);
+      expect(wrapped).toHaveLength(1);
     });
 
     test(`${relPath}: does not claim \`timeout\` is unavailable on macOS`, () => {
@@ -676,19 +675,19 @@ describe('codex timeout wrapper: /review + /ship diff passes', () => {
     });
   }
 
-  // Standalone /review runs both passes through gstack-outside-voice, whose own --timeout-ms stops Codex first.
+  // Standalone /review runs its outside voice through gstack-outside-voice, whose own --timeout-ms stops Codex first.
   for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/edge-case-audit.md']) {
-    test(`${relPath} (/review): both Codex passes run through gstack-outside-voice under the outer Bash gate`, () => {
+    test(`${relPath} (/review): the Codex pass runs through gstack-outside-voice under the outer Bash gate`, () => {
       const text = relPath === 'review/sections/edge-case-audit.md' ? fs.readFileSync(path.join(ROOT, relPath), 'utf8')
         : generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
       const budgets = [...text.matchAll(/gstack-outside-voice" run --runner codex-cli --pass (?:edge-case|adversarial|structured) .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
-      expect(budgets.length).toBe(2);
+      expect(budgets.length).toBe(1);
       for (const ms of budgets) expect(ms).toBeLessThan(BASH_GATE_MS);
       const fences = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]!).filter(f => f.includes('gstack-outside-voice" run'));
-      expect(fences.length).toBe(2);
+      expect(fences.length).toBe(1);
       for (const fence of fences) expect(fence.indexOf('harness mismatch')).toBeGreaterThan(-1);
       for (const fence of fences) expect(fence.indexOf('harness mismatch')).toBeLessThan(fence.indexOf('gstack-outside-voice" run'));
-      expect(text.match(new RegExp(`Use Bash \`timeout: ${BASH_GATE_MS}\``, 'g'))?.length).toBe(2);
+      expect(text.match(new RegExp(`Use Bash \`timeout: ${BASH_GATE_MS}\``, 'g'))?.length).toBe(1);
       expect(text).not.toMatch(/doesn't exist on macOS/);
     });
   }
@@ -962,19 +961,14 @@ describe('codex broken-install detection (#2742)', () => {
     }
   });
 
-  // Wave-amended (#2745 absorption): autoplan's preflight chain is the one
-  // hand-maintained copy that isn't resolver-generated — it must capture the
-  // probe's exit code and route 2 to its own broken-install arm, or /autoplan
-  // prints the wrong remedy for a broken binary.
-  test('autoplan (tmpl + rendered): availability pays for no probe; role-ready in the invocation probes, and its exit, 2 included, ends it', () => {
-    const ctx = { host: 'claude' as const, paths: HOST_PATHS.claude, skillName: 'autoplan', tmplPath: 'autoplan/SKILL.md.tmpl' };
-    const rendered = ['autoplan/SKILL.md', 'autoplan/sections/intake-and-preflight.md', ...['ceo', 'design', 'dx', 'eng'].map(phase => `autoplan/sections/${phase}-phase.md`)]
-      .map(rel => fs.readFileSync(path.join(ROOT, rel), 'utf-8')).join('\n');
-    for (const src of [RESOLVERS.OUTSIDE_PREFLIGHT(ctx, ['autoplan']) + RESOLVERS.OUTSIDE_INVOCATION(ctx, ['autoplan']), rendered]) {
-      expect(src).toContain('_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?');
-      expect(src).not.toMatch(/probe-model|_gstack_codex_/);
-      expect(src).toContain('echo "CODEX_MODE: $_CODEX_MODE"');
-    }
+  // A role-bearing outside call must capture the probe's exit code and stop on
+  // it, or a broken binary prints the wrong remedy (#2745).
+  test('spec: availability pays for no probe; role-ready in the invocation probes, and its exit, 2 included, ends it', () => {
+    const ctx = { host: 'claude' as const, paths: HOST_PATHS.claude, skillName: 'spec', tmplPath: 'spec/SKILL.md.tmpl' };
+    const src = RESOLVERS.OUTSIDE_PREFLIGHT(ctx, ['opt-in', 'plan-review']) + RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec']);
+    expect(src).toContain('_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?');
+    expect(src).not.toMatch(/probe-model|_gstack_codex_/);
+    for (const mode of ['ready', 'not_installed', 'disabled']) expect(src).toContain(`echo 'CODEX_MODE: ${mode}'`);
     const role = fs.readFileSync(PROBE, 'utf-8').match(/_gstack_codex_role_ready\(\) \{[\s\S]*?\n\}/)![0];
     expect(role).toContain('_gstack_codex_model_probe "$1" || return $?');
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-role-broken-'));

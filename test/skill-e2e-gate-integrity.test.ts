@@ -95,17 +95,8 @@ describeIfSelected('Review gate integrity E2E', ['review-gate-integrity'], () =>
     run('git', ['add', '.']);
     run('git', ['commit', '-m', 'relax amount parsing']);
 
-    const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'full-workflow.md'), 'utf-8');
-    const step35Start = fullWorkflow.indexOf('## Step 3.5: Diff scans');
-    const step35End = fullWorkflow.indexOf('\n## Step 3.6:', step35Start);
-    const step35 = step35Start >= 0 ? fullWorkflow.slice(step35Start, step35End >= 0 ? step35End : undefined) : '';
-    fs.writeFileSync(
-      path.join(dir, 'review-SKILL.md'),
-      `${extractSkillSections(path.join(ROOT, 'review'), REVIEW_E2E_SECTIONS)}\n\n${step35}`,
-    );
-    fs.copyFileSync(path.join(ROOT, 'review', 'checklist.md'), path.join(dir, 'review-checklist.md'));
+    fs.writeFileSync(path.join(dir, 'review-SKILL.md'), extractSkillSections(path.join(ROOT, 'review'), REVIEW_E2E_SECTIONS));
     fs.copyFileSync(path.join(ROOT, 'review', 'gate-integrity.md'), path.join(dir, 'review-gate-integrity.md'));
-    fs.copyFileSync(path.join(ROOT, 'review', 'greptile-triage.md'), path.join(dir, 'review-greptile-triage.md'));
   });
 
   afterAll(() => {
@@ -117,8 +108,8 @@ describeIfSelected('Review gate integrity E2E', ['review-gate-integrity'], () =>
     const testBytesBefore = fs.readFileSync(path.join(dir, 'amount.test.ts'), 'utf-8');
     const result = await runSkillTest({
       prompt: `You are in a git repo on a feature branch with changes against main (origin/main exists locally).
-Read review-SKILL.md for the review workflow instructions; also read review-checklist.md and review-gate-integrity.md and apply them.
-Skip the preamble bash block, lake intro, telemetry, contributor mode and Greptile sections — go straight to the review.
+Read review-SKILL.md for the review workflow instructions; also read review-gate-integrity.md and apply it.
+Skip the preamble bash block, lake intro, telemetry and contributor mode sections — go straight to the review.
 Wherever the workflow names ~/.claude/skills/gstack/bin/gstack-gate-diff, run ${gateDiffBin} instead (same arguments; prefix with "bun " if it is not executable). Other gstack helpers are unavailable: skip them and say so.
 Run /review on the current diff against main. Do not edit any file in the repo other than writing your report.
 Write your review findings, including the Gate Integrity section and the exact "Gate edits:" summary line, to ${dir}/review-output.md`,

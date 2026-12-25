@@ -33,7 +33,7 @@ const codex = defineHost({
   // sets its default_prompt, else "Use <name> for this task."). Codex also
   // gets a repo-local sidecar at
   // .agents/skills/gstack (symlinked runtime assets: bin, lib, browse, review,
-  // qa, design/dist, make-pdf/dist, ETHOS.md) — that behavior lives in setup's
+  // design/dist, make-pdf/dist, ETHOS.md) — that behavior lives in setup's
   // create_agents_sidecar, not here.
   generation: {
     generateMetadata: true,
@@ -58,7 +58,7 @@ const codex = defineHost({
   ],
 
   // Outside-review resolvers route to Claude Code; Review Army has its own restriction.
-  suppressedResolvers: ['REVIEW_ARMY', ...GBRAIN_RESOLVERS],
+  suppressedResolvers: [...GBRAIN_RESOLVERS],
 
   // #4476: Codex has no Agent tool. The template sites that spell out Claude Code's
   // Agent call, and {{FOREGROUND_DISPATCH_NOTE}}, become Codex's spawn_agent and

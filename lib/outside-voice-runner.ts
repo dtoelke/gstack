@@ -29,7 +29,8 @@ import { runScriptSync } from './script-invocation';
 
 export { usageFromEvents };
 
-export type RunnerId = 'codex-cli' | 'api' | 'host-subagent';
+/** `claude-code` reads a default /autoplan run's plan (lib/autoplan-reader.ts); gstack-outside-voice offers only RUNNER_IDS. */
+export type RunnerId = 'codex-cli' | 'api' | 'host-subagent' | 'claude-code';
 export const RUNNER_IDS: readonly RunnerId[] = ['codex-cli', 'api', 'host-subagent'];
 export type ModelFamily = 'anthropic' | 'openai' | 'google' | 'xai' | 'deepseek' | 'qwen' | 'zai' | 'moonshot' | 'meta' | 'mistral' | 'minimax' | 'unknown';
 
@@ -114,7 +115,7 @@ export function expandModelAlias(model: string): string {
   return trimmed;
 }
 
-/** Family from a model id (`openai/gpt-6.3-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching; `unknown` when no rule matches. */
+/** Family from a model id (`openai/gpt-6.3-astra`, `claude-opus-5-6`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching; `unknown` when no rule matches. */
 export function modelFamily(model: string | undefined | null): ModelFamily {
   const id = (model ?? '').trim().toLowerCase();
   if (!id) return 'unknown';

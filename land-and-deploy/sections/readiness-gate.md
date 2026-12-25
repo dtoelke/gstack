@@ -20,7 +20,7 @@ Parse the output. For each review skill (plan-eng-review, plan-ceo-review,
 plan-design-review, design-review-lite, codex-review, review, edge-case-audit,
 adversarial-review, codex-plan-review):
 
-1. Find the most recent entry within the last 7 days.
+1. Find the most recent entry, whatever its age.
 2. **Content-first rule (diff-scoped rows only: `review`, `edge-case-audit`, `adversarial-review`,
    `codex-review`, ship-stage entries, `design-review-lite`).** Use the helper's
    computed `review_freshness.status` and show its `reason`. Only **CURRENT**
@@ -34,8 +34,8 @@ adversarial-review, codex-plan-review):
    per-source/phase missing coverage when present; an unknown value is not a pass.
    Ship telemetry reports metrics, not review coverage; it never satisfies a review row.
    Plan-tier rows (plan-eng-review, plan-ceo-review, plan-design-review,
-   codex-plan-review) grade a plan file — they retain the 7-day logic and commit
-   heuristic below. Never use repo fingerprints to certify a plan.
+   codex-plan-review) grade a plan file — they use the commit heuristic
+   below. Never use repo fingerprints to certify a plan.
 3. Extract its `commit` field.
 4. Compare against current HEAD: `git rev-list --count STORED_COMMIT..HEAD`.
    **If this command fails** (the stored commit was rebased away and is
@@ -60,42 +60,22 @@ since review)**. The review was done on different code than what's about to merg
 
 **Also check for adversarial review (`codex-review`).** If codex-review has been run
 and is CURRENT, mention it in the readiness report as an extra confidence signal.
-If not run, note as informational (not a blocker): "No adversarial review on record."
+If not run, note as informational (not a blocker): "No outside voice on record."
 
-### 3.5a-bis: Inline review offer
+### 3.5a-bis: Missing review
 
 **We are extra careful about deploys.** If engineering review is STALE, UNVERIFIED,
-UNKNOWN, or NOT RUN, offer to run a quick review inline before proceeding.
+UNKNOWN, or NOT RUN, say so before proceeding.
 
 Use AskUserQuestion:
 - **Re-ground:** "{Review is stale / no review was run}. This code may reach production after merge, so I recommend checking the current diff first."
-- **RECOMMENDATION:** Choose A for a quick safety check. Choose B if you want the full
-  review experience. Choose C only if you're confident in the code.
-- A) Run a quick review (~2 min) — I'll scan the diff for common issues like SQL safety, race conditions, and security gaps (Completeness: 7/10)
-- B) Stop and run a full `/review` first — deeper analysis, more thorough (Completeness: 10/10)
-- C) Skip the review — I've reviewed this code myself and I'm confident (Completeness: 3/10)
+- **RECOMMENDATION:** Choose A when a mistake here could not be undone (lost data, exposed private data or access, an outside action). Otherwise choose B.
+- A) Stop and run `/review` first: the Red Team and the outside voice read the diff
+- B) Continue without a review: tests and CI are the check
 
-**If A (quick checklist):** Tell the user: "Running the review checklist against your diff now..."
+**If A:** **STOP.** "Good call — run `/review` for a thorough pre-landing review. When that's done, run `/land-and-deploy` again and I'll pick up right where we left off."
 
-Read the review checklist:
-```bash
-cat ~/.claude/skills/gstack/review/checklist.md 2>/dev/null || echo "Checklist not found"
-```
-Apply each checklist item to the current diff. This is the same checklist `/gstack-ship`
-applies in its Step 9 review. Auto-fix trivial issues (whitespace, imports). For critical findings
-(SQL safety, race conditions, security), ask the user.
-
-**If any code changes are made during the quick review:** Commit the fixes, then **STOP**.
-Tell the user to push the fixes and rerun `/land-and-deploy` after CI passes; the old
-head's evidence and approval cannot cover new commits. No deploy report claims inline
-fixes landed in this run. Unresolved critical findings or a missing checklist also stop
-this quick-review path; direct the user to `/review` rather than recording a pass.
-
-**If no issues found:** Tell the user: "Review checklist passed — no issues found in the diff."
-
-**If B:** **STOP.** "Good call — run `/review` for a thorough pre-landing review. When that's done, run `/land-and-deploy` again and I'll pick up right where we left off."
-
-**If C:** Tell the user: "Understood — skipping review. You know this code best." Continue. Log the user's choice to skip review.
+**If B:** Tell the user: "Understood, continuing without a review." Log that choice; never record it as a review.
 
 **If review is CURRENT:** Skip this sub-step entirely — no question asked.
 
@@ -297,7 +277,7 @@ Use AskUserQuestion:
 - C) Merge anyway — I understand the warnings and want to proceed (Completeness: 3/10)
 
 If the user chooses B: **STOP.** Give specific next steps:
-- If reviews are stale: "Run `/review` or `/autoplan` to review the current code, then `/land-and-deploy` again."
+- If reviews are stale: "Run `/review` to review the current code, then `/land-and-deploy` again."
 - If E2E not run: "Run your E2E tests to make sure nothing is broken, then come back."
 - If docs not updated: "Run `/document-release` to update CHANGELOG and docs."
 - If PR body stale: "The PR description doesn't match what's actually in the diff — update it on GitHub."

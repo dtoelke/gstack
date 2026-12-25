@@ -12,13 +12,13 @@ description: |
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `06ed5172d7a4` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `sections/preamble.md` relative to the installed `gstack-ship` SKILL.md directory in full before the command below. A section or subsection here with a shared heading replaces the shared one.
+This skill follows gstack shared preamble `45923aab0d12` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `sections/preamble.md` relative to the installed `gstack-ship` SKILL.md directory in full before the command below. A section or subsection here with a shared heading replaces the shared one.
 
 ## Preamble (run first)
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack
-[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack
+[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack
+[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack
 [ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2
 "$GSTACK_ROOT/bin/gstack-skill-start" --skill "ship" --model "gpt"
 ```
@@ -64,15 +64,15 @@ sections. Read a section in full before doing its step; do not work from memory.
 | starting Steps 0–3 (pre-flight, dashboard, distribution, base merge) | `sections/preflight.md` |
 | App Store/TestFlight distribution for an Apple app (Step 0.9) | `sections/apple-release.md` |
 | running test and eval suites (Steps 4–6) | `sections/tests.md` |
+| Step 4 found no tests | `sections/test-bootstrap.md` |
 | opening the PR early for a parallel Greptile review after the free tests pass (Step 6.5) | `sections/greptile-early.md` |
 | a paid eval case or free shard failed (Steps 5–6) | `sections/measure.md` |
 | auditing test coverage of the diff (Step 7) | `sections/test-coverage.md` |
 | auditing plan completion, verification, and scope drift (Step 8) | `sections/plan-completion.md` |
-| pre-landing review and specialist dispatch (Step 9) | `sections/review-army.md` |
-| exploratory QA before Fix-First (Step 9.2.1) | Use the QA Read directive in `sections/review-army.md` |
+| pre-landing review (Step 9) | `sections/review-army.md` |
 | reusing explicitly skipped shared-code advice (Step 9.3) | `sections/shared-code-reuse.md` |
 | addressing review bot comments on an open PR (Step 10) | `sections/greptile.md` |
-| adversarial review and learnings capture (Step 11) | `sections/adversarial.md` |
+| outside voice and learnings capture (Step 11) | `sections/adversarial.md` |
 | binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15) | `sections/release-prep.md` |
 | writing the CHANGELOG entry (Step 13) | `sections/changelog.md` |
 | auditing docs on every ship (Step 14.5) | `sections/documentation.md` |
@@ -96,11 +96,11 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before auditing plan completion, verification, and scope drift (Step 8), Read `sections/plan-completion.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before pre-landing review and specialist dispatch (Step 9), Read `sections/review-army.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
+> **STOP.** Before pre-landing review (Step 9), Read `sections/review-army.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before addressing review bot comments on an open PR (Step 10), Read `sections/greptile.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before adversarial review and learnings capture (Step 11), Read `sections/adversarial.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
+> **STOP.** Before outside voice and learnings capture (Step 11), Read `sections/adversarial.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit

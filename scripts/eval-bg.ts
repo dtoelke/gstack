@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * eval-bg — the one entry point for background paid evals (`bun run eval:bg:<lane>`).
  *
@@ -56,7 +56,7 @@ export interface WorkflowDispatch { workflow: string; inputs: Record<string, str
  */
 export const DISPATCH_INPUTS = {
   evalsAll: 'evals_all', expectedSha: 'expected_sha', nonce: 'nonce', baseRef: 'base_ref', baseSha: 'base_sha', prReceipts: 'pr_receipts',
-  cases: 'cases', prefixShas: 'prefix_shas', screenPr: 'screen_pr', screenMergeSha: 'screen_merge_sha', screenPolicy: 'screen_policy',
+  cases: 'cases', rerunFrom: 'rerun_from', prefixShas: 'prefix_shas', screenPr: 'screen_pr', screenMergeSha: 'screen_merge_sha', screenPolicy: 'screen_policy',
 } as const;
 
 /** What a dispatch is for, beside its lane: the screen policy keeps a broad screen from adopting a narrow run. */

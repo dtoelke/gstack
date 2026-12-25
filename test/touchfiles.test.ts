@@ -114,9 +114,9 @@ describe('selectTests', () => {
   test('testing resolver source selects the same E2E consumers as its generated content', () => {
     const consumers = [
       ['plan-eng-review/sections/review-sections.md', 'TEST_COVERAGE_AUDIT_PLAN'],
-      ['ship/sections/tests.md', 'TEST_BOOTSTRAP'],
+      ['ship/sections/tests.md', 'TEST_BOOTSTRAP:detect'],
+      ['ship/sections/test-bootstrap.md', 'TEST_BOOTSTRAP:setup'],
       ['ship/sections/test-coverage.md', 'TEST_COVERAGE_AUDIT_SHIP'],
-      ['design-review/sections/test-bootstrap.md', 'TEST_BOOTSTRAP'],
     ];
     for (const [output, token] of consumers) {
       expect(fs.readFileSync(path.join(ROOT, `${output}.tmpl`), 'utf8')).toContain(`{{${token}}}`);
@@ -135,7 +135,7 @@ describe('selectTests', () => {
       expect(actual.selected).toContain(id);
       expect(E2E_TIERS[id]).toBe('gate');
     }
-    for (const unrelated of ['browse-basic', 'retro', 'office-hours-section-loading', 'review-coverage-audit', 'qa-fix-loop', 'qa-quick']) {
+    for (const unrelated of ['browse-basic', 'retro', 'office-hours-section-loading', 'qa-fix-loop', 'qa-quick']) {
       expect(actual.selected).not.toContain(unrelated);
     }
   });
@@ -176,13 +176,10 @@ describe('selectTests', () => {
     }
   });
 
-  test('browse/src change selects browse and qa tests', () => {
+  test('browse/src change selects browse tests', () => {
     const result = selectTests(['browse/src/commands.ts'], E2E_TOUCHFILES);
     expect(result.selected).toContain('browse-basic');
     expect(result.selected).toContain('browse-snapshot');
-    expect(result.selected).toContain('qa-quick');
-    expect(result.selected).toContain('qa-fix-loop');
-    expect(result.selected).toContain('design-review-fix');
     expect(result.reason).toBe('diff');
     // Should NOT include unrelated tests
     expect(result.selected).not.toContain('plan-ceo-review');
@@ -194,9 +191,6 @@ describe('selectTests', () => {
     const result = selectTests(['scripts/resolvers/aside.ts'], E2E_TOUCHFILES);
     expect(result.selected).toContain('aside-browse-basic');
     expect(result.selected).toContain('aside-browse-flow');
-    expect(result.selected).toContain('qa-quick');
-    expect(result.selected).toContain('qa-fix-loop');
-    expect(result.selected).toContain('design-review-fix');
     expect(result.reason).toBe('diff');
     expect(result.selected).not.toContain('plan-ceo-review');
     expect(result.selected).not.toContain('retro');
@@ -230,8 +224,6 @@ describe('selectTests', () => {
     // v1.13.x real-PTY E2E batch entries that also depend on plan-ceo-review/**
     expect(result.selected).toContain('auq-format-gate');
     expect(result.selected).toContain('plan-ceo-mode-routing');
-    // The dual-voice fixture loads the CEO skill as its Phase 1 dependency.
-    expect(result.selected).toContain('autoplan-dual-voice');
     // v1.22+ AskUserQuestion-blocked regression: auto-decide-preserved
     // also depends on plan-ceo-review/** (autoplan-auto-mode test was
     // removed in v1.28 — see commit message for the rationale).
@@ -248,10 +240,8 @@ describe('selectTests', () => {
     // The formerly keyless periodic AUQ probes drive the CEO skill too.
     expect(result.selected).toContain('auq-consistency');
     expect(result.selected).toContain('auq-verbose-vs-carved-ab');
-    // /autoplan --ceo-only runs plan-ceo-review's Phase 1 and its 0E mode rule.
-    expect(result.selected).toContain('autoplan-ceo-only');
-    expect(result.selected.length).toBe(22);
-    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 22);
+    expect(result.selected.length).toBe(20);
+    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 20);
   });
 
   test('global touchfile triggers ALL tests', () => {
@@ -398,17 +388,9 @@ describe('TOUCHFILES completeness', () => {
     const testNames: string[] = [];
     let match;
     while ((match = testNameRegex.exec(e2eContent)) !== null) {
-      let name = match[1];
-      // Handle template literals like `qa-${label}` — these expand to
-      // qa-b6-static, qa-b7-spa, qa-b8-checkout
-      if (name.includes('${')) continue; // skip template literals, check expanded forms below
+      const name = match[1];
+      if (name.includes('${')) continue;
       testNames.push(name);
-    }
-
-    // Add the template-expanded testNames from runPlantedBugEval calls
-    const plantedBugRegex = /runPlantedBugEval\([^,]+,\s*[^,]+,\s*['"`]([^'"`]+)['"`]\)/g;
-    while ((match = plantedBugRegex.exec(e2eContent)) !== null) {
-      testNames.push(`qa-${match[1]}`);
     }
 
     expect(testNames.length).toBeGreaterThan(0);

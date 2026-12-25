@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { discoverTemplates, includesSkill, RETIRED_SKILLS } from './discover-skills';
@@ -201,7 +201,7 @@ if (selected) {
   const sidecar = path.join(generation, 'gstack');
   if (!userOwnedRoot(sidecar)) {
     checkOutput(sidecar, generationRoot, 'sidecar root write');
-    for (const rel of ['bin', 'lib', 'browse', 'review', 'qa', 'ETHOS.md']) {
+    for (const rel of ['bin', 'lib', 'browse', 'review', 'ETHOS.md']) {
       const src = path.join(source, rel), dest = path.join(sidecar, rel);
       if (!exists(src) || (!windows && exists(dest) && !exists(dest)?.isSymbolicLink())) continue;
       if (exists(dest)?.isSymbolicLink()) checkOutput(path.dirname(dest), generationRoot, 'sidecar asset write');

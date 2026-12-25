@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * review-dispatch-compare — how many reviewers a /ship run and an /autoplan run dispatch under the
  * legacy policy and under docs/review-policy.md#review-depth, on fixed fixture diffs, with an input
@@ -39,10 +39,8 @@ interface Call { role: string; name?: string; effort: 'full' | 'medium' | 'light
 
 const fileBytes = (rel: string) => { try { return fs.statSync(path.join(ROOT, rel)).size; } catch { return 0; } };
 function promptBytes(role: string, name: string): number {
-  if (role === 'specialist') return fileBytes(`review/specialists/${name}.md`) + fileBytes('review/checklist.md') / 4;
-  if (role === 'red-team') return fileBytes('review/specialists/cross-cutting.md') || fileBytes('review/specialists/red-team.md');
+  if (role === 'red-team') return fileBytes('review/specialists/cross-cutting.md');
   if (role === 'adversarial-native' || role === 'outside-voice') return fileBytes('ship/sections/adversarial.md') / 2;
-  if (role === 'fix-check') return fileBytes('review/checklist.md') / 2;
   return 20_000;
 }
 
@@ -80,11 +78,11 @@ function newShip(f: Fixture, sc: Scenario): { calls: Call[]; ending: string } {
   let ending = 'done';
   let adversarialRan = false;
   for (let i = 0; i < 6; i++) {
-    const plan = planReview({ ...base(f), history: h, criticalFound: sc === 'blocker' && i === 0, adversarialRan });
+    const plan = planReview({ ...base(f), history: h, criticalFound: sc === 'blocker' && i === 0, adversarialRan, ...(adversarialRan ? { reviewedNumbers: f.numbers.fingerprint } : {}) });
     if (plan.next.step === 'done' || plan.next.step === 'stop' || plan.next.step === 'platform' || plan.next.step === 'targeted') { ending = plan.next.step; break; }
     const diffBytes = plan.next.step === 'fix-check' ? f.diff_bytes * FIX_CHECK_FRACTION : h.fullPasses === 0 ? f.diff_bytes : f.diff_bytes * RANGE_FRACTION;
     for (const d of plan.dispatches) calls.push({ role: d.role, name: d.name, effort: d.effort, diffBytes: d.role === 'outside-voice' ? f.diff_bytes : diffBytes });
-    adversarialRan ||= plan.dispatches.some(d => d.role === 'adversarial-native');
+    adversarialRan ||= plan.dispatches.some(d => d.role === 'outside-voice');
     if (plan.next.step === 'voices') continue;
     const o = outcomes[sc][Math.min(i, outcomes[sc].length - 1)] ?? {};
     const last = plan.next.step === 'scoped' || plan.next.step === 'fix-check' ? 'full' : plan.next.step;

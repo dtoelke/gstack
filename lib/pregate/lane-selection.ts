@@ -141,7 +141,7 @@ function touchedMatches(t: PregateContext['touched'][number], globs: readonly st
 }
 
 const WORKFLOW_FILE = /^\.github\/workflows\/.+\.ya?ml$/i;
-const OTHER_EXT = /^\.(?:[cm]?[jt]sx?|py|rb|go|rs|dart|bats|sh|bash|json|ya?ml|md|txt|map|snap)(?![\w-])/i;
+const OTHER_EXT = /^\.(?:[cm]?[jt]sx?|gjs|gts|py|rb|go|rs|dart|bats|sh|bash|json|ya?ml|md|txt|map|snap)(?![\w-])/i;
 const DIR_SWITCH = /\b(?:cd|pushd|workspace|workspaces)\b|--(?:cwd|prefix|dir|root|filter)(?:=|\s)|(?:^|\s)-[Cw](?:\s|$)/;
 
 function stemOf(file: string): string {
@@ -332,7 +332,7 @@ function linkedBy(ctx: PregateContext, gone: ReadonlySet<string>, file: string):
 
 
 /** Test languages whose importers the graph resolves file by file; a Go or Ruby test may define helpers its package still uses. */
-const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
+const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|gjs|gts|py|dart)$/;
 
 const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${files.length > 8 ? ` … +${files.length - 8} more` : ''}`;
 
@@ -622,9 +622,9 @@ export function selectLanes(ctx: PregateContext): Selection {
     provenance.push(...m.provenance.map(p => `${p} [${why}]`));
     if (m.tests.length) checkCoveredRemovedTest(file);
     if (m.tests.length || why.startsWith('generated')) continue;
-    // An explicit `[]` already cleared the file. A removed test still runs its owning suite and any covered namers; label the rest docs/no-tests only when it is that class.
+    // An explicit `[]` already cleared the file, so a removed non-test path needs no waiver. A removed test still runs its owning suite and any covered namers; label the rest docs/no-tests only when it is that class.
     if (m.declaredNone) {
-      const r = gone.includes(file) ? removedPath(ctx, graph, goneSet, file, mdCache, pkgManifests) : null;
+      const r = gone.includes(file) && isTestFile(file) ? removedPath(ctx, graph, goneSet, file, mdCache, pkgManifests) : null;
       if (r && 'removed' in r) { waive(file, r); continue; }
       if (r) {
         const suite = r.suite ?? (isTestFile(file) ? namerCoverage(ctx, graph, goneSet, file, mdCache, pkgManifests).suite : []);

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sentences } from '../lib/skill-triggers';
 import { CONTRACT_CHECKER_SHIPPED, contractFromTemplate, generateContractDoneMeans, parseSkillContract, renderDoneMeans } from '../scripts/resolvers/contract-done-means';
@@ -13,7 +14,7 @@ import { HOST_PATHS } from '../scripts/resolvers/types';
  */
 
 const ROOT = join(import.meta.dir, '..');
-const SKILLS = ['review', 'qa', 'build-check'];
+const SKILLS = ['review', 'build-check'];
 // splitCatalogDescription cuts a longer Claude lead with "...", which drops the end of the when-clause.
 const LEAD_CAP = 200;
 // test/catalog-budget.test.ts PER_SKILL_BYTE_CAP: name + Claude description bytes.
@@ -83,8 +84,7 @@ describe('discovery-target descriptions (GST-1088)', () => {
     ['review this PR', 'review'],
     ['can you look over my diff', 'review'],
     ['review my changes before I merge', 'review'],
-    ['test the site and fix what you find', 'qa'],
-    ['can you qa test this page', 'qa'],
+    ['test the site and fix what you find', null],
     ['run the checks and make it green', 'build-check'],
     ['make the tests pass', 'build-check'],
   ];
@@ -173,7 +173,6 @@ describe('contract-done-means renderer', () => {
     expect(inline).toContain('(or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
     expect(render([audit, specialists])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
     expect(render([specialists, { ...audit, inline_under: undefined }])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
-    expect(readFileSync(join(ROOT, 'review', 'SKILL.md'), 'utf8')).toContain('- ' + BT + 'specialists-dispatched' + BT + ': 0 specialists by default; on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + ', print ' + BT + 'Dispatching N specialists:' + BT + ' and dispatch one Agent per named specialist.');
   });
 
   test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
@@ -236,14 +235,18 @@ describe('contract-done-means renderer', () => {
   });
 
   test('a host that suppresses, or a loadout that excludes, the step an item checks leaves that item out', () => {
-    const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath: join(ROOT, 'review', 'SKILL.md.tmpl'), host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
+    const tmplPath = join(mkdtempSync(join(tmpdir(), 'contract-')), 'SKILL.md.tmpl');
+    writeFileSync(tmplPath, readFileSync(join(ROOT, 'review', 'SKILL.md.tmpl'), 'utf8').replace('  items:\n', m => m + `    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
+    - { id: outside-voice, kind: outside_voice, pass: edge-case }
+`));
+    const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath, host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
     const ids = (host: string, excluded: string[] = []) => [...render(host, excluded).matchAll(/^- \u0060([a-z-]+)\u0060:/gm)].map(m => m[1]);
     expect(ids('claude', ['section:review/review-army', 'section:review/edge-case-audit'])).toEqual(['review-report']);
-    expect(ids('claude')).toEqual(['specialists-dispatched', 'edge-case-audit', 'outside-voice', 'review-report']);
-    expect(ids('codex')).toEqual(['edge-case-audit', 'review-report']);
-    expect(ids('hermes')).toEqual(['review-report']);
-    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
-    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
+    expect(ids('claude')).toEqual(['cross-cutting', 'outside-voice', 'review-report']);
+    expect(ids('codex')).toEqual(['cross-cutting', 'review-report']);
+    expect(ids('hermes')).toEqual(['cross-cutting', 'review-report']);
+    expect(render('codex')).toContain('- ' + BT + 'cross-cutting' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: cross-cutting' + BT + ', ' + BT + 'fork_turns: "none"' + BT + ')');
+    expect(render('claude')).toContain('- ' + BT + 'cross-cutting' + BT + ': an Agent dispatch for the cross cutting, its prompt including "authorized defensive-security review"');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

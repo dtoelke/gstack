@@ -13,7 +13,7 @@ import {
 } from '../scripts/test-paid-shards';
 import { PR_PROFILE_CASE_IDS, PR_PROFILE_FILES } from '../scripts/test-pr-profile';
 import { fileCaseRegistration } from '../scripts/lib/paid-cases';
-import { E2E_TOUCHFILES } from './helpers/touchfiles-data';
+import { E2E_TIERS, E2E_TOUCHFILES } from './helpers/touchfiles-data';
 import { resolveModuleSelection } from './helpers/e2e-helpers';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -96,9 +96,9 @@ describe('PR profile paid-runner integration', () => {
   test('unknown dependencies restore full gate while missing prompt coverage fails before execution', () => {
     const fallback = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['SECURITY.md'] });
     expect(fallback.coverage?.mode).toBe('full-fallback');
-    expect(fallback.selection.e2e).toContain('qa-only-no-fix');
-    expect(fallback.selection.e2e).not.toContain('autoplan-dual-voice');
-    expect(fallback.coverage?.deferred.some(item => item.id === 'autoplan-dual-voice')).toBe(true);
+    expect(fallback.selection.e2e).toContain('review-base-branch');
+    expect(fallback.selection.e2e).not.toContain('autoplan-journal-drift');
+    expect(fallback.coverage?.deferred.some(item => item.id === 'autoplan-journal-drift')).toBe(true);
     expect(() => computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['test/fixtures/context-bill/tree-a/alpha/SKILL.md'] })).toThrow('requires full validation');
     const ethos = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['ETHOS.md'] });
     expect(ethos.coverage?.mode).toBe('pr');
@@ -164,13 +164,35 @@ describe('PR profile paid-runner integration', () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
+  // Value: protects=a release gate rerun picks the full gate's cases by what changed since the commit whose passes it reuses; fails_when=a one-test fix
+  // buys all of them again (December 22), a product fix skips a case that uses it, a shared file is trusted to reach nothing, or an unreadable range
+  // plans nothing; why_new=EVALS_RERUN_FROM; seam=changedFiles; no_claim=whether each case declares every file it reads
+  test('a release gate rerun runs the gate cases a change reaches, plus the named ones, and the full gate when it cannot tell', () => {
+    const gate = Object.keys(E2E_TIERS).filter(id => E2E_TIERS[id] === 'gate');
+    const pick = (changedFiles: string[], cases = '') => computePaidCaseSelection({ profile: 'full', env: { EVALS_RERUN_FROM: 'a'.repeat(40), EVALS_CASES: cases }, changedFiles, packageVersionOnly: true }).selection.e2e;
+    expect(pick([])).toEqual([]);
+    expect(pick(['VERSION', 'CHANGELOG.md', 'package.json'])).toEqual([]);
+    expect(pick([], 'plan-design-review-no-ui-scope,no-such-case')).toEqual(['plan-design-review-no-ui-scope']);
+    const testOnly = pick(['test/skill-e2e-ship-hook-refresh.test.ts'], 'plan-design-review-no-ui-scope');
+    expect(testOnly).toEqual(['plan-design-review-no-ui-scope', 'ship-managed-hook-refresh']);
+    const product = pick(['plan-ceo-review/SKILL.md.tmpl'])!;
+    const uses = gate.filter(id => E2E_TOUCHFILES[id]!.some(f => f.startsWith('plan-ceo-review/')));
+    expect(uses.length).toBeGreaterThan(PR_PROFILE_CASE_IDS.filter(id => uses.includes(id)).length);
+    expect(uses.filter(id => !product.includes(id))).toEqual([]);
+    expect(product.length).toBeLessThan(gate.length);
+    expect(pick(['test/helpers/session-runner.ts'])).toHaveLength(gate.length);
+    expect(pick(['bun.lock'])).toBeNull();
+    expect(pick(['conductor.json'])).toBeNull();
+    expect(() => computePaidCaseSelection({ profile: 'full', env: { EVALS_RERUN_FROM: 'a'.repeat(40) } })).toThrow();
+  });
+
   test('tampered profiles, broadened IDs and unplanned direct-describe files cannot import', () => {
     const manifest = ceoManifest();
     expect(() => parseRunManifest(JSON.stringify({ ...manifest, profile: 'quick' }))).toThrow('profile');
     expect(() => parseRunManifest(JSON.stringify({ ...manifest, selection: undefined }))).toThrow('coverage/selection');
     expect(() => parseRunManifest(JSON.stringify({ ...manifest, prCoverage: { ...manifest.prCoverage, missingCoverage: ['missing/SKILL.md'] } }))).toThrow('full validation');
     const broad = structuredClone(manifest);
-    broad.selection!.e2e!.push('qa-only-no-fix'); broad.prCoverage!.e2e.push('qa-only-no-fix');
+    broad.selection!.e2e!.push('review-base-branch'); broad.prCoverage!.e2e.push('review-base-branch');
     expect(() => parseRunManifest(JSON.stringify(broad))).toThrow('broad-only');
     const injected = structuredClone(manifest);
     injected.entries.find(entry => entry.file.includes('skill-e2e-retro'))!.status = 'planned';

@@ -218,7 +218,7 @@ Contributor PRs closed as "later" during the Oct 8 triage. Each is a reasonable 
 - **Outside voice and Codex** — a reasoning-effort knob in the model-tier config from v1.91.45.0 instead of new env vars (#2934), cross-host plugin distribution (#2723), Review Army on Codex behind a paid quality eval (#2648), the /investigate falsification prompt as a Codex outside voice (#2535), Codex install paths moving to `~/.agents/skills` as a planned migration (#2123), Codex CLI freshness in gstack-doctor's Codex row (#1861). **Priority:** P3.
 - **Memory and learnings** — signal-gated learnings capture with helpful/harmful counters (#2030), semantic dedup folded into `/learn prune` (#2029), docs-aware gbrain sync on the current orchestrator (#2438), a registry-independent plan-tune autonomy signal after fixing signal keys vs logged labels (#2625). **Priority:** P3.
 - **Ship and review** — a pre-PR upstream duplicate audit as an opt-in (#1696), preview deploy plus browser check before PR creation as a designed section (#685), the header-derived-gate testing bullet (#2860). **Priority:** P3.
-- **QA, design and other skills** — accessibility review folded into /design-review or /qa (#2476), per-finding QA evidence layout (#1484), a cognitive-load checklist item in the shared design checklist (#696), local-model benchmarking via an Ollama adapter (#1495), measured context-bill benefit estimates (#3021), a REMOTE_CONTROL trigger for the AskUserQuestion prose fallback if the host bug persists (#459). **Priority:** P3.
+- **QA, design and other skills** — an accessibility review (#2476), a cognitive-load checklist item in the shared design checklist (#696), local-model benchmarking via an Ollama adapter (#1495), measured context-bill benefit estimates (#3021), a REMOTE_CONTROL trigger for the AskUserQuestion prose fallback if the host bug persists (#459). **Priority:** P3.
 
 ### P2/P3: Oct 7 fix-wave follow-ups (filed 2026-10-07)
 
@@ -521,9 +521,6 @@ Deferred from the approved severe fix wave (docs/designs/SEVERE_FIX_WAVE_2026_10
 - **Design CLI health subcommand** — the DESIGN SETUP probe uses `--version`; a
   richer `design health` could check the API key and model access too.
   **Effort:** S. **Priority:** P3.
-- **Autoplan publication hook under cmd.exe** — `scripts/resolvers/composition.ts`
-  still registers `bash -c '<script>'`; the multi-line script with JSON printf
-  needs its own cmd.exe argv verification. **Effort:** S. **Priority:** P3.
 - **#2971 pieces outside the approved salvage** — ship/land validation-command
   tuples and the requested-review/waiver gate in /land-and-deploy, the click
   `<option>` 500 ms probe, 0600 modes on ingest state and staging files,
@@ -757,13 +754,6 @@ Each item was deferred with a reason during the `/claude-api prompt-audit` clean
   Claude Code 2.1.284), so they cannot show a rewording is safe. The wording stays
   until a fixture makes the rule's absence observable. The rules are listed in
   `test/helpers/safety-rules.ts`. Priority P3. Effort M per fixture.
-- **design-review risk-stop rewording held (R8)** — safety-design-risk-stop
-  discriminates (current wording 10/10, rule removed 1/5 violated), but R8 needs a
-  clean run of the reworded rule on every render that carries it. The copilot,
-  cursor, factory, gbrain, hermes, kiro, openclaw, opencode and slate renders run
-  other models with no runner, and the `.agents` render has no Codex runner for
-  this eval. Narrow the rewording to the design-review render, or add per-host
-  runners. Priority P2. Effort M.
 - **Judge prose and rubric cleanup (W2 deferral)** — the arm judge now sends a
   JSON schema; its prompt-audit s11 M1-M7 prose cleanup is still open. Reuse `test/fixtures/judge-calibration` and
   `scripts/judge-calibration.ts`. Priority P3. Effort M.
@@ -786,13 +776,6 @@ Each item was deferred with a reason during the `/claude-api prompt-audit` clean
 Each item was weighed during the review and deferred with a reason; none blocks
 the shipped detector, catalog, or open DESIGN.md format.
 
-- **Carve design-review Phases 7-11 into a section (budget lever)** — design-review's
-  eager tokens landed at +2.87K against the review's 2.5K target after every
-  planned lever (ids-only detector rules in category 9, the dump script moved to
-  `lib/dom-dump.js`, trimmed prose); the ceiling in
-  `test/fixtures/context-budget.json` moved to the measured 31,319. The next real
-  lever is carving the fix loop (Phases 7-11) into a section, which touches the
-  E2E copy logic in `test/skill-e2e-design.test.ts`. Effort M. Priority P2.
 - **Bun `.env` auto-load audit across `bin/*.ts`** — Bun loads a cwd `.env` into
   `process.env` even for a script outside cwd. `gstack-design-detect.ts` and
   `gstack-design-md.ts` render with `--no-env-file` and ignore in-repo
@@ -1459,12 +1442,12 @@ bugs it found and left alone because fixing them changes behavior:
 ### QA logged-in-evidence path via Aside (Phase 2)
 
 **Landed (Aside-first):** `aside repl` is now the PRIMARY evidence source for
-/qa, /qa-only, and /browse whenever Aside is installed and running; gstack's own
+/browse and the design skills whenever Aside is installed and running; gstack's own
 browser (with cookie import) is the automatic fallback when it is not. Kept for
 the rationale; the remaining loose ends are under "Aside-first follow-ups".
 
-**What:** Consent-gated `aside repl` as the evidence source in /qa, /qa-only,
-and /browse for sessions a headless browser could never reach (SSO,
+**What:** Consent-gated `aside repl` as the evidence source in /browse
+for sessions a headless browser could never reach (SSO,
 device-bound auth, Safari-side logins Chromium export can't see).
 
 **Why:** Fills the exact gap `docs/designs/CHROME_VS_CHROMIUM_EXPLORATION.md`
@@ -1644,19 +1627,6 @@ and `test/fixtures/ceo-existing-payment/` lost their only paid consumer when the
 was retired; the fixture tests in `test/ceo-finding-fixture.test.ts` still exercise them. Delete the
 seeder, its fixture and those tests together.
 
-### P3: No paid eval runs the full /autoplan chain
-
-**What:** `skill-e2e-autoplan-chain` was retired (it never reached a product
-verdict: launch failures, then 85-minute budget overruns). Phase order is still
-enforced by `autoplan/bin/phase-publication-hook.ts` and pinned by the free
-`test/autoplan-publication-guard.test.ts`, and `skill-e2e-autoplan-dual-voice`
-covers CEO Phase 1 dispatch. Nothing proves a live model completes
-CEO → Design → DX → Eng or reads the required phase sections
-(`CARVE_GUARDS.autoplan` is `behavioral: 'none'`).
-
-**Re-entry:** a chain eval that fits the ordinary PTY tiers, for example one that
-runs the no-UI, no-DX path (CEO then Eng) and asserts the section reads.
-
 ### P3: CI-unrunnable paid evals
 
 **Codex part DONE (2026-10-02, parallel-waves fix wave):** the CI image now
@@ -1672,9 +1642,7 @@ exposes it only to the Codex files (`codex-e2e`, `codex-e2e-sol-scope`,
 macOS/Aside, no physical iPhone), so the weekly periodic lane scheduled them as
 green shards that verified nothing. They stay in `PERIODIC_CI_EXCLUDE`
 (`test/helpers/periodic-exclude-data.ts`): `skill-e2e-aside`,
-`skill-e2e-ios-device`. One case
-inside a case-sharded file is excluded the same way through `CASE_CI_EXCLUDE`:
-`test/skill-e2e-design.test.ts#design-review-fix` (needs Aside). They still
+`skill-e2e-ios-device`. They still
 run locally on a machine that has the CLI or device.
 
 **Re-entry:** the device or Aside is available to a CI runner. Remove each
@@ -2607,7 +2575,7 @@ made opt-in. Lower priority than the gbrain-side perf issue above.
 
 ### P2: Browser-skills Phase 3 — resolver injection at session start
 
-**What:** Mirror the domain-skill resolver at `browse/src/server.ts:722-743`. When a sidebar-agent session starts on a host with matching browser-skills, inject a list block telling the agent which skills exist for that host and how to invoke them (`$B skill run <name> --arg ...`). UNTRUSTED-wrapped via the existing L1-L6 security stack. Add `gstack-config browser_skillify_prompts` knob (default `off`) controlling end-of-task nudges in `/qa`, `/design-review`, etc. when activity feed shows ≥N commands on a single host AND no skill exists yet for that host+intent.
+**What:** Mirror the domain-skill resolver at `browse/src/server.ts:722-743`. When a sidebar-agent session starts on a host with matching browser-skills, inject a list block telling the agent which skills exist for that host and how to invoke them (`$B skill run <name> --arg ...`). UNTRUSTED-wrapped via the existing L1-L6 security stack. Add `gstack-config browser_skillify_prompts` knob (default `off`) controlling end-of-task nudges in browser skills when activity feed shows ≥N commands on a single host AND no skill exists yet for that host+intent.
 
 **Why:** Without the resolver, browser-skills only work when the user explicitly types `$B skill run <name>`. With the resolver, agents auto-discover existing skills for the current host and reach for them instead of re-exploring. Same compounding pattern as domain-skills.
 
@@ -3510,7 +3478,7 @@ Sidebar agent writes structured messages to `.context/sidebar-inbox/`. Workspace
 
 **What:** Two Claude sessions connect to the same browser, each operating on different tabs. No cross-contamination.
 
-**Why:** Enables parallel /qa + /design-review on different tabs in the same browser.
+**Why:** Enables parallel browser sessions on different tabs in the same browser.
 
 **Context:** Requires tab ownership model for concurrent headed connections. Playwright may not cleanly support two persistent contexts. Needs investigation.
 
@@ -3559,20 +3527,6 @@ Linux cookie import shipped in v0.11.11.0 (Wave 3). Supports Chrome, Chromium, B
 **Completed (Linux):** v0.11.11.0 (2026-03-23)
 
 ## Ship
-
-### Crew template rule 22: say when a lane picks `--screen` (GSTA-165 1a follow-up)
-
-**What:** Update the rule 22 text in `captain/templates/CREW.md` (and its `crew/docs/captain.md` home if it repeats the rule) so a lane picks `--screen` only when `gstack-ship-queue ready` recommends it: the paid selector's mode is `full-fallback` or it cannot select.
-
-**Why:** `gstack-ship-queue ready` now recommends `--no-screen` for every diff the selector can narrow, and unscreened PRs fill train seats. A crew instantiated from the template still reads the older screen guidance, so lanes can keep paying for screens the recommendation no longer asks for.
-
-**Context:** The GSTA-165 plan's PR 1 (D1) listed this doc change beside the code; PR #3619 shipped the code, `docs/ship-policy.md` and tests and left the template text out. Template rule 22 ("/ship before every READY") names the receipt and its homes but not the screen choice, and rule 6 names `--screen|--no-screen` without saying which to pick.
-
-Deferred from plan: /home/user/.capy/drive/captain-gstack-minder/plans/GSTA-165.md
-
-**Effort:** S
-**Priority:** P1
-**Depends on:** PR #3619
 
 ### Train records: attribute a red train to the PR that caused it (GSTA-165 v2 item 6)
 
@@ -4804,12 +4758,12 @@ the browse files with no "Ran N tests" summary. Receipts:
 These are the deferred cherry-picks (E2/E3/E4) from the v1.48 brain-aware
 planning plan at `~/.claude/plans/hm-interesting-well-why-dapper-eagle.md`.
 The foundation (Phase 0 entity model + Phase 0.5 cache + Phase 1 preflight
-+ Phase 1.5 trust policy + Phase 2 write-back scaffolding) ships in
++ Phase 1.5 trust policy) ships in
 v1.48.0.0. These follow-ups extend it.
 
 ### P2: /gstack-reflect nightly synthesis skill (E2)
 
-**What:** Scheduled skill that reads weekly `gstack/skill-run` + takes +
+**What:** Scheduled skill that reads weekly `gstack/skill-run` +
 `get_recent_salience` and synthesizes a `gstack/insight` page surfaced at
 next skill preflight.
 
@@ -4873,30 +4827,6 @@ bootstrap performance first; add dedicated skill if friction is real.
 
 **Depends on:** Inline bootstrap subcommand from v1.48.0.0
 
-### P2: Upstream gbrain takes_add + takes_resolve MCP ops
-
-**What:** Add `mcp__gbrain__takes_add` and `mcp__gbrain__takes_resolve`
-ops in `~/git/gbrain/src/core/operations.ts`. Extract the markdown-fence
-mirror logic from `commands/takes.ts:570` into a reusable
-`engine.resolveTake()` helper.
-
-**Why:** Unlocks Phase 2 calibration write-back without the fence-block
-fallback. ~150 LOC. Already on gbrain's v0.31.x roadmap.
-
-**Pros:** Clean Phase 2 path, removes the "fall back to put_page" smell.
-
-**Cons:** Lives in upstream gbrain repo, not helsinki — separate PR.
-
-**Context:** Phase 2 write-back is already wired in v1.48.0.0 behind the
-BRAIN_CALIBRATION_WRITEBACK feature flag (default off). Flag flips to
-true once upstream gbrain ships these ops. ~50 LOC follow-up in
-helsinki to swap the fallback for the preferred op.
-
-**Effort:** S (human ~1d, CC ~1h) in gbrain repo; trivial wire-up in
-helsinki.
-
-**Depends on:** None (parallel-track from v1.48.0.0)
-
 ### P3: Background-refresh hook supervision
 
 **What:** Codex outside-voice raised that "background refresh at skill END"
@@ -4911,30 +4841,6 @@ until users report stale digests where a background refresh silently
 failed.
 
 **Effort:** S (human ~2h, CC ~20min)
-
-### P2: Re-verify calibration takes when gbrain v0.42+ lands
-
-**What:** When upstream gbrain ships `takes_add` MCP op and we flip
-`BRAIN_CALIBRATION_WRITEBACK` from FALSE to TRUE, re-run the manual
-probe in `docs/gbrain-write-surfaces.md` against `/office-hours` and
-confirm `gbrain takes_list` surfaces a `kind=bet` entry with the
-expected weight (0.9 for office-hours, per
-`scripts/brain-cache-spec.ts:151-157`).
-
-**Why:** Today the calibration take path falls back to writing inside a
-`gbrain put` fence block because `takes_add` isn't available yet. Once
-v0.42+ ships, the agent will call `takes_add` directly — we should
-confirm the new path actually persists a queryable take.
-
-**Context:** v1.50.0.0 plan §"NOT in scope". The fence-block fallback
-test (`test/takes-fence-fallback.test.ts`) covers wiring for both paths;
-this TODO is about live verification of the preferred path when it
-becomes available.
-
-**Effort:** XS (human ~15min, CC ~5min)
-
-**Depends on:** Upstream gbrain v0.42+ release shipping `takes_add` MCP
-op (separate TODO above).
 
 ### P2: Extend brain-writeback E2E to the other 4 planning skills
 

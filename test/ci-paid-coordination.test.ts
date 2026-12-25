@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { buildRunManifest, collectPaidTestFiles, shardCaseId, shardTrial, type PaidRunManifest, type SliceResult } from '../scripts/test-paid-shards';
 import { STRICT_RETRY_CASE_BUDGETS } from './helpers/eval-budgets';
 import { manualReviewFixture } from './helpers/manual-judge-review-fixture';
+import { trustedRunner } from './helpers/trusted-runner';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 type Step = { uses?: string; run?: string; if?: string; with?: Record<string, unknown> };
@@ -80,7 +81,7 @@ describe('paid CI coordination stays off the eval image', () => {
         for (const id of ['readiness', 'recover-receipts', 'route']) {
           const job = jobs[id] as Job & { 'runs-on'?: string };
           expect(job.container, id).toBeUndefined();
-          expect(job['runs-on'], id).toBe('ubuntu-24.04');
+          expect(job['runs-on'], id).toBe(id === 'route' ? trustedRunner() : 'ubuntu-24.04');
           expect(job.needs ?? [], id).not.toContain('build-image');
           expect(JSON.stringify(job.steps), id).not.toMatch(/secrets\.|restore-deps|bun install|bun run build/);
         }
@@ -93,7 +94,7 @@ describe('paid CI coordination stays off the eval image', () => {
       expect(checkout.with?.['persist-credentials']).toBe(false);
       if (name === 'evals.yml') expect(checkout.with?.['fetch-depth']).toBe(0);
       const setup = planner.steps.find(step => step.uses?.startsWith('oven-sh/setup-bun@'))!;
-      expect(setup.with?.['bun-version']).toBe('1.4.2');
+      expect(setup.with?.['bun-version']).toBe('1.4.4');
       expect(JSON.stringify(planner)).not.toMatch(/secrets\.|restore-deps|bun install|bun run build/);
       expect(planner.steps.find(step => step.run?.includes('--emit-plan'))?.run).toContain('bun --no-install run');
     });
@@ -149,10 +150,7 @@ describe('paid CI coordination stays off the eval image', () => {
       expect(captures).toHaveLength(name === 'evals.yml' ? 3 : name === 'evals-periodic.yml' ? 3 : 2);
       for (const capture of captures) {
         expect(capture.if).toBe('always()');
-        expect(String(capture.with?.path).trim().split('\n').map(hostHome)).toEqual([
-          '~/.gstack/projects/*/e2e-runs', '~/.gstack/projects/*/evals/qa-callers',
-          '~/.gstack-dev/e2e-runs', '~/.gstack-dev/evals/qa-callers',
-        ]);
+        expect(String(capture.with?.path).trim().split('\n').map(hostHome)).toEqual(['~/.gstack/projects/*/e2e-runs', '~/.gstack-dev/e2e-runs']);
       }
       const codexLogs = name === 'evals-periodic.yml'
         ? jobs['eval-codex-slices'].steps.find(step => step.with?.name === 'paid-logs-slice-${{ matrix.slice }}-a${{ github.run_attempt }}') : undefined;
@@ -193,10 +191,10 @@ describe('paid CI coordination stays off the eval image', () => {
     expect(jobs['plan-slices'].permissions).toEqual({ contents: 'read' });
   });
 
-  test('lightweight coordinator, image, canary, report and comment jobs use ubuntu-24.04 across paid workflows', () => {
+  test('lightweight coordinator, image, canary, report and comment jobs use ubuntu-24.04 across paid workflows, except the two that run on every pull request', () => {
     const expected: Record<string, string[]> = {
       'evals.yml': ['build-image', 'route', 'readiness', 'readiness-comment', 'recover-receipts', 'screen-summary', 'plan-slices', 'rerun-plan', 'slices-report', 'train-check', 'slices-comment'],
-      'evals-periodic.yml': ['build-image', 'plan-slices', 'schema-canary', 'report', 'redispatch'],
+      'evals-periodic.yml': ['build-image', 'plan-slices', 'report', 'redispatch'],
       'evals-marathon.yml': ['build-image', 'plan-slices', 'report'],
     };
     for (const [file, jobNames] of Object.entries(expected)) {
@@ -204,7 +202,7 @@ describe('paid CI coordination stays off the eval image', () => {
         jobs: Record<string, { 'runs-on'?: string }>;
       }).jobs;
       for (const id of jobNames) {
-        expect(jobs[id]?.['runs-on'], `${file}:${id}`).toBe('ubuntu-24.04');
+        expect(jobs[id]?.['runs-on'], `${file}:${id}`).toBe(file === 'evals.yml' && ['route', 'screen-summary'].includes(id) ? trustedRunner() : 'ubuntu-24.04');
       }
     }
   });

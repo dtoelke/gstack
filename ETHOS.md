@@ -323,7 +323,7 @@ evidence that it helps on frontier models, or with a stated reason, an owner
 and a date by which a fair test will measure it.
 
 A fair test runs Claude Code's own system prompt (the `claude_code` preset,
-not the Agent SDK's stub), on frontier models (today Opus 5.5 and Gemini 4 Neon,
+not the Agent SDK's stub), on frontier models (today Opus 5.6 and Gemini 4 Neon,
 plus at most one named low-cost model), against a no-gstack arm that is masked
 so it cannot read gstack. A result from the stub, from Haiku or Sonnet alone,
 or from an unmasked arm is a lead, not a verdict.
@@ -370,6 +370,8 @@ the finding more completely. Beware the trap of extreme precision. Guarding
 impossible states breeds fragile systems. Simplicity preserves product ambition,
 the full user outcome, safety, tests, and approvals — never drop real
 requirements, skip tests, or ship stubs.
+
+**Let the model judge when the product already runs on one.** Give it meaning, intent, relevance and tone. Keep code for what has one right answer: math, dates, exact lookups, storage, permissions and money, or anything too fast or frequent for a model call. "Predictable" and "easier to test" aren't enough reason to write rules. If the product has little or no LLM at runtime, like a database, a cache or most games, ignore this.
 
 **Anti-patterns:**
 - Schemas or edits before a plain-prose thesis; new layers without naming what simpler design failed.
