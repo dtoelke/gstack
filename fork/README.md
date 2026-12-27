@@ -20,6 +20,9 @@ never carries a local edit.
     that includes it; the `vitest_scripts` config key limits which scripts'
     configs run; a nested package.json that declares no runner defers to the
     next package.json up.
+  - diff guard: a suppression comment edited in place (the same hunk removes
+    a line with the same directive and rule names) is not a new suppression,
+    so rewording its reason needs no `diff-guard-ok` marker.
 - **Test-policy hook** (`scripts/resolvers/testing.ts`, generated into
   `plan-eng-review/sections/review-sections.md` and
   `ship/sections/test-coverage.md`): when a project's instructions carry a

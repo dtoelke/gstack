@@ -2641,6 +2641,10 @@ for three deterministic bypass classes:
    - Escape: add `diff-guard-ok: <reason>` (`>= 10` non-whitespace chars) in a
      comment on the same line or on a newly added line immediately above.
      `--explain` records every waived suppression.
+   - A suppression edited in place is not new: when the same hunk removes a
+     line carrying the same directive and the same rule names, only its reason
+     or the code beside it changed. Naming another rule, or moving the
+     directive to another part of the file, is a new suppression.
 
 3. **Unwaived edits to guardrail files (warn by default; fail when strict):**
    - Protected built-in globs: `.gstack/**` (excluding `.gstack/tmp/**`),

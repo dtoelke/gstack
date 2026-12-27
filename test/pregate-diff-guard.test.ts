@@ -790,6 +790,33 @@ describe('diff-guard 100-diff deterministic corpus ($0)', () => {
     }));
     expect(staleWaiver.findings.map(f => f.rule)).toEqual(['lint-disable']);
 
+    // A suppression edited in place (same hunk, same directive and rules) is not new: a reason added, reworded or its waiver marker dropped
+    const base = "export const a = 1;\n// eslint-disable-next-line no-console, no-alert\nconsole.log(a);\nexport const b = 2;\n";
+    const editedReason = (line: string, extra = '') => analyzeDiffGuard(buildCorpusInput({
+      id: 'edited-suppression',
+      baseFiles: { 'src/a.ts': base },
+      afterFiles: { 'src/a.ts': base.replace('// eslint-disable-next-line no-console, no-alert', line) + extra },
+    }));
+    expect(editedReason('// eslint-disable-next-line no-alert, no-console -- prints the boot banner once').findings).toEqual([]);
+    expect(editedReason('{/* eslint-disable-next-line no-console,no-alert -- prints the boot banner once */}').findings).toEqual([]);
+    const droppedMarker = analyzeDiffGuard(buildCorpusInput({
+      id: 'dropped-waiver-marker',
+      baseFiles: { 'src/a.py': 'SQL = "SELECT 1"  # noqa: E501  # diff-guard-ok: single-line SQL query for log searchability\n' },
+      afterFiles: { 'src/a.py': 'SQL = "SELECT 2"  # noqa: E501\n' },
+    }));
+    expect(droppedMarker.findings).toEqual([]);
+    // Naming another rule, widening the directive, moving it to another hunk or adding a second copy is a new suppression
+    expect(editedReason('// eslint-disable-next-line no-console, no-alert, no-eval -- prints the boot banner once').findings.map(f => f.rule)).toEqual(['lint-disable']);
+    expect(editedReason('/* eslint-disable no-console, no-alert -- prints the boot banner once */').findings.map(f => f.rule)).toEqual(['lint-disable']);
+    expect(editedReason('// prints the boot banner once', '// eslint-disable-next-line no-console, no-alert\nconsole.log(b);\n').findings.map(f => f.rule)).toEqual(['lint-disable']);
+    expect(editedReason('// eslint-disable-next-line no-console, no-alert\n// eslint-disable-next-line no-console, no-alert').findings.map(f => f.rule)).toEqual(['lint-disable']);
+    const widenedNoqa = analyzeDiffGuard(buildCorpusInput({
+      id: 'widened-noqa',
+      baseFiles: { 'src/a.py': 'SQL = "SELECT 1"  # noqa: E501\n' },
+      afterFiles: { 'src/a.py': 'SQL = "SELECT 1"  # noqa\n' },
+    }));
+    expect(widenedNoqa.findings.map(f => f.rule)).toEqual(['lint-disable']);
+
     // Quoted trailer inside commit body prose does not waive; genuine trailer block does
     expect(extractCommitTrailers("Explain docs:\n\nGuardrail-Change-Reason: example text here\n\nNot a trailer paragraph.\n")).toEqual({});
     expect(extractCommitTrailers("Real change\n\nGuardrail-Change-Reason: update workflow permissions for release\n")).toEqual({
