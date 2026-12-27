@@ -8,7 +8,6 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { recordFinishProof } from './review-finish-proof';
-import { thisRunOwner } from './ship-run-record';
 
 const EDGE_CASE = ['edge-case-audit', 'adversarial-review'];
 const DIFF_REVIEWS = new Set(['review', ...EDGE_CASE, 'codex-review', 'design-review-lite']);
@@ -26,10 +25,10 @@ export function captureReviewStart(skill: string, env = process.env): string {
     throw new Error('cannot capture a diff review without a working-tree fingerprint');
   }
   mkdirSync(join(env.GSTACK_REVIEW_DIR!, '.review-starts'), { recursive: true, mode: 0o700 });
-  const token = randomUUID(), owner = thisRunOwner();
+  const token = randomUUID();
   writeFileSync(startFile(env.GSTACK_REVIEW_DIR!, token), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH, wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(),
-    ...(owner ? { owner } : {}), ...stampToolProvenance(env),
+    ...stampToolProvenance(env),
   }), { mode: 0o600, flag: 'wx' });
   return token;
 }
@@ -59,6 +58,11 @@ function takeStart(skill: string, token: string, env: NodeJS.ProcessEnv): Record
 /** The row as it is logged: the caller's fields plus what the log knows about the checkout. */
 export function bindReview(given: Record<string, any>, token: string, env = process.env): Record<string, any> {
   const rec = { ...given };
+  // /plan-eng-review's own rule: clean means nothing found and nothing left open.
+  if (rec.skill === 'plan-eng-review' && rec.status === 'clean') {
+    const open = ['issues_found', 'unresolved', 'critical_gaps'].filter(key => Number(rec[key]) > 0).map(key => `${key} ${rec[key]}`);
+    if (open.length) throw new Error(`gstack-review-log: this review can't be logged as clean with ${open.join(', ')}. Log it with "status":"issues_open".`);
+  }
   for (const key of [...STAMPED, ...PROVENANCE_SPOOF_KEYS]) delete rec[key];
   if (typeof rec.timestamp !== 'string' || !rec.timestamp.trim()) rec.timestamp = new Date().toISOString();
   if (env.GSTACK_STAMP_COMMIT_FULL) {

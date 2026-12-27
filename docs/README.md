@@ -50,7 +50,6 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Incremental porting & rewrite orchestration](port.md) | how-to | Plan capped migration slices, gate slice PRs, track trunk drift, verify base syncs, and run isolated mutation audits with `/port` and `bin/gstack-port`. |
 | [Merge readiness, dry-run drain preview, and wait times (`/merge-queue`)](merge-queue.md) | how-to | Rank open pull requests by what can land and who can unblock the rest, preview a read-only drain order, and measure handoff-to-landing wait times with `/merge-queue` and `bin/gstack-merge-queue`. |
 | [Command deadlines](reference-qa-deadlines.md) | reference | Command interface, time budgets and exit behavior of `gstack-qa-deadline`. |
-| [Domain skills (fallback browser)](domain-skills.md) | how-to | Save and reuse per-site markdown notes and raw CDP escape hatches in gstack's fallback `$B` browser engine across sessions. |
 | [Remote browser access](REMOTE_BROWSER_ACCESS.md) | how-to | Pair a remote agent with a live GStack Browser session via `/pair-agent`, including connection flow and scopes. |
 | [gstack and OpenClaw integration](OPENCLAW.md) | how-to | Integrate gstack skills and dispatch routing with OpenClaw's ACP runtime. |
 | [GBrain with gstack: quick tour](gbrain-quick-tour.md) | how-to | Overview of connecting GBrain persistent memory with `/setup-gbrain`, trust tiers, and memory sync. |
@@ -79,7 +78,6 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [The pre-gate (`.gstack/pregate.json`)](pregate.md) | reference | Free pre-gate checks: generated-file freshness, docs-only lanes, CI carry, and credential scanning. |
 | [Crew troubleshooting](../crew/docs/troubleshooting.md) | reference | Lookup table for Capy crew, pre-gate, ship-queue, receipt, token-budget, unattended-artifact, and field-wave result codes. |
 | [Release-cut runbook](../crew/docs/release-cut.md) | reference | Maintainer runbook for direct merges, `changelog.d/` fragments, release PRs, the daily check, security/regression cuts, weekly benchmark holds, and rollbacks. |
-| [/gstack-ship token budget and handoffs](ship-budget.md) | reference | Token caps (`--token-cap`), observe-mode metering, and fresh-context segment handoffs. |
 | [Unattended runs: artifact contract](unattended.md) | reference | Contract for `GSTACK_SESSION_KIND=unattended` runs driven by a parent agent or CI workflow. |
 | [Working across agent systems](working-across-agent-systems.md) | how-to | Coordinate multiple agent platforms on one repository using one sender per boundary and PR-based replies. |
 | [Check a first version before its owner tries it](first-use-check.md) | how-to | Verify a first build with a second model family on the exact delivered target (`gstack-first-use`), and clear the pre-handoff visual & taste gate on UI platforms (`gstack-first-use visual-gate`), before handoff. |

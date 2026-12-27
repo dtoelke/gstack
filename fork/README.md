@@ -20,17 +20,11 @@ never carries a local edit.
     that includes it; the `vitest_scripts` config key limits which scripts'
     configs run; a nested package.json that declares no runner defers to the
     next package.json up.
-  - diff guard: a suppression comment edited in place (the same hunk removes
-    a line with the same directive and rule names) is not a new suppression,
-    so rewording its reason needs no `diff-guard-ok` marker.
 - **Test-policy hook** (`scripts/resolvers/testing.ts`, generated into
-  `plan-eng-review/sections/review-sections.md` and
-  `ship/sections/test-coverage.md`): when a project's instructions carry a
-  `## Tests` section or point to a test policy file, that policy overrides the
-  coverage rules of the plan review's test section and of ship's coverage
-  audit and test generation, so a test the policy excludes is not proposed,
-  required, generated or counted as a gap. Ship's coverage gate reads its
-  `## Test Coverage` keys from the policy file when that file has the section.
+  `plan-eng-review/sections/review-sections.md`): when a project's
+  instructions carry a `## Tests` section or point to a test policy file, that
+  policy overrides the coverage rules of the plan review's test section, so a
+  test the policy excludes is not proposed, required or counted as a gap.
   `docs/context-bill.md` stays as upstream ships it: upstream regenerates it at
   each release, so a fork copy conflicts. Never commit a regenerated one here.
 - **Fork wiring** (`bin/gstack-update-check`, `fork/`): the version check

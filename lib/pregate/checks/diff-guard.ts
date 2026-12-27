@@ -8,8 +8,7 @@
  *       (@ts-ignore, @ts-nocheck, bare @ts-expect-error, eslint-disable*,
  *       biome-ignore, oxlint-disable*, # type: ignore, # noqa,
  *       #[allow(warnings|dead_code)]) outside fixture/allowlisted paths or
- *       explicit inline `diff-guard-ok: <reason>` comments; a suppression
- *       edited in place (same hunk, same directive and rules) is not new;
+ *       explicit inline `diff-guard-ok: <reason>` comments;
  *   (c) unwaived edits to guardrail files (.gstack/**, AGENTS.md, CLAUDE.md,
  *       .github/workflows/**, CODEOWNERS, .github/CODEOWNERS, plus base
  *       `diff_guard.guardrail_globs`) — warns by default, fails closed when
@@ -466,24 +465,6 @@ function detectLintDisable(commentLine: string, codeLine: string, file: string):
   return null;
 }
 
-/** The suppression a comment line carries, without its reason or waiver: the directive and the rules it names. */
-function suppressionKey(commentLine: string, codeLine: string, file: string): string | null {
-  const hit = detectLintDisable(commentLine, codeLine, file);
-  if (!hit) return null;
-  const directive = commentLine.replace(INLINE_WAIVER_RE, '');
-  const named = /\b((?:eslint|oxlint)-disable(?:-(?:next-)?line)?)\b([^\n]*)/.exec(directive);
-  if (named) return `${named[1]} ${named[2]!.split(/\s--\s|\*\//)[0]!.split(/[\s,]+/).filter(Boolean).sort().join(',')}`;
-  const scoped = /\bbiome-ignore\S*\s+[^\s:]+|#\s*type:\s*ignore(?:\[[^\]]*\])?|#\s*noqa(?::\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)?/i.exec(directive);
-  return scoped ? scoped[0].replace(/\s+/g, '') : hit;
-}
-
-/** Lines of one side of a diff that sit in the same hunk share an anchor: one more than the unchanged lines above them. */
-function hunkAnchors(lines: ReadonlyMap<number, string>): Map<number, number> {
-  const out = new Map<number, number>();
-  [...lines.keys()].sort((a, b) => a - b).forEach((n, i) => out.set(n, n - i));
-  return out;
-}
-
 function detectSkipOrOnly(codeLine: string, file: string): { rule: 'test-skip' | 'test-only'; token: string } | null {
   if (JS_EXT.test(file)) {
     const onlyM = JS_ONLY_RE.exec(codeLine); if (onlyM) return { rule: 'test-only', token: onlyM[0].trim() };
@@ -677,17 +658,6 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
   const addedEntries: Array<[number, string]> = (enteredScope && split) ? split.raw.map((r, i): [number, string] => [i + 1, r])
     : diff ? [...diff.addedLines.entries()] : (t.status === 'A' && split ? split.raw.map((r, i): [number, string] => [i + 1, r]) : []);
   if (!addedEntries.length) return;
-  // A suppression the same hunk removed, with the same directive and rules, was edited in place and is not new.
-  const edited = new Map<string, number>();
-  const addedAnchors = diff && !enteredScope ? hunkAnchors(diff.addedLines) : null;
-  if (diff && addedAnchors) {
-    const removedAnchors = hunkAnchors(diff.removedLines);
-    for (const [n, raw] of diff.removedLines) {
-      const old = splitCodeAndComments(raw, oldFile || file);
-      const key = suppressionKey(old.comments[0] ?? '', old.code[0] ?? '', oldFile || file);
-      if (key) edited.set(`${removedAnchors.get(n)} ${key}`, (edited.get(`${removedAnchors.get(n)} ${key}`) ?? 0) + 1);
-    }
-  }
   for (const [n, diffRaw] of addedEntries) {
     const fallback = split ? null : splitCodeAndComments(diffRaw, file);
     const codeLine = split ? (split.code[n - 1] ?? '') : (fallback!.code[0] ?? '');
@@ -705,11 +675,7 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
     }
     if (isTest && isTautologyLine(codeLine, commentLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });
     const lintHit = detectLintDisable(commentLine, codeLine, file);
-    const editedKey = lintHit && addedAnchors ? `${addedAnchors.get(n)} ${suppressionKey(commentLine, codeLine, file)}` : '';
-    if (lintHit && (edited.get(editedKey) ?? 0) > 0) {
-      edited.set(editedKey, edited.get(editedKey)! - 1);
-      explain.push(`diff-guard: ${file}:${n} ${lintHit} edited in place, not new`);
-    } else if (lintHit) {
+    if (lintHit) {
       const w = split ? inlineWaiver(split.comments, n - 1, diff?.addedLines) : inlineWaiver([commentLine], 0);
       if (w && w.ok) {
         waived.push({ category: 'lint-disable', rule: 'lint-disable', severity: 'fail', file, line: n, detail: `added ${lintHit}`, waived: { marker: 'diff-guard-ok', reason: w.reason } });
